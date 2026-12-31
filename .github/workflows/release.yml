@@ -1,0 +1,332 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  SDL_VERSION: 3.4.22
+  SDL_SRC_SHA256: 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+
+jobs:
+  resolve-tag:
+    name: Resolve Release Version
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Parse version metadata
+        id: meta
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER_NAME="${TAG#v}"
+          CORE="${VER_NAME%%-*}"
+          IFS='.' read -r MAJ MIN PAT _ <<< "$CORE"
+          MAJ=${MAJ:-0}; MIN=${MIN:-0}; PAT=${PAT:-0}
+          if ! [[ "$MAJ" =~ ^[0-9]+$ && "$MIN" =~ ^[0-9]+$ && "$PAT" =~ ^[0-9]+$ ]]; then
+            VER_CODE=100
+          else
+            VER_CODE=$(( 10#$MAJ * 10000 + 10#$MIN * 100 + 10#$PAT ))
+            if [ "$VER_CODE" -lt 1 ]; then VER_CODE=1; fi
+          fi
+          IS_PRE="false"
+          if [[ "$TAG" == *-* ]]; then IS_PRE="true"; fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$TAG version_name=$VER_NAME version_code=$VER_CODE is_prerelease=$IS_PRE"
+
+  build-linux:
+    name: Build Linux (x86_64)
+    needs: resolve-tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
+      - name: Clean-room repository check
+        run: |
+          BAD=$(git ls-files | grep -Ei '\.(pak|pakc|app|r0[0-9]|rsc|sis|sisx|spt|lsc)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Tracked game asset files detected: $BAD"
+            exit 1
+          fi
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libfreetype-dev libgl-dev zlib1g-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libdbus-1-dev libudev-dev libdrm-dev libgbm-dev
+
+      - name: Cache SDL3 (${{ env.SDL_VERSION }})
+        id: cache-sdl3
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdl3-prefix
+          key: sdl3-${{ env.SDL_VERSION }}-ubuntu2404-x86_64
+
+      - name: Build SDL3 (${{ env.SDL_VERSION }})
+        if: steps.cache-sdl3.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/sdl3-src" "${RUNNER_TEMP}/sdl3-build"
+          curl -fsSL -o "${RUNNER_TEMP}/SDL3.tar.gz" \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          echo "${SDL_SRC_SHA256}  ${RUNNER_TEMP}/SDL3.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/SDL3.tar.gz" -C "${RUNNER_TEMP}/sdl3-src" --strip-components=1
+          cmake -S "${RUNNER_TEMP}/sdl3-src" -B "${RUNNER_TEMP}/sdl3-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/sdl3-prefix" \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF \
+            -DSDL_TESTS=OFF \
+            -DSDL_EXAMPLES=OFF
+          cmake --build "${RUNNER_TEMP}/sdl3-build" -j"$(nproc)"
+          cmake --install "${RUNNER_TEMP}/sdl3-build"
+
+      - name: Configure and build snakes_recomp
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-prefix/lib/pkgconfig
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXE_LINKER_FLAGS='-Wl,-rpath,$ORIGIN'
+          cmake --build build -j"$(nproc)"
+
+      - name: Package Linux release archive
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          PKG_NAME="snakes-decomp-${TAG}-linux-x86_64"
+          mkdir -p "dist/${PKG_NAME}"
+          cp build/snakes_recomp "dist/${PKG_NAME}/snakes_recomp"
+          cp -L "${RUNNER_TEMP}/sdl3-prefix/lib/libSDL3.so.0" "dist/${PKG_NAME}/libSDL3.so.0"
+          cp README.md "dist/${PKG_NAME}/README.md"
+          chmod +x "dist/${PKG_NAME}/snakes_recomp"
+          LDD_OUT=$(ldd "dist/${PKG_NAME}/snakes_recomp")
+          printf '%s\n' "$LDD_OUT"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            echo "::error::Unresolved shared library detected!"
+            exit 1
+          fi
+          tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/snakes-decomp-${{ needs.resolve-tag.outputs.tag }}-linux-x86_64.tar.gz
+
+  build-android:
+    name: Build Android APK
+    needs: resolve-tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK components
+        run: |
+          SDKMGR="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.3.13750724" \
+            "cmake;3.31.6"
+
+      - name: Cache SDL3 Android AAR
+        uses: actions/cache@v4
+        with:
+          path: android/app/libs
+          key: android-sdl3-aar-${{ env.SDL_VERSION }}
+
+      - name: Cache Android FreeType FetchContent
+        uses: actions/cache@v4
+        with:
+          path: android/.cmake-deps
+          key: android-freetype-2.13.3
+
+      - name: Configure Android signing
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            echo "keystore_path=${RUNNER_TEMP}/release.jks" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=release-keystore" >> "$GITHUB_OUTPUT"
+            echo "Configured release keystore signing."
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=debug-fallback" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets configured; falling back to debug signing key."
+          fi
+
+      - name: Build Android release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease \
+            -PversionName="${{ needs.resolve-tag.outputs.version_name }}" \
+            -PversionCode="${{ needs.resolve-tag.outputs.version_code }}" \
+            --no-daemon --console=plain
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Verify and stage release APK
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          SIGNING_MODE: ${{ steps.sign.outputs.signing_mode }}
+        run: |
+          mkdir -p dist-android
+          APK="dist-android/SnakesHD-${TAG}-android.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$APK"
+          printf '%s\n' "$SIGNING_MODE" > dist-android/signing-mode.txt
+
+          BT="${ANDROID_HOME}/build-tools/35.0.0"
+          READELF="${ANDROID_HOME}/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+          BADGING=$("$BT/aapt2" dump badging "$APK")
+          printf '%s\n' "$BADGING" | sed -n '1,10p'
+          "$BT/apksigner" verify --verbose "$APK"
+          "$BT/zipalign" -c -P 16 4 "$APK"
+
+          mkdir -p /tmp/rel_apk_elf
+          unzip -qo "$APK" "lib/*/*.so" -d /tmp/rel_apk_elf
+          for abi in arm64-v8a x86_64; do
+            for so in /tmp/rel_apk_elf/lib/"$abi"/*.so; do
+              if ! "$READELF" -l "$so" | awk '/LOAD/{found=1; if ($NF != "0x4000") bad=1} END{exit (found && !bad) ? 0 : 1}'; then
+                echo "::error::Expected 0x4000 LOAD alignment in $so"
+                "$READELF" -l "$so"
+                exit 1
+              fi
+            done
+          done
+          rm -rf /tmp/rel_apk_elf
+
+          BAD=$(unzip -l "$APK" | grep -Ei '\.(pak|pakc|app|r0[0-9]|rsc|sis|sisx|spt|lsc)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Game assets found inside APK: $BAD"
+            exit 1
+          fi
+          echo "Release APK verified ($SIGNING_MODE)."
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist-android
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [resolve-tag, build-linux, build-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: release-assets
+
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: release-assets
+
+      - name: Generate checksums and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          IS_PRE: ${{ needs.resolve-tag.outputs.is_prerelease }}
+        run: |
+          SIGNING_MODE=$(cat release-assets/signing-mode.txt)
+          rm -f release-assets/signing-mode.txt
+
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+          SIGN_NOTE="Signed with the repository's Android release keystore."
+          if [ "$SIGNING_MODE" != "release-keystore" ]; then
+            SIGN_NOTE="Signed with an ephemeral CI debug key (no release keystore secrets configured yet). Switching to a persistent release keystore in a future release will require a one-time reinstall."
+          fi
+
+          cat <<EOF > release-notes.md
+          ### Downloads
+
+          - **Android (Universal APK — \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)**: \`SnakesHD-${TAG}-android.apk\`
+            - ${SIGN_NOTE}
+            - Supports Android 7.0+ (API 24+), 16 KB page-size aligned for Android 15+.
+          - **Linux (x86_64 portable bundle)**: \`snakes-decomp-${TAG}-linux-x86_64.tar.gz\`
+            - Includes \`snakes_recomp\` and bundled \`libSDL3.so.0\`.
+          - **Checksums**: \`SHA256SUMS.txt\`
+
+          > **Clean-room build**: No copyrighted game files are bundled. Provide your own Nokia N-Gage (\`6R45_1\` \`.zip\` / folder) or Symbian S60 2nd/3rd Edition (\`.sis\` / \`.sisx\`) **Snakes** game files.
+
+          ---
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; updating assets..."
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            EXTRA_ARGS=()
+            if [ "$IS_PRE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" release-assets/* \
+              --verify-tag \
+              --title "Snakes HD ${TAG}" \
+              --notes "$(cat release-notes.md)" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi

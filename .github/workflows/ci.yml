@@ -1,0 +1,193 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SDL_VERSION: 3.4.22
+  SDL_SRC_SHA256: 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+
+jobs:
+  clean-room:
+    name: Clean-Room Asset Check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify no copyrighted game assets are tracked
+        run: |
+          BAD=$(git ls-files | grep -Ei '\.(pak|pakc|app|r0[0-9]|rsc|sis|sisx|spt|lsc)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Tracked game asset files detected:"
+            echo "$BAD"
+            exit 1
+          fi
+          echo "Clean-room repository check passed."
+
+  linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libfreetype-dev libgl-dev zlib1g-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libdbus-1-dev libudev-dev libdrm-dev libgbm-dev
+
+      - name: Cache SDL3 (${{ env.SDL_VERSION }})
+        id: cache-sdl3
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdl3-prefix
+          key: sdl3-${{ env.SDL_VERSION }}-ubuntu2404-x86_64
+
+      - name: Build SDL3 (${{ env.SDL_VERSION }})
+        if: steps.cache-sdl3.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/sdl3-src" "${RUNNER_TEMP}/sdl3-build"
+          curl -fsSL -o "${RUNNER_TEMP}/SDL3.tar.gz" \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          echo "${SDL_SRC_SHA256}  ${RUNNER_TEMP}/SDL3.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/SDL3.tar.gz" -C "${RUNNER_TEMP}/sdl3-src" --strip-components=1
+          cmake -S "${RUNNER_TEMP}/sdl3-src" -B "${RUNNER_TEMP}/sdl3-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/sdl3-prefix" \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF \
+            -DSDL_TESTS=OFF \
+            -DSDL_EXAMPLES=OFF
+          cmake --build "${RUNNER_TEMP}/sdl3-build" -j"$(nproc)"
+          cmake --install "${RUNNER_TEMP}/sdl3-build"
+
+      - name: Configure and build snakes_recomp
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-prefix/lib/pkgconfig
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXE_LINKER_FLAGS='-Wl,-rpath,$ORIGIN'
+          cmake --build build -j"$(nproc)"
+
+      - name: Stage and verify portable Linux bundle
+        run: |
+          STAGE="dist/snakes-decomp-linux-x86_64"
+          mkdir -p "$STAGE"
+          cp build/snakes_recomp "$STAGE/snakes_recomp"
+          cp -L "${RUNNER_TEMP}/sdl3-prefix/lib/libSDL3.so.0" "$STAGE/libSDL3.so.0"
+          cp README.md "$STAGE/README.md"
+          chmod +x "$STAGE/snakes_recomp"
+          echo "=== RUNPATH / NEEDED ==="
+          readelf -d "$STAGE/snakes_recomp" | grep -E "NEEDED|RUNPATH|RPATH"
+          echo "=== LDD CHECK ==="
+          LDD_OUT=$(ldd "$STAGE/snakes_recomp")
+          printf '%s\n' "$LDD_OUT"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            echo "::error::Unresolved shared library detected!"
+            exit 1
+          fi
+
+      - name: Upload Linux build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snakes-decomp-linux-x86_64
+          path: dist/snakes-decomp-linux-x86_64
+          retention-days: 14
+
+  android:
+    name: Android (arm64-v8a / armeabi-v7a / x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK components
+        run: |
+          SDKMGR="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.3.13750724" \
+            "cmake;3.31.6"
+
+      - name: Cache SDL3 Android AAR
+        uses: actions/cache@v4
+        with:
+          path: android/app/libs
+          key: android-sdl3-aar-${{ env.SDL_VERSION }}
+
+      - name: Cache Android FreeType FetchContent
+        uses: actions/cache@v4
+        with:
+          path: android/.cmake-deps
+          key: android-freetype-2.13.3
+
+      - name: Build Android debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon --console=plain
+
+      - name: Verify APK signature, 16 KB alignment, and clean-room contents
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          BT="${ANDROID_HOME}/build-tools/35.0.0"
+          READELF="${ANDROID_HOME}/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+          BADGING=$("$BT/aapt2" dump badging "$APK")
+          printf '%s\n' "$BADGING" | sed -n '1,10p'
+          "$BT/apksigner" verify --verbose "$APK"
+          "$BT/zipalign" -c -P 16 4 "$APK"
+
+          mkdir -p /tmp/ci_apk_elf
+          unzip -qo "$APK" "lib/*/*.so" -d /tmp/ci_apk_elf
+          for abi in arm64-v8a x86_64; do
+            for so in /tmp/ci_apk_elf/lib/"$abi"/*.so; do
+              echo "Checking 16 KB ELF LOAD alignment: $so"
+              if ! "$READELF" -l "$so" | awk '/LOAD/{found=1; if ($NF != "0x4000") bad=1} END{exit (found && !bad) ? 0 : 1}'; then
+                echo "::error::Expected 0x4000 LOAD alignment in $so"
+                "$READELF" -l "$so"
+                exit 1
+              fi
+            done
+          done
+          rm -rf /tmp/ci_apk_elf
+
+          BAD=$(unzip -l "$APK" | grep -Ei '\.(pak|pakc|app|r0[0-9]|rsc|sis|sisx|spt|lsc)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Game assets found inside APK:"
+            echo "$BAD"
+            exit 1
+          fi
+          echo "APK verification passed."
+
+      - name: Upload Android debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnakesHD-android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

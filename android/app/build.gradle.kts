@@ -54,6 +54,19 @@ if (!sdlAarFile.exists()) {
     logger.lifecycle("Cached $sdlAarFile")
 }
 
+val propVersionName = providers.gradleProperty("versionName").orNull
+val propVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull()
+
+val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+val ksPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val ksAlias = System.getenv("ANDROID_KEY_ALIAS")
+val ksKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+val hasReleaseKeystore = !ksPath.isNullOrBlank()
+    && file(ksPath).isFile
+    && !ksPassword.isNullOrBlank()
+    && !ksAlias.isNullOrBlank()
+    && !ksKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.snakesdecomp.android"
     compileSdk = 35
@@ -63,8 +76,8 @@ android {
         applicationId = "com.snakesdecomp.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = propVersionCode ?: 100
+        versionName = propVersionName ?: "0.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -80,9 +93,30 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(ksPath!!)
+                storePassword = ksPassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = if (hasReleaseKeystore) {
+                logger.lifecycle("Signing release APK with configured release keystore.")
+                signingConfigs.getByName("release")
+            } else {
+                logger.lifecycle("No release keystore configured; signing release APK with debug fallback key.")
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
