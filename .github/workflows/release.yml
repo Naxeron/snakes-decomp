@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.1.0)'
+        description: 'Release tag to build and publish (e.g. v0.2.0)'
         required: true
         type: string
 
@@ -17,6 +17,11 @@ permissions:
 env:
   SDL_VERSION: 3.4.22
   SDL_SRC_SHA256: 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+  SDL_VC_SHA256: 8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b
+  ZLIB_VERSION: 1.3.1
+  ZLIB_SHA256: 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+  FT_VERSION: 2.13.3
+  FT_SHA256: bc5c898e4756d373e0d991bab053036c5eb2aa7c0d5c67e8662ddc6da40c4103
 
 jobs:
   resolve-tag:
@@ -60,7 +65,7 @@ jobs:
     needs: resolve-tag
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
 
@@ -86,7 +91,7 @@ jobs:
 
       - name: Cache SDL3 (${{ env.SDL_VERSION }})
         id: cache-sdl3
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/sdl3-prefix
           key: sdl3-${{ env.SDL_VERSION }}-ubuntu2404-x86_64
@@ -115,6 +120,7 @@ jobs:
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix" \
             -DCMAKE_EXE_LINKER_FLAGS='-Wl,-rpath,$ORIGIN'
           cmake --build build -j"$(nproc)"
 
@@ -137,28 +143,247 @@ jobs:
           tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
 
       - name: Upload Linux release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: dist/snakes-decomp-${{ needs.resolve-tag.outputs.tag }}-linux-x86_64.tar.gz
+
+  build-windows:
+    name: Build Windows (x86_64)
+    needs: resolve-tag
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
+      - name: Cache Windows dependencies (SDL3, static zlib & FreeType)
+        id: cache-win-deps
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/win-deps
+          key: win-deps-sdl3-${{ env.SDL_VERSION }}-zlib-${{ env.ZLIB_VERSION }}-ft-${{ env.FT_VERSION }}-msvc-mt-x64
+
+      - name: Fetch SDL3 and build static zlib + FreeType
+        if: steps.cache-win-deps.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $deps = Join-Path $env:RUNNER_TEMP "win-deps"
+          $sdlDir = Join-Path $deps "sdl3"
+          $prefix = Join-Path $deps "prefix"
+          $work = Join-Path $env:RUNNER_TEMP "win-deps-build"
+          New-Item -ItemType Directory -Force -Path $sdlDir, $prefix, $work | Out-Null
+
+          $sdlZip = Join-Path $work "SDL3-VC.zip"
+          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-$env:SDL_VERSION/SDL3-devel-$env:SDL_VERSION-VC.zip" -OutFile $sdlZip
+          if ((Get-FileHash $sdlZip -Algorithm SHA256).Hash.ToLower() -ne $env:SDL_VC_SHA256) {
+            throw "SDL3 VC SHA256 mismatch"
+          }
+          Expand-Archive -Path $sdlZip -DestinationPath $sdlDir -Force
+
+          $zlibTar = Join-Path $work "zlib.tar.gz"
+          $zlibSrc = Join-Path $work "zlib-src"
+          $zlibBld = Join-Path $work "zlib-bld"
+          Invoke-WebRequest -Uri "https://github.com/madler/zlib/releases/download/v$env:ZLIB_VERSION/zlib-$env:ZLIB_VERSION.tar.gz" -OutFile $zlibTar
+          if ((Get-FileHash $zlibTar -Algorithm SHA256).Hash.ToLower() -ne $env:ZLIB_SHA256) {
+            throw "zlib SHA256 mismatch"
+          }
+          New-Item -ItemType Directory -Force -Path $zlibSrc | Out-Null
+          tar -xzf $zlibTar -C $zlibSrc --strip-components=1
+          cmake -S $zlibSrc -B $zlibBld -A x64 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DCMAKE_INSTALL_PREFIX="$prefix" `
+            -DZLIB_BUILD_EXAMPLES=OFF
+          cmake --build $zlibBld --config Release --parallel
+          cmake --install $zlibBld --config Release
+          Remove-Item -Force -ErrorAction SilentlyContinue `
+            (Join-Path $prefix "lib\zlib.lib"), `
+            (Join-Path $prefix "bin\zlib.dll"), `
+            (Join-Path $prefix "bin\zlib1.dll")
+
+          $ftTar = Join-Path $work "freetype.tar.gz"
+          $ftSrc = Join-Path $work "ft-src"
+          $ftBld = Join-Path $work "ft-bld"
+          Invoke-WebRequest -Uri "https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz" -OutFile $ftTar
+          if ((Get-FileHash $ftTar -Algorithm SHA256).Hash.ToLower() -ne $env:FT_SHA256) {
+            throw "FreeType SHA256 mismatch"
+          }
+          New-Item -ItemType Directory -Force -Path $ftSrc | Out-Null
+          tar -xzf $ftTar -C $ftSrc --strip-components=1
+          cmake -S $ftSrc -B $ftBld -A x64 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DCMAKE_INSTALL_PREFIX="$prefix" `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DFT_DISABLE_ZLIB=ON `
+            -DFT_DISABLE_BZIP2=ON `
+            -DFT_DISABLE_PNG=ON `
+            -DFT_DISABLE_HARFBUZZ=ON `
+            -DFT_DISABLE_BROTLI=ON
+          cmake --build $ftBld --config Release --parallel
+          cmake --install $ftBld --config Release
+
+      - name: Configure and build snakes_recomp (MSVC x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $deps = Join-Path $env:RUNNER_TEMP "win-deps"
+          $prefix = Join-Path $deps "prefix"
+          $sdlCfg = (Get-ChildItem (Join-Path $deps "sdl3") -Recurse -Filter "SDL3Config.cmake" | Select-Object -First 1).Directory.FullName
+          if (-not $sdlCfg) { throw "SDL3Config.cmake not found" }
+          cmake -B build -A x64 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DSDL3_DIR="$sdlCfg" `
+            -DCMAKE_PREFIX_PATH="$prefix" `
+            -DZLIB_USE_STATIC_LIBS=ON
+          cmake --build build --config Release --parallel
+
+      - name: Package Windows release ZIP
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $deps = Join-Path $env:RUNNER_TEMP "win-deps"
+          $sdlDll = (Get-ChildItem (Join-Path $deps "sdl3") -Recurse -Filter "SDL3.dll" | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1).FullName
+          if (-not $sdlDll) { throw "x64 SDL3.dll not found" }
+          $pkgName = "snakes-decomp-$env:TAG-windows-x86_64"
+          $stage = Join-Path "dist" $pkgName
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "build\Release\snakes_recomp.exe" (Join-Path $stage "snakes_recomp.exe")
+          Copy-Item $sdlDll (Join-Path $stage "SDL3.dll")
+          Copy-Item "README.md" (Join-Path $stage "README.md")
+          Compress-Archive -Path $stage -DestinationPath "dist\$pkgName.zip" -Force
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: dist/snakes-decomp-${{ needs.resolve-tag.outputs.tag }}-windows-x86_64.zip
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: resolve-tag
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
+      - name: Ensure Ninja is installed
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+
+      - name: Cache macOS dependencies (SDL3 & static FreeType)
+        id: cache-mac-deps
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/mac-deps
+          key: mac-deps-sdl3-${{ env.SDL_VERSION }}-ft-${{ env.FT_VERSION }}-macos15-arm64
+
+      - name: Build SDL3 and static FreeType (arm64)
+        if: steps.cache-mac-deps.outputs.cache-hit != 'true'
+        run: |
+          PREFIX="${RUNNER_TEMP}/mac-deps"
+          mkdir -p "$PREFIX" "${RUNNER_TEMP}/sdl3-src" "${RUNNER_TEMP}/sdl3-build" "${RUNNER_TEMP}/ft-src" "${RUNNER_TEMP}/ft-build"
+
+          curl -fsSL -o "${RUNNER_TEMP}/SDL3.tar.gz" \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          echo "${SDL_SRC_SHA256}  ${RUNNER_TEMP}/SDL3.tar.gz" | shasum -a 256 -c -
+          tar -xzf "${RUNNER_TEMP}/SDL3.tar.gz" -C "${RUNNER_TEMP}/sdl3-src" --strip-components=1
+          cmake -S "${RUNNER_TEMP}/sdl3-src" -B "${RUNNER_TEMP}/sdl3-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF \
+            -DSDL_TESTS=OFF \
+            -DSDL_EXAMPLES=OFF
+          cmake --build "${RUNNER_TEMP}/sdl3-build" -j"$(sysctl -n hw.ncpu)"
+          cmake --install "${RUNNER_TEMP}/sdl3-build"
+
+          curl -fsSL -o "${RUNNER_TEMP}/freetype.tar.gz" \
+            "https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz"
+          echo "${FT_SHA256}  ${RUNNER_TEMP}/freetype.tar.gz" | shasum -a 256 -c -
+          tar -xzf "${RUNNER_TEMP}/freetype.tar.gz" -C "${RUNNER_TEMP}/ft-src" --strip-components=1
+          cmake -S "${RUNNER_TEMP}/ft-src" -B "${RUNNER_TEMP}/ft-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DFT_DISABLE_ZLIB=ON \
+            -DFT_DISABLE_BZIP2=ON \
+            -DFT_DISABLE_PNG=ON \
+            -DFT_DISABLE_HARFBUZZ=ON \
+            -DFT_DISABLE_BROTLI=ON
+          cmake --build "${RUNNER_TEMP}/ft-build" -j"$(sysctl -n hw.ncpu)"
+          cmake --install "${RUNNER_TEMP}/ft-build"
+
+      - name: Configure and build snakes_recomp (arm64)
+        run: |
+          PREFIX="${RUNNER_TEMP}/mac-deps"
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PREFIX" \
+            -DFREETYPE_LIBRARY="$PREFIX/lib/libfreetype.a" \
+            -DFREETYPE_INCLUDE_DIRS="$PREFIX/include/freetype2"
+          cmake --build build -j"$(sysctl -n hw.ncpu)"
+
+      - name: Package macOS release archive
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          PKG_NAME="snakes-decomp-${TAG}-macos-arm64"
+          STAGE="dist/${PKG_NAME}"
+          mkdir -p "$STAGE"
+          cp build/snakes_recomp "$STAGE/snakes_recomp"
+          cp -L "${RUNNER_TEMP}/mac-deps/lib/libSDL3.0.dylib" "$STAGE/libSDL3.0.dylib"
+          chmod +x "$STAGE/snakes_recomp"
+          cp README.md "$STAGE/README.md"
+
+          OLD_SDL=$(otool -L "$STAGE/snakes_recomp" | awk '/libSDL3/{print $1; exit}')
+          if [ -n "$OLD_SDL" ]; then
+            install_name_tool -change "$OLD_SDL" "@executable_path/libSDL3.0.dylib" "$STAGE/snakes_recomp"
+          fi
+          install_name_tool -id "@executable_path/libSDL3.0.dylib" "$STAGE/libSDL3.0.dylib"
+          codesign --force --sign - "$STAGE/libSDL3.0.dylib"
+          codesign --force --sign - "$STAGE/snakes_recomp"
+          codesign --verify --strict "$STAGE/snakes_recomp"
+
+          OTOOL_OUT=$(otool -L "$STAGE/snakes_recomp")
+          printf '%s\n' "$OTOOL_OUT"
+          if grep -E "(/opt/homebrew|/usr/local|${RUNNER_TEMP})" <<< "$OTOOL_OUT"; then
+            echo "::error::Non-portable dylib reference detected!"
+            exit 1
+          fi
+          tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+
+      - name: Upload macOS release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: dist/snakes-decomp-${{ needs.resolve-tag.outputs.tag }}-macos-arm64.tar.gz
 
   build-android:
     name: Build Android APK
     needs: resolve-tag
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: temurin
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Install Android SDK components
         run: |
@@ -171,16 +396,16 @@ jobs:
             "cmake;3.31.6"
 
       - name: Cache SDL3 Android AAR
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: android/app/libs
           key: android-sdl3-aar-${{ env.SDL_VERSION }}
 
       - name: Cache Android FreeType FetchContent
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: android/.cmake-deps
-          key: android-freetype-2.13.3
+          key: android-freetype-${{ env.FT_VERSION }}
 
       - name: Configure Android signing
         id: sign
@@ -257,28 +482,40 @@ jobs:
           echo "Release APK verified ($SIGNING_MODE)."
 
       - name: Upload Android release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-android
           path: dist-android
 
   publish-release:
     name: Publish GitHub Release
-    needs: [resolve-tag, build-linux, build-android]
+    needs: [resolve-tag, build-linux, build-windows, build-macos, build-android]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
 
       - name: Download Linux artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-linux
           path: release-assets
 
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: release-windows
+          path: release-assets
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: release-macos
+          path: release-assets
+
       - name: Download Android artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-android
           path: release-assets
@@ -306,6 +543,10 @@ jobs:
           - **Android (Universal APK — \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)**: \`SnakesHD-${TAG}-android.apk\`
             - ${SIGN_NOTE}
             - Supports Android 7.0+ (API 24+), 16 KB page-size aligned for Android 15+.
+          - **Windows (x86_64 portable ZIP)**: \`snakes-decomp-${TAG}-windows-x86_64.zip\`
+            - Standalone \`snakes_recomp.exe\` + bundled \`SDL3.dll\` (static FreeType & zlib).
+          - **macOS (Apple Silicon \`arm64\` portable bundle)**: \`snakes-decomp-${TAG}-macos-arm64.tar.gz\`
+            - Standalone \`snakes_recomp\` + bundled \`libSDL3.0.dylib\` (ad-hoc signed, static FreeType).
           - **Linux (x86_64 portable bundle)**: \`snakes-decomp-${TAG}-linux-x86_64.tar.gz\`
             - Includes \`snakes_recomp\` and bundled \`libSDL3.so.0\`.
           - **Checksums**: \`SHA256SUMS.txt\`

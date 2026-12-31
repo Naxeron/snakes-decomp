@@ -1,11 +1,8 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <unistd.h>
 #include "runtime/cpu.h"
 #include "runtime/mem.h"
 #include "runtime/symbian.h"
@@ -91,6 +88,24 @@ static void gamepad_shutdown(void) {
         if (s_gamepads[i]) { SDL_CloseGamepad(s_gamepads[i]); s_gamepads[i] = NULL; }
     }
     gamepad_sync_count();
+}
+
+static void gamepad_rumble_for_event(int ev) {
+    uint16_t lo = 0, hi = 0;
+    uint32_t ms = 0;
+    switch (ev) {
+        case HAPTIC_PICKUP: lo = 0x2400; hi = 0x5800; ms = 45;  break;
+        case HAPTIC_BOOST:  lo = 0x1800; hi = 0x3800; ms = 40;  break;
+        case HAPTIC_COMBO:  lo = 0x4800; hi = 0x9000; ms = 90;  break;
+        case HAPTIC_WALL:   lo = 0xA000; hi = 0x6000; ms = 120; break;
+        case HAPTIC_DEATH:  lo = 0xFFFF; hi = 0xC000; ms = 260; break;
+        default: return;
+    }
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (s_gamepads[i]) {
+            SDL_RumbleGamepad(s_gamepads[i], lo, hi, ms);
+        }
+    }
 }
 
 static bool map_gamepad_button(SDL_GamepadButton btn, int *out_scan, int *out_key) {
@@ -227,16 +242,68 @@ static bool sdl_can_accept_pcm(void) {
     return SDL_GetAudioStreamQueued(s_audio_stream) < target;
 }
 
+static const char *desktop_preset_label(void) {
+    if (!g_cfg.ctrl_tap_latch && !g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
+        g_cfg.ctrl_steer_mode == 0 && g_cfg.ctrl_turn_snap == 0 &&
+        g_cfg.ctrl_cam_stiffness == 35 && !g_cfg.ctrl_low_latency) {
+        return "Orig";
+    }
+    if (g_cfg.ctrl_tap_latch && g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
+        g_cfg.ctrl_steer_mode == 0 && g_cfg.ctrl_turn_snap == 65 &&
+        g_cfg.ctrl_cam_stiffness == 75 && g_cfg.ctrl_low_latency) {
+        return "Crisp";
+    }
+    if (g_cfg.ctrl_tap_latch && g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
+        g_cfg.ctrl_steer_mode == 1 && g_cfg.ctrl_turn_snap == 100 &&
+        g_cfg.ctrl_cam_stiffness == 95 && g_cfg.ctrl_low_latency) {
+        return "Arcade";
+    }
+    return "Custom";
+}
+
+static void cycle_desktop_controls_preset(void) {
+    const char *cur = desktop_preset_label();
+    if (strcmp(cur, "Orig") == 0) {
+        g_cfg.ctrl_tap_latch     = true;
+        g_cfg.ctrl_turn_queue    = true;
+        g_cfg.ctrl_corner_grace  = 0;
+        g_cfg.ctrl_steer_mode    = 0;
+        g_cfg.ctrl_turn_snap     = 65;
+        g_cfg.ctrl_cam_stiffness = 75;
+        g_cfg.ctrl_low_latency   = true;
+    } else if (strcmp(cur, "Crisp") == 0) {
+        g_cfg.ctrl_tap_latch     = true;
+        g_cfg.ctrl_turn_queue    = true;
+        g_cfg.ctrl_corner_grace  = 0;
+        g_cfg.ctrl_steer_mode    = 1;
+        g_cfg.ctrl_turn_snap     = 100;
+        g_cfg.ctrl_cam_stiffness = 95;
+        g_cfg.ctrl_low_latency   = true;
+    } else {
+        g_cfg.ctrl_tap_latch     = false;
+        g_cfg.ctrl_turn_queue    = false;
+        g_cfg.ctrl_corner_grace  = 0;
+        g_cfg.ctrl_steer_mode    = 0;
+        g_cfg.ctrl_turn_snap     = 0;
+        g_cfg.ctrl_cam_stiffness = 35;
+        g_cfg.ctrl_low_latency   = false;
+    }
+}
+
 static void update_window_title(SDL_Window *win) {
-    char title[256];
+    char title[320];
     snprintf(title, sizeof(title),
-             "Snakes HD  |  F5:%s  F6:%s  F7:%s  F8:%s  F9:%s  F10:%s  F11:Full",
-             g_cfg.hd_renderer  ? "HD-GL"   : "Orig-SW",
-             g_cfg.widescreen   ? "16:9"    : "4:5",
-             g_cfg.hq_audio     ? "44kHz"   : "8kHz",
+             "Snakes HD  |  F3:%s  F4:%s  F5:%s(%dx)  F6:%s  F7:%s  F8:%s  F9:%s  F10:%s  F12:%s  F11:Full",
+             desktop_preset_label(),
+             g_cfg.show_fps     ? "FPS"      : "NoFPS",
+             g_cfg.hd_renderer  ? "HD-GL"    : "Orig-SW",
+             g_cfg.msaa_samples,
+             g_cfg.widescreen   ? "16:9"     : "4:5",
+             g_cfg.hq_audio     ? "44kHz"    : "8kHz",
              g_cfg.hd_font      ? "HD-Font"  : "Px-Font",
              g_cfg.interp_60fps ? "High-FPS" : "21FPS",
-             g_cfg.hd_fog       ? "Fog"      : "NoFog");
+             g_cfg.hd_fog       ? "Fog"      : "NoFog",
+             g_cfg.hd_bloom     ? "Bloom"    : "NoBloom");
     SDL_SetWindowTitle(win, title);
 }
 
@@ -311,7 +378,26 @@ static bool boot_symbian_app(Cpu *cpu) {
 }
 
 static bool file_exists(const char *path) {
-    return access(path, R_OK) == 0;
+    SDL_PathInfo info;
+    return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE;
+}
+
+typedef struct AppProbeCtx {
+    const char *dir;
+    char       *out;
+    size_t      out_sz;
+    bool        found;
+} AppProbeCtx;
+
+static SDL_EnumerationResult SDLCALL find_app_cb(void *userdata, const char *dirname, const char *fname) {
+    (void)dirname;
+    AppProbeCtx *ctx = (AppProbeCtx *)userdata;
+    if (SDL_strcasecmp(fname, "6r45_1.app") == 0) {
+        snprintf(ctx->out, ctx->out_sz, "%s/%s", ctx->dir, fname);
+        ctx->found = true;
+        return SDL_ENUM_SUCCESS;
+    }
+    return SDL_ENUM_CONTINUE;
 }
 
 static bool find_app_file(const char *dir, char *out, size_t out_sz) {
@@ -320,36 +406,29 @@ static bool find_app_file(const char *dir, char *out, size_t out_sz) {
     snprintf(out, out_sz, "%s/6R45_1.APP", dir);
     if (file_exists(out)) return true;
 
-    DIR *dp = opendir(dir);
-    if (dp) {
-        struct dirent *de;
-        while ((de = readdir(dp)) != NULL) {
-            if (strcasecmp(de->d_name, "6r45_1.app") == 0) {
-                snprintf(out, out_sz, "%s/%s", dir, de->d_name);
-                closedir(dp);
-                return true;
-            }
-        }
-        closedir(dp);
-    }
+    AppProbeCtx ctx = { dir, out, out_sz, false };
+    SDL_EnumerateDirectory(dir, find_app_cb, &ctx);
+    if (ctx.found) return true;
     if (out_sz > 0) out[0] = '\0';
     return false;
 }
 
-static bool dir_has_game_assets(const char *dir) {
-    DIR *dp = opendir(dir);
-    if (!dp) return false;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (strcasecmp(de->d_name, "6r45_1.app") == 0 ||
-            strcasecmp(de->d_name, "6r45-zz01.pak") == 0 ||
-            strcasecmp(de->d_name, "6r45-zz01.pakc") == 0) {
-            closedir(dp);
-            return true;
-        }
+static SDL_EnumerationResult SDLCALL dir_has_assets_cb(void *userdata, const char *dirname, const char *fname) {
+    (void)dirname;
+    bool *found = (bool *)userdata;
+    if (SDL_strcasecmp(fname, "6r45_1.app") == 0 ||
+        SDL_strcasecmp(fname, "6r45-zz01.pak") == 0 ||
+        SDL_strcasecmp(fname, "6r45-zz01.pakc") == 0) {
+        *found = true;
+        return SDL_ENUM_SUCCESS;
     }
-    closedir(dp);
-    return false;
+    return SDL_ENUM_CONTINUE;
+}
+
+static bool dir_has_game_assets(const char *dir) {
+    bool found = false;
+    SDL_EnumerateDirectory(dir, dir_has_assets_cb, &found);
+    return found;
 }
 
 static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app_sz,
@@ -386,26 +465,26 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
         snprintf(save_out, save_sz, "../saves");
         return;
     }
-    char exe[512];
-    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    if (n > 0) {
-        exe[n] = '\0';
-        char *slash = strrchr(exe, '/');
-        if (slash) {
-            *slash = '\0';
-            char dir_probe[560];
-            snprintf(dir_probe, sizeof(dir_probe), "%s/apps/6r45_1", exe);
-            if (dir_has_game_assets(dir_probe)) {
-                snprintf(app_out, app_sz, "%s/apps/6r45_1", exe);
-                snprintf(save_out, save_sz, "%s/saves", exe);
-                return;
-            }
-            snprintf(dir_probe, sizeof(dir_probe), "%s/../apps/6r45_1", exe);
-            if (dir_has_game_assets(dir_probe)) {
-                snprintf(app_out, app_sz, "%s/../apps/6r45_1", exe);
-                snprintf(save_out, save_sz, "%s/../saves", exe);
-                return;
-            }
+    const char *base = SDL_GetBasePath();
+    if (base && base[0]) {
+        char exe[480];
+        snprintf(exe, sizeof(exe), "%s", base);
+        size_t len = strlen(exe);
+        while (len > 1 && (exe[len - 1] == '/' || exe[len - 1] == '\\')) {
+            exe[--len] = '\0';
+        }
+        char dir_probe[560];
+        snprintf(dir_probe, sizeof(dir_probe), "%s/apps/6r45_1", exe);
+        if (dir_has_game_assets(dir_probe)) {
+            snprintf(app_out, app_sz, "%s/apps/6r45_1", exe);
+            snprintf(save_out, save_sz, "%s/saves", exe);
+            return;
+        }
+        snprintf(dir_probe, sizeof(dir_probe), "%s/../apps/6r45_1", exe);
+        if (dir_has_game_assets(dir_probe)) {
+            snprintf(app_out, app_sz, "%s/../apps/6r45_1", exe);
+            snprintf(save_out, save_sz, "%s/../saves", exe);
+            return;
         }
     }
     snprintf(app_out, app_sz, "apps/6r45_1");
@@ -421,6 +500,9 @@ static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#ifdef __APPLE__
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+#endif
 #endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
@@ -451,6 +533,7 @@ int main(int argc, char **argv) {
     int demo_keys = 0;
     int trace = 0;
     bool vsync = true;
+    bool use_ini = true;
 
     s_audio_stream = NULL;
     s_audio_rate = 0;
@@ -463,6 +546,29 @@ int main(int argc, char **argv) {
     hooks_init_defaults();
     interp_reset();
     audio_hq_reset();
+
+    /* First pass: locate directories & headless/ini flags before loading desktop snakes.ini */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--headless") == 0 && i + 1 < argc) {
+            headless_steps = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--app-dir") == 0 && i + 1 < argc) {
+            explicit_app_dir = argv[++i];
+        } else if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) {
+            explicit_save_dir = argv[++i];
+        } else if (strcmp(argv[i], "--no-ini") == 0) {
+            use_ini = false;
+        }
+    }
+
+    char app_dir[512], save_dir[512], app_path[640];
+    resolve_dirs(explicit_app_dir, app_dir, sizeof(app_dir), save_dir, sizeof(save_dir));
+    if (explicit_save_dir) snprintf(save_dir, sizeof(save_dir), "%s", explicit_save_dir);
+
+#ifndef __ANDROID__
+    if (headless_steps <= 0 && use_ini) {
+        hooks_load_ini(save_dir);
+    }
+#endif
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--headless") == 0 && i + 1 < argc) {
@@ -481,6 +587,15 @@ int main(int argc, char **argv) {
             g_cfg.interp_60fps = false;
         } else if (strcmp(argv[i], "--no-fog") == 0) {
             g_cfg.hd_fog = false;
+        } else if (strcmp(argv[i], "--no-bloom") == 0) {
+            g_cfg.hd_bloom = false;
+        } else if (strcmp(argv[i], "--bloom") == 0) {
+            g_cfg.hd_bloom = true;
+        } else if (strcmp(argv[i], "--msaa") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            g_cfg.msaa_samples = (v <= 0) ? 0 : (v <= 2 ? 2 : 4);
+        } else if (strcmp(argv[i], "--fps") == 0) {
+            g_cfg.show_fps = true;
         } else if (strcmp(argv[i], "--smooth-sprites") == 0) {
             g_cfg.smooth_sprites = true;
         } else if (strcmp(argv[i], "--skip-intro") == 0) {
@@ -521,12 +636,11 @@ int main(int argc, char **argv) {
             explicit_app_dir = argv[++i];
         } else if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) {
             explicit_save_dir = argv[++i];
+        } else if (strcmp(argv[i], "--no-ini") == 0) {
+            use_ini = false;
         }
     }
 
-    char app_dir[512], save_dir[512], app_path[600];
-    resolve_dirs(explicit_app_dir, app_dir, sizeof(app_dir), save_dir, sizeof(save_dir));
-    if (explicit_save_dir) snprintf(save_dir, sizeof(save_dir), "%s", explicit_save_dir);
     find_app_file(app_dir, app_path, sizeof(app_path));
     APP_LOG("[BOOT] app_dir=%s save_dir=%s app_path=%s\n", app_dir, save_dir, app_path);
     if (!mem_init(app_path)) return 1;
@@ -659,9 +773,9 @@ int main(int argc, char **argv) {
 
     int init_w = g_cfg.widescreen ? 1280 : (SCREEN_W * 4);
     int init_h = g_cfg.widescreen ? 720  : (SCREEN_H * 4);
-    SDL_WindowFlags win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+    SDL_WindowFlags win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #ifdef __ANDROID__
-    win_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    win_flags |= SDL_WINDOW_FULLSCREEN;
 #endif
     SDL_Window *win = SDL_CreateWindow("Snakes HD", init_w, init_h, win_flags);
     if (!win) {
@@ -696,23 +810,32 @@ int main(int argc, char **argv) {
 
     bool is_fullscreen = false;
     bool app_paused = false;
+    bool prev_settings_paused = false;
     while (!g_rt.quit_requested) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_TERMINATING) {
                 g_rt.quit_requested = true;
             } else if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
-                app_paused = true;
-                if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
                 for (int i = 0; i < 32; i++) {
                     if (held_vkeys[i].held) {
                         rt_send_key(&cpu, held_vkeys[i].scan, held_vkeys[i].key, 2);
                         held_vkeys[i].held = false;
                     }
                 }
+                /* Auto-pause active gameplay cleanly before backgrounding */
+                if ((android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0) {
+                    rt_send_key(&cpu, 165, 0xF843, 3);
+                    rt_send_key(&cpu, 165, 0xF843, 1);
+                    rt_send_key(&cpu, 165, 0xF843, 2);
+                }
+                app_paused = true;
+                if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
             } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
                 app_paused = false;
-                if (s_audio_stream) SDL_ResumeAudioStreamDevice(s_audio_stream);
+                if (s_audio_stream && !android_bridge_is_settings_paused()) {
+                    SDL_ResumeAudioStreamDevice(s_audio_stream);
+                }
                 interp_reset();
                 g_rt.frame_dirty = true;
             } else if (ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
@@ -739,37 +862,52 @@ int main(int argc, char **argv) {
                 gamepad_handle_axis(&cpu, (SDL_GamepadAxis)ev.gaxis.axis, ev.gaxis.value);
             } else if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
                 if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
-                    if (ev.key.scancode == SDL_SCANCODE_F5) {
+                    bool cfg_changed = false;
+                    if (ev.key.scancode == SDL_SCANCODE_F3) {
+                        cycle_desktop_controls_preset();
+                        cfg_changed = true;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F4) {
+                        g_cfg.show_fps = !g_cfg.show_fps;
+                        cfg_changed = true;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F5 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                        g_cfg.msaa_samples = (g_cfg.msaa_samples >= 4) ? 2 : (g_cfg.msaa_samples == 2 ? 0 : 4);
+                        cfg_changed = true;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F5) {
                         g_cfg.hd_renderer = !g_cfg.hd_renderer;
                         interp_reset();
-                        update_window_title(win);
-                        continue;
+                        cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F6) {
                         g_cfg.widescreen = !g_cfg.widescreen;
-                        update_window_title(win);
-                        continue;
+                        cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F7) {
                         g_cfg.hq_audio = !g_cfg.hq_audio;
                         audio_hq_reset();
-                        update_window_title(win);
-                        continue;
+                        cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F8) {
                         g_cfg.hd_font = !g_cfg.hd_font;
-                        update_window_title(win);
-                        continue;
+                        cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F9) {
                         g_cfg.interp_60fps = !g_cfg.interp_60fps;
                         interp_reset();
-                        update_window_title(win);
-                        continue;
+                        cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F10) {
                         g_cfg.hd_fog = !g_cfg.hd_fog;
-                        update_window_title(win);
-                        continue;
+                        cfg_changed = true;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F12) {
+                        g_cfg.hd_bloom = !g_cfg.hd_bloom;
+                        cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F11 ||
                                (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
                         is_fullscreen = !is_fullscreen;
                         SDL_SetWindowFullscreen(win, is_fullscreen);
+                        continue;
+                    }
+                    if (cfg_changed) {
+                        g_rt.frame_dirty = true;
+#ifndef __ANDROID__
+                        update_window_title(win);
+                        if (use_ini) hooks_save_ini(save_dir);
+#endif
                         continue;
                     }
                 }
@@ -847,6 +985,9 @@ int main(int argc, char **argv) {
             g_cfg.hd_font        = acfg.hd_font;
             g_cfg.interp_60fps   = acfg.interp_60fps;
             g_cfg.hd_fog         = acfg.hd_fog;
+            g_cfg.hd_bloom       = acfg.hd_bloom;
+            g_cfg.msaa_samples   = (acfg.msaa_samples <= 0) ? 0 : (acfg.msaa_samples <= 2 ? 2 : 4);
+            g_cfg.show_fps       = acfg.show_fps;
             g_cfg.smooth_sprites = acfg.smooth_sprites;
             if (need_interp_reset) interp_reset();
             if (need_audio_reset)  audio_hq_reset();
@@ -874,9 +1015,49 @@ int main(int argc, char **argv) {
             g_rt.frame_dirty = true;
         }
 
+        bool settings_paused = android_bridge_is_settings_paused();
+        if (settings_paused != prev_settings_paused) {
+            prev_settings_paused = settings_paused;
+            if (settings_paused) {
+                if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
+            } else {
+                if (s_audio_stream) SDL_ResumeAudioStreamDevice(s_audio_stream);
+                interp_reset();
+                g_rt.frame_dirty = true;
+            }
+        }
+
+        if (settings_paused) {
+            /* Keep simulation & audio frozen while Android Settings overlay is open,
+               but re-render the current frozen scene if the user toggles graphics live! */
+            if (g_rt.frame_dirty) {
+                SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
+                int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+                int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+                gl_renderer_resize(fb_w, fb_h);
+                if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_has_snapshot()) {
+                    interp_render_frame(&cpu, 1.0f);
+                    gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, true);
+                } else {
+                    gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, g_rt.gl_frame_ready);
+                }
+                SDL_GL_SwapWindow(win);
+                g_rt.frame_dirty = false;
+            } else {
+                SDL_Delay(16);
+            }
+            continue;
+        }
+
         uint64_t frame_us = rt_now_us();
         rt_pump_actives_at(&cpu, frame_us);
         rt_drain_ready_actives(&cpu);
+
+        int haptic_ev = hooks_pop_haptic();
+        if (haptic_ev != HAPTIC_NONE) {
+            gamepad_rumble_for_event(haptic_ev);
+            android_bridge_push_haptic(haptic_ev);
+        }
 
         if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_can_render()) {
             /* True 3D engine-level high-FPS (60/120/144+ Hz VSync-paced) */

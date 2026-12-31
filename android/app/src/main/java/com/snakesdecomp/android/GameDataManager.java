@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Validates and imports user-supplied Snakes game files from:
@@ -137,6 +138,17 @@ public final class GameDataManager {
         return new DataStatus(false, v.totalFiles, v.missing, sb.toString(), "Incomplete game files");
     }
 
+    public static boolean hasSaveFiles(Context ctx) {
+        File saveDir = getSaveDir(ctx);
+        if (!saveDir.isDirectory()) return false;
+        File[] files = saveDir.listFiles();
+        if (files == null) return false;
+        for (File f : files) {
+            if (f.isFile() && f.length() > 0 && !f.getName().endsWith(".tmp")) return true;
+        }
+        return false;
+    }
+
     public static String getSaveSummary(Context ctx) {
         File saveDir = getSaveDir(ctx);
         if (!saveDir.isDirectory()) return "No save data yet";
@@ -144,9 +156,119 @@ public final class GameDataManager {
         if (files == null || files.length == 0) return "No save data yet";
         int count = 0;
         for (File f : files) {
-            if (f.isFile() && f.length() > 0) count++;
+            if (f.isFile() && f.length() > 0 && !f.getName().endsWith(".tmp")) count++;
         }
         return count == 0 ? "No save data yet" : (count + " save file(s) stored in app data");
+    }
+
+    /**
+     * Export all save files (sno.bin, sts.bin, etc.) from app-private storage into a portable .ZIP.
+     */
+    public static ImportResult exportSavesZip(Context ctx, Uri outUri) {
+        File saveDir = getSaveDir(ctx);
+        File[] files = saveDir.isDirectory() ? saveDir.listFiles() : null;
+        List<File> toPack = new ArrayList<>();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && f.length() > 0 && !f.getName().endsWith(".tmp")) {
+                    toPack.add(f);
+                }
+            }
+        }
+        if (toPack.isEmpty()) {
+            return new ImportResult(false, "No save data found yet. Play a game first before exporting saves.", 0);
+        }
+
+        int exported = 0;
+        try (OutputStream raw = ctx.getContentResolver().openOutputStream(outUri)) {
+            if (raw == null) {
+                return new ImportResult(false, "Unable to open destination file for writing.", 0);
+            }
+            try (ZipOutputStream zos = new ZipOutputStream(raw)) {
+                byte[] buf = new byte[16384];
+                for (File f : toPack) {
+                    ZipEntry ze = new ZipEntry(f.getName().toLowerCase(Locale.ROOT));
+                    zos.putNextEntry(ze);
+                    try (FileInputStream fis = new FileInputStream(f)) {
+                        int n;
+                        while ((n = fis.read(buf)) > 0) {
+                            zos.write(buf, 0, n);
+                        }
+                    }
+                    zos.closeEntry();
+                    exported++;
+                }
+            }
+        } catch (IOException e) {
+            return new ImportResult(false, "Failed to export save backup: " + e.getMessage(), 0);
+        }
+        return new ImportResult(true, "Exported " + exported + " save file(s) to ZIP backup!", exported);
+    }
+
+    /**
+     * Restore Snakes save files (sno.bin, sts.bin, *.bin) from a .ZIP backup into app-private saves/.
+     */
+    public static ImportResult importSavesZip(Context ctx, Uri inUri) {
+        final int MAX_SAVE_FILE_BYTES = 2 * 1024 * 1024;
+        File stageDir = new File(ctx.getCacheDir(), "save_import_" + System.currentTimeMillis());
+        stageDir.mkdirs();
+
+        int restored = 0;
+        try (InputStream raw = ctx.getContentResolver().openInputStream(inUri)) {
+            if (raw == null) {
+                deleteRecursive(stageDir);
+                return new ImportResult(false, "Unable to open selected save backup.", 0);
+            }
+            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw))) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (entry.isDirectory()) continue;
+                    String norm = normalizeZipPath(entry.getName());
+                    if (norm == null) continue;
+                    String base = basename(norm).toLowerCase(Locale.ROOT);
+                    if (base.isEmpty() || base.contains("/") || base.contains("\\")) continue;
+                    if (!"sno.bin".equals(base) && !"sts.bin".equals(base) && !base.endsWith(".bin")) {
+                        continue;
+                    }
+                    byte[] data = readAllBytesCapped(zis, MAX_SAVE_FILE_BYTES);
+                    if (data.length == 0) continue;
+                    File out = new File(stageDir, base);
+                    try (FileOutputStream fos = new FileOutputStream(out)) {
+                        fos.write(data);
+                    }
+                    restored++;
+                }
+            }
+        } catch (IOException e) {
+            deleteRecursive(stageDir);
+            return new ImportResult(false, "Failed to read save backup ZIP: " + e.getMessage(), 0);
+        }
+
+        if (restored == 0) {
+            deleteRecursive(stageDir);
+            return new ImportResult(false,
+                    "No Snakes save files (sno.bin / sts.bin) were found inside this ZIP backup.", 0);
+        }
+
+        File saveDir = getSaveDir(ctx);
+        saveDir.mkdirs();
+        File[] staged = stageDir.listFiles();
+        try {
+            if (staged != null) {
+                for (File f : staged) {
+                    if (!f.isFile()) continue;
+                    File dst = new File(saveDir, f.getName());
+                    try (InputStream in = new FileInputStream(f)) {
+                        copyStreamToFile(in, dst);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            deleteRecursive(stageDir);
+            return new ImportResult(false, "Failed to install restored saves: " + e.getMessage(), 0);
+        }
+        deleteRecursive(stageDir);
+        return new ImportResult(true, "Restored " + restored + " save file(s) from backup!", restored);
     }
 
     public static void clearGameData(Context ctx) {

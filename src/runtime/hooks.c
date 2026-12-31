@@ -16,13 +16,22 @@ static int32_t  s_min_x = INT_MAX, s_max_x = INT_MIN;
 static int32_t  s_min_z = INT_MAX, s_max_z = INT_MIN;
 static uint32_t s_sprite_flags_seen = 0;
 
+#include <SDL3/SDL.h>
+#include <ctype.h>
+#include <stdlib.h>
+
+static int s_pending_haptic = HAPTIC_NONE;
+
 void hooks_init_defaults(void) {
-    g_cfg.hd_renderer    = true;
-    g_cfg.widescreen     = true;
-    g_cfg.hq_audio       = true;
-    g_cfg.hd_font        = true;
-    g_cfg.interp_60fps   = true;
-    g_cfg.hd_fog         = true;
+    g_cfg.hd_renderer       = true;
+    g_cfg.widescreen        = true;
+    g_cfg.hq_audio          = true;
+    g_cfg.hd_font           = true;
+    g_cfg.interp_60fps      = true;
+    g_cfg.hd_fog            = true;
+    g_cfg.hd_bloom          = true;
+    g_cfg.msaa_samples      = 4;
+    g_cfg.show_fps          = false;
     g_cfg.smooth_sprites    = false;
     g_cfg.skip_intro        = false;
     g_cfg.dump_dl_stats     = false;
@@ -33,6 +42,7 @@ void hooks_init_defaults(void) {
     g_cfg.ctrl_turn_snap    = 0;
     g_cfg.ctrl_cam_stiffness= 35;
     g_cfg.ctrl_low_latency  = false;
+    s_pending_haptic        = HAPTIC_NONE;
     memset(s_op_counts, 0, sizeof(s_op_counts));
     memset(s_clear_counts, 0, sizeof(s_clear_counts));
     memset(s_fade_counts, 0, sizeof(s_fade_counts));
@@ -40,6 +50,110 @@ void hooks_init_defaults(void) {
     s_min_x = INT_MAX; s_max_x = INT_MIN;
     s_min_z = INT_MAX; s_max_z = INT_MIN;
     s_sprite_flags_seen = 0;
+}
+
+void hooks_push_haptic(int event_id) {
+    if (event_id > s_pending_haptic) {
+        s_pending_haptic = event_id;
+    }
+}
+
+int hooks_pop_haptic(void) {
+    int ev = s_pending_haptic;
+    s_pending_haptic = HAPTIC_NONE;
+    return ev;
+}
+
+static int clamp_int(int v, int lo, int hi) {
+    return (v < lo) ? lo : (v > hi ? hi : v);
+}
+
+static int sanitize_msaa(int v) {
+    if (v <= 0) return 0;
+    if (v <= 2) return 2;
+    return 4;
+}
+
+static bool parse_ini_bool(const char *val) {
+    return (val[0] == '1' || val[0] == 't' || val[0] == 'T' || val[0] == 'y' || val[0] == 'Y');
+}
+
+bool hooks_load_ini(const char *save_dir) {
+    if (!save_dir || !save_dir[0]) return false;
+    char path[600];
+    snprintf(path, sizeof(path), "%s/snakes.ini", save_dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p == '\0' || *p == '#' || *p == ';' || *p == '[') continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = p;
+        char *ke = eq - 1;
+        while (ke >= k && isspace((unsigned char)*ke)) *ke-- = '\0';
+        char *v = eq + 1;
+        while (*v && isspace((unsigned char)*v)) v++;
+        char *ve = v + strlen(v) - 1;
+        while (ve >= v && isspace((unsigned char)*ve)) *ve-- = '\0';
+
+        if      (SDL_strcasecmp(k, "hd_renderer") == 0)        g_cfg.hd_renderer       = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "widescreen") == 0)         g_cfg.widescreen        = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "hq_audio") == 0)           g_cfg.hq_audio          = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "hd_font") == 0)            g_cfg.hd_font           = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "interp_60fps") == 0)       g_cfg.interp_60fps      = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "hd_fog") == 0)             g_cfg.hd_fog            = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "hd_bloom") == 0)           g_cfg.hd_bloom          = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "msaa_samples") == 0)       g_cfg.msaa_samples      = sanitize_msaa(atoi(v));
+        else if (SDL_strcasecmp(k, "show_fps") == 0)           g_cfg.show_fps          = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "smooth_sprites") == 0)     g_cfg.smooth_sprites    = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "skip_intro") == 0)         g_cfg.skip_intro        = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "ctrl_tap_latch") == 0)     g_cfg.ctrl_tap_latch    = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "ctrl_turn_queue") == 0)    g_cfg.ctrl_turn_queue   = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "ctrl_corner_grace") == 0)  g_cfg.ctrl_corner_grace = clamp_int(atoi(v), 0, 2);
+        else if (SDL_strcasecmp(k, "ctrl_steer_mode") == 0)    g_cfg.ctrl_steer_mode   = clamp_int(atoi(v), 0, 2);
+        else if (SDL_strcasecmp(k, "ctrl_turn_snap") == 0)     g_cfg.ctrl_turn_snap    = clamp_int(atoi(v), 0, 100);
+        else if (SDL_strcasecmp(k, "ctrl_cam_stiffness") == 0) g_cfg.ctrl_cam_stiffness= clamp_int(atoi(v), 35, 100);
+        else if (SDL_strcasecmp(k, "ctrl_low_latency") == 0)   g_cfg.ctrl_low_latency  = parse_ini_bool(v);
+    }
+    fclose(f);
+    return true;
+}
+
+bool hooks_save_ini(const char *save_dir) {
+    if (!save_dir || !save_dir[0]) return false;
+    SDL_CreateDirectory(save_dir);
+    char path[600];
+    snprintf(path, sizeof(path), "%s/snakes.ini", save_dir);
+    FILE *f = fopen(path, "w");
+    if (!f) return false;
+    fprintf(f, "# Snakes HD desktop configuration (CLI flags override these values)\n");
+    fprintf(f, "[video]\n");
+    fprintf(f, "hd_renderer=%d\n", g_cfg.hd_renderer ? 1 : 0);
+    fprintf(f, "widescreen=%d\n", g_cfg.widescreen ? 1 : 0);
+    fprintf(f, "hd_font=%d\n", g_cfg.hd_font ? 1 : 0);
+    fprintf(f, "interp_60fps=%d\n", g_cfg.interp_60fps ? 1 : 0);
+    fprintf(f, "hd_fog=%d\n", g_cfg.hd_fog ? 1 : 0);
+    fprintf(f, "hd_bloom=%d\n", g_cfg.hd_bloom ? 1 : 0);
+    fprintf(f, "msaa_samples=%d\n", sanitize_msaa(g_cfg.msaa_samples));
+    fprintf(f, "show_fps=%d\n", g_cfg.show_fps ? 1 : 0);
+    fprintf(f, "smooth_sprites=%d\n", g_cfg.smooth_sprites ? 1 : 0);
+    fprintf(f, "skip_intro=%d\n", g_cfg.skip_intro ? 1 : 0);
+    fprintf(f, "\n[audio]\n");
+    fprintf(f, "hq_audio=%d\n", g_cfg.hq_audio ? 1 : 0);
+    fprintf(f, "\n[controls]\n");
+    fprintf(f, "ctrl_tap_latch=%d\n", g_cfg.ctrl_tap_latch ? 1 : 0);
+    fprintf(f, "ctrl_turn_queue=%d\n", g_cfg.ctrl_turn_queue ? 1 : 0);
+    fprintf(f, "ctrl_corner_grace=%d\n", clamp_int(g_cfg.ctrl_corner_grace, 0, 2));
+    fprintf(f, "ctrl_steer_mode=%d\n", clamp_int(g_cfg.ctrl_steer_mode, 0, 2));
+    fprintf(f, "ctrl_turn_snap=%d\n", clamp_int(g_cfg.ctrl_turn_snap, 0, 100));
+    fprintf(f, "ctrl_cam_stiffness=%d\n", clamp_int(g_cfg.ctrl_cam_stiffness, 35, 100));
+    fprintf(f, "ctrl_low_latency=%d\n", g_cfg.ctrl_low_latency ? 1 : 0);
+    fclose(f);
+    return true;
 }
 
 static void record_vert(uint32_t v) {

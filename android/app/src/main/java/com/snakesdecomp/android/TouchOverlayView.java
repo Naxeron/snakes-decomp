@@ -113,6 +113,8 @@ public final class TouchOverlayView extends View {
     private boolean smartDpad = true;
     private boolean extraButtons = true;
     private int steerMode = GamePrefs.STEER_RELATIVE;
+    private boolean touchMirror = false;
+    private int touchScalePct = 100;
 
     // Live native runtime flags polled every 120ms so menus always have 4-way navigation
     private boolean inGameplay = false;
@@ -310,17 +312,23 @@ public final class TouchOverlayView extends View {
     }
 
     public void applyPrefs(boolean visible, int opacityPct, boolean haptics,
-                           String layout, boolean smartDpad, boolean extraButtons, int steerMode) {
+                           String layout, boolean smartDpad, boolean extraButtons, int steerMode,
+                           boolean mirror, int scalePct) {
         String safeLayout = (GamePrefs.LAYOUT_SPLIT.equals(layout) || GamePrefs.LAYOUT_SWIPE.equals(layout))
                 ? layout : GamePrefs.LAYOUT_DPAD;
+        int safeScale = Math.max(80, Math.min(125, scalePct));
         boolean changed = (this.controlsVisible != visible)
                 || (this.landscapeOpacityPct != opacityPct)
                 || (this.hapticsEnabled != haptics)
                 || !safeLayout.equals(this.touchLayout)
                 || (this.smartDpad != smartDpad)
                 || (this.extraButtons != extraButtons)
-                || (this.steerMode != steerMode);
-        boolean layoutSwitched = !safeLayout.equals(this.touchLayout) || (this.controlsVisible != visible);
+                || (this.steerMode != steerMode)
+                || (this.touchMirror != mirror)
+                || (this.touchScalePct != safeScale);
+        boolean layoutSwitched = !safeLayout.equals(this.touchLayout)
+                || (this.controlsVisible != visible)
+                || (this.touchMirror != mirror);
         this.controlsVisible = visible;
         this.landscapeOpacityPct = Math.max(30, Math.min(100, opacityPct));
         this.hapticsEnabled = haptics;
@@ -328,6 +336,8 @@ public final class TouchOverlayView extends View {
         this.smartDpad = smartDpad;
         this.extraButtons = extraButtons;
         this.steerMode = steerMode;
+        this.touchMirror = mirror;
+        this.touchScalePct = safeScale;
         if (!visible || layoutSwitched) {
             releaseAllTrackedKeys();
         }
@@ -532,15 +542,16 @@ public final class TouchOverlayView extends View {
                     splitPadsVisible = true;
                 } else {
                     // Classic circular D-pad + circular action cluster
+                    float scale = touchScalePct / 100f;
                     float mainCy = (mainTop + mainBottom) * 0.5f;
-                    dpadR = Math.min(dp(72), Math.min(mainAvailH * 0.44f, w * 0.205f));
+                    dpadR = Math.min(dp(72) * scale, Math.min(mainAvailH * 0.48f, w * 0.235f));
                     dpadCx = padX + dpadR + dp(6);
                     dpadCy = mainCy;
 
-                    float boostR = Math.min(dp(36), dpadR * 0.50f);
-                    float okR    = Math.min(dp(29), dpadR * 0.41f);
-                    float actR   = Math.min(dp(26), dpadR * 0.37f);
-                    float gap    = dp(14);
+                    float boostR = Math.min(dp(36) * scale, Math.min(dpadR * 0.52f, mainAvailH * 0.26f));
+                    float okR    = Math.min(dp(29) * scale, Math.min(dpadR * 0.42f, mainAvailH * 0.22f));
+                    float actR   = Math.min(dp(26) * scale, Math.min(dpadR * 0.38f, mainAvailH * 0.20f));
+                    float gap    = dp(12) * Math.min(1.1f, scale);
 
                     btnBoost.isCircularAction = true;
                     btnOk.isCircularAction = true;
@@ -551,7 +562,7 @@ public final class TouchOverlayView extends View {
 
                     float rightAnchorX = w - padX - boostR - dp(4);
                     btnBoost.cx = rightAnchorX;
-                    btnBoost.cy = mainCy + boostR * 0.52f;
+                    btnBoost.cy = Math.min(mainBottom - boostR, mainCy + boostR * 0.50f);
                     btnBoost.radius = boostR;
 
                     float okDist = boostR + okR + gap;
@@ -561,13 +572,13 @@ public final class TouchOverlayView extends View {
 
                     float actDist = boostR + actR + gap;
                     btnAct.cx = btnBoost.cx - dp(4);
-                    btnAct.cy = btnBoost.cy - actDist;
+                    btnAct.cy = Math.max(mainTop + actR, btnBoost.cy - actDist);
                     btnAct.radius = actR;
 
                     if (showHex) {
                         btnSharp.isCircularAction = true;
                         btnSharp.visible = true;
-                        float hexR = Math.min(dp(21), dpadR * 0.31f);
+                        float hexR = Math.min(dp(21) * scale, dpadR * 0.32f);
                         btnSharp.cx = btnOk.cx;
                         btnSharp.cy = Math.min(mainBottom - hexR, btnOk.cy + okR + hexR + dp(10));
                         btnSharp.radius = hexR;
@@ -587,6 +598,7 @@ public final class TouchOverlayView extends View {
             float rightEdge = w - insetRight - dp(18);
             float topEdge = insetTop + dp(12);
             float bottomEdge = h - insetBottom - dp(16);
+            float scale = touchScalePct / 100f;
 
             if (controlsVisible) {
                 float pillH = dp(30);
@@ -614,8 +626,8 @@ public final class TouchOverlayView extends View {
 
                 if (GamePrefs.LAYOUT_SWIPE.equals(eff)) {
                     // Minimal translucent corner Boost & Item buttons, center screen wide open for swipe/tap
-                    float boostR = Math.min(dp(34), h * 0.105f);
-                    float actR   = Math.min(dp(27), h * 0.085f);
+                    float boostR = Math.min(dp(34) * scale, h * 0.13f);
+                    float actR   = Math.min(dp(27) * scale, h * 0.105f);
                     btnBoost.isCircularAction = true;
                     btnAct.isCircularAction = true;
                     btnBoost.visible = true;
@@ -632,21 +644,21 @@ public final class TouchOverlayView extends View {
                     if (showHex) {
                         btnSharp.isCircularAction = true;
                         btnSharp.visible = true;
-                        float hexR = Math.min(dp(22), h * 0.072f);
+                        float hexR = Math.min(dp(22) * scale, h * 0.088f);
                         btnSharp.cx = btnAct.cx + actR + hexR + dp(12);
                         btnSharp.cy = bottomEdge - hexR - dp(6);
                         btnSharp.radius = hexR;
                     }
                 } else if (GamePrefs.LAYOUT_SPLIT.equals(eff)) {
                     // Large two-thumb translucent L/R steer pads on bottom-left & bottom-right
-                    float padW = Math.min(dp(126), w * 0.17f);
-                    float padH = Math.min(dp(92), h * 0.27f);
+                    float padW = Math.min(dp(126) * scale, w * 0.21f);
+                    float padH = Math.min(dp(92) * scale, h * 0.33f);
                     padLeftRect.set(leftEdge, bottomEdge - padH, leftEdge + padW, bottomEdge);
                     padRightRect.set(rightEdge - padW, bottomEdge - padH, rightEdge, bottomEdge);
                     splitPadsVisible = true;
 
-                    float actR   = Math.min(dp(26), h * 0.082f);
-                    float boostR = Math.min(dp(32), h * 0.098f);
+                    float actR   = Math.min(dp(26) * scale, h * 0.10f);
+                    float boostR = Math.min(dp(32) * scale, h * 0.12f);
                     btnAct.isCircularAction = true;
                     btnBoost.isCircularAction = true;
                     btnAct.visible = true;
@@ -663,21 +675,21 @@ public final class TouchOverlayView extends View {
                     if (showHex) {
                         btnSharp.isCircularAction = true;
                         btnSharp.visible = true;
-                        float hexR = Math.min(dp(21), h * 0.068f);
+                        float hexR = Math.min(dp(21) * scale, h * 0.084f);
                         btnSharp.cx = btnAct.cx + actR + hexR + dp(10);
                         btnSharp.cy = btnAct.cy + dp(2);
                         btnSharp.radius = hexR;
                     }
                 } else {
                     // Classic D-pad + circular action cluster
-                    dpadR = Math.min(dp(66), Math.min(h * 0.21f, w * 0.105f));
+                    dpadR = Math.min(dp(66) * scale, Math.min(h * 0.26f, w * 0.135f));
                     dpadCx = leftEdge + dpadR + dp(4);
                     dpadCy = bottomEdge - dpadR - dp(4);
 
-                    float boostR = Math.min(dp(34), dpadR * 0.51f);
-                    float okR    = Math.min(dp(27), dpadR * 0.41f);
-                    float actR   = Math.min(dp(24), dpadR * 0.37f);
-                    float gap    = dp(13);
+                    float boostR = Math.min(dp(34) * scale, dpadR * 0.53f);
+                    float okR    = Math.min(dp(27) * scale, dpadR * 0.42f);
+                    float actR   = Math.min(dp(24) * scale, dpadR * 0.38f);
+                    float gap    = dp(12) * Math.min(1.1f, scale);
 
                     btnBoost.isCircularAction = true;
                     btnOk.isCircularAction = true;
@@ -703,7 +715,7 @@ public final class TouchOverlayView extends View {
                     if (showHex) {
                         btnSharp.isCircularAction = true;
                         btnSharp.visible = true;
-                        float hexR = Math.min(dp(21), dpadR * 0.32f);
+                        float hexR = Math.min(dp(21) * scale, dpadR * 0.33f);
                         btnSharp.cx = btnOk.cx - okR - hexR - dp(8);
                         btnSharp.cy = bottomEdge - hexR - dp(4);
                         btnSharp.radius = hexR;
@@ -712,6 +724,27 @@ public final class TouchOverlayView extends View {
             } else {
                 float gearSz = dp(34);
                 btnSettings.rect.set(rightEdge - gearSz, topEdge, rightEdge, topEdge + gearSz);
+            }
+        }
+
+        // Left-handed / mirrored deck transform (swaps D-pad & action clusters around safe midpoint;
+        // keeps L/R steer pads on their natural left/right thumbs!)
+        if (controlsVisible && touchMirror) {
+            float midX = (insetLeft + (w - insetRight)) * 0.5f;
+            if (dpadR > 0f) {
+                dpadCx = 2f * midX - dpadCx;
+            }
+            ButtonSpec[] toMirror = { btnBoost, btnOk, btnAct, btnSharp };
+            for (ButtonSpec b : toMirror) {
+                if (!b.visible) continue;
+                if (b.isCircularAction) {
+                    b.cx = 2f * midX - b.cx;
+                } else {
+                    float oldL = b.rect.left;
+                    float oldR = b.rect.right;
+                    b.rect.left  = 2f * midX - oldR;
+                    b.rect.right = 2f * midX - oldL;
+                }
             }
         }
 

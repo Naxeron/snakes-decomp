@@ -13,6 +13,9 @@ typedef struct PortConfig {
     bool hd_font;         /* F8: FreeType native-HD TTF text vs crisp pixel font */
     bool interp_60fps;    /* F9: smooth 60/120/144+ Hz 3D engine-level high-FPS mode */
     bool hd_fog;          /* F10: smooth per-pixel GPU horizon fog & seamless toroidal wrap */
+    bool hd_bloom;        /* F12: optional dual-pass neon bloom on 3D arena/wireframes */
+    int  msaa_samples;    /* Shift+F5: 0 (Off), 2 (2x), or 4 (4x) MSAA on HD FBO */
+    bool show_fps;        /* F4: compact FPS & frame-time HUD overlay */
     bool smooth_sprites;  /* Bilinear vs nearest filtering on 2D sprites */
     bool skip_intro;      /* Skip ~22s boot splash logos while still running staged asset loaders */
     bool dump_dl_stats;   /* Diagnostic: log display-list opcode statistics */
@@ -24,13 +27,28 @@ typedef struct PortConfig {
     int  ctrl_steer_mode;   /* 0=Classic Relative L/R, 1=4-Way Fixed Cam, 2=4-Way Chase Cam */
     int  ctrl_turn_snap;    /* 0..100%: tighten corner spline & speed up head turn rotation */
     int  ctrl_cam_stiffness;/* 35..100%: chase camera angular follow stiffness (35=original 0x599) */
-    bool ctrl_low_latency;  /* Reduce High-FPS interpolation lag by 50% with safe clamping */
+    bool ctrl_low_latency;  /* Visual-synced center turns & zero-lag 60/120 Hz camera lead */
 } PortConfig;
+
+/* Gameplay haptic / rumble events emitted by human snake actions (host-only) */
+enum {
+    HAPTIC_NONE   = 0,
+    HAPTIC_PICKUP = 1,
+    HAPTIC_BOOST  = 2,
+    HAPTIC_COMBO  = 3,
+    HAPTIC_WALL   = 4,
+    HAPTIC_DEATH  = 5
+};
 
 extern PortConfig g_cfg;
 
 void hooks_init_defaults(void);
 void hooks_print_stats(void);
+bool hooks_load_ini(const char *save_dir);
+bool hooks_save_ini(const char *save_dir);
+
+void hooks_push_haptic(int event_id);
+int  hooks_pop_haptic(void);
 
 /* Registered native overrides */
 bool hook_frustum_outcode3d(Cpu *cpu);

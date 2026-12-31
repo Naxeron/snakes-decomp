@@ -23,16 +23,20 @@ static int  s_vp_x = 0, s_vp_y = 0, s_vp_w = 0, s_vp_h = 0;
 static bool s_vp_dirty = false;
 
 static bool s_quit_req = false;
+static bool s_settings_paused = false;
 static int  s_gamepad_count = 0;
 static int  s_runtime_flags = 0;
+static int  s_pending_haptic = 0;
 
 void android_bridge_init(void) {
     pthread_mutex_lock(&s_lock);
     s_key_head = 0;
     s_key_tail = 0;
     s_quit_req = false;
+    s_settings_paused = false;
     s_gamepad_count = 0;
     s_runtime_flags = 0;
+    s_pending_haptic = 0;
     /* Keep any initial viewport/config/controls pushed by Java before SDL_main started */
     pthread_mutex_unlock(&s_lock);
 }
@@ -41,8 +45,10 @@ void android_bridge_shutdown(void) {
     pthread_mutex_lock(&s_lock);
     s_key_head = 0;
     s_key_tail = 0;
+    s_settings_paused = false;
     s_gamepad_count = 0;
     s_runtime_flags = 0;
+    s_pending_haptic = 0;
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -104,6 +110,13 @@ bool android_bridge_quit_requested(void) {
     return q;
 }
 
+bool android_bridge_is_settings_paused(void) {
+    pthread_mutex_lock(&s_lock);
+    bool p = s_settings_paused;
+    pthread_mutex_unlock(&s_lock);
+    return p;
+}
+
 void android_bridge_set_gamepad_count(int count) {
     pthread_mutex_lock(&s_lock);
     s_gamepad_count = count;
@@ -113,6 +126,22 @@ void android_bridge_set_gamepad_count(int count) {
 void android_bridge_set_runtime_flags(int flags) {
     pthread_mutex_lock(&s_lock);
     s_runtime_flags = flags;
+    pthread_mutex_unlock(&s_lock);
+}
+
+int android_bridge_get_runtime_flags(void) {
+    pthread_mutex_lock(&s_lock);
+    int f = s_runtime_flags;
+    pthread_mutex_unlock(&s_lock);
+    return f;
+}
+
+void android_bridge_push_haptic(int event_id) {
+    if (event_id <= 0) return;
+    pthread_mutex_lock(&s_lock);
+    if (event_id > s_pending_haptic) {
+        s_pending_haptic = event_id;
+    }
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -158,9 +187,15 @@ JNIEXPORT void JNICALL
 Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
         JNIEnv *env, jclass clazz,
         jboolean hd_renderer, jboolean widescreen, jboolean hq_audio,
-        jboolean hd_font, jboolean high_fps, jboolean hd_fog, jboolean smooth_sprites) {
+        jboolean hd_font, jboolean high_fps, jboolean hd_fog,
+        jboolean hd_bloom, jint msaa_samples, jboolean show_fps,
+        jboolean smooth_sprites) {
     (void)env;
     (void)clazz;
+    int msaa = (int)msaa_samples;
+    if (msaa <= 0) msaa = 0;
+    else if (msaa <= 2) msaa = 2;
+    else msaa = 4;
     pthread_mutex_lock(&s_lock);
     s_cfg_pending.hd_renderer    = (hd_renderer == JNI_TRUE);
     s_cfg_pending.widescreen     = (widescreen == JNI_TRUE);
@@ -168,6 +203,9 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
     s_cfg_pending.hd_font        = (hd_font == JNI_TRUE);
     s_cfg_pending.interp_60fps   = (high_fps == JNI_TRUE);
     s_cfg_pending.hd_fog         = (hd_fog == JNI_TRUE);
+    s_cfg_pending.hd_bloom       = (hd_bloom == JNI_TRUE);
+    s_cfg_pending.msaa_samples   = msaa;
+    s_cfg_pending.show_fps       = (show_fps == JNI_TRUE);
     s_cfg_pending.smooth_sprites = (smooth_sprites == JNI_TRUE);
     s_cfg_dirty = true;
     pthread_mutex_unlock(&s_lock);
@@ -213,6 +251,16 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetViewportRect(
 }
 
 JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetSettingsPaused(
+        JNIEnv *env, jclass clazz, jboolean paused) {
+    (void)env;
+    (void)clazz;
+    pthread_mutex_lock(&s_lock);
+    s_settings_paused = (paused == JNI_TRUE);
+    pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_com_snakesdecomp_android_SnakesNative_nativeRequestQuit(
         JNIEnv *env, jclass clazz) {
     (void)env;
@@ -242,6 +290,18 @@ Java_com_snakesdecomp_android_SnakesNative_nativeGetRuntimeFlags(
     int f = s_runtime_flags;
     pthread_mutex_unlock(&s_lock);
     return (jint)f;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativePollHapticEvent(
+        JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    pthread_mutex_lock(&s_lock);
+    int ev = s_pending_haptic;
+    s_pending_haptic = 0;
+    pthread_mutex_unlock(&s_lock);
+    return (jint)ev;
 }
 
 #endif /* __ANDROID__ */

@@ -1,8 +1,7 @@
-#define _POSIX_C_SOURCE 200809L
 #include "hle.h"
 #include "symbian.h"
 #include "iat_table.h"
-#include <time.h>
+#include <SDL3/SDL.h>
 
 RuntimeState g_rt;
 
@@ -57,9 +56,7 @@ uint64_t rt_now_us(void) {
     if (g_rt.use_virtual_time) {
         return g_rt.virtual_time_us;
     }
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)(ts.tv_nsec / 1000);
+    return SDL_GetTicksNS() / 1000ull;
 }
 
 /* TTrap / User::Leave / CleanupStack */

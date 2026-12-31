@@ -84,7 +84,11 @@ static inline uint32_t mem_r32_arm(uint32_t addr) {
     uint32_t v;
     memcpy(&v, mem_ptr(addr & ~3u), 4);
     uint32_t rot = (addr & 3u) * 8u;
+#if defined(__GNUC__) || defined(__clang__)
     if (__builtin_expect(rot != 0, 0)) {
+#else
+    if (rot != 0) {
+#endif
         v = (v >> rot) | (v << (32u - rot));
     }
     return v;

@@ -47,6 +47,13 @@ public final class SnakesNative {
     public static final int RT_FLAG_IN_GAMEPLAY = 1;
     public static final int RT_FLAG_HEX_ARENA   = 2;
 
+    public static final int HAPTIC_NONE   = 0;
+    public static final int HAPTIC_PICKUP = 1;
+    public static final int HAPTIC_BOOST  = 2;
+    public static final int HAPTIC_COMBO  = 3;
+    public static final int HAPTIC_WALL   = 4;
+    public static final int HAPTIC_DEATH  = 5;
+
     private SnakesNative() {}
 
     public static native void nativeSendKey(int scanCode, int keyCode, boolean pressed);
@@ -58,6 +65,9 @@ public final class SnakesNative {
             boolean hdFont,
             boolean highFps,
             boolean hdFog,
+            boolean hdBloom,
+            int msaaSamples,
+            boolean showFps,
             boolean smoothSprites
     );
     public static native void nativeSetControls(
@@ -70,7 +80,9 @@ public final class SnakesNative {
             boolean lowLatency
     );
     public static native void nativeSetViewportRect(int x, int y, int w, int h);
+    public static native void nativeSetSettingsPaused(boolean paused);
     public static native void nativeRequestQuit();
     public static native int  nativeGetGamepadCount();
     public static native int  nativeGetRuntimeFlags();
+    public static native int  nativePollHapticEvent();
 }

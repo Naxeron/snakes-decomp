@@ -19,6 +19,7 @@ import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -476,6 +477,37 @@ public final class SnakesUi {
         }
 
         @Override
+        protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
+            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+            invalidate();
+        }
+
+        @Override
+        public boolean onKeyDown(int keyCode, KeyEvent event) {
+            if (isEnabled() && (keyCode == KeyEvent.KEYCODE_BUTTON_A
+                    || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                    || keyCode == KeyEvent.KEYCODE_ENTER)) {
+                pressedVisual = true;
+                invalidate();
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
+        }
+
+        @Override
+        public boolean onKeyUp(int keyCode, KeyEvent event) {
+            if (isEnabled() && (keyCode == KeyEvent.KEYCODE_BUTTON_A
+                    || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                    || keyCode == KeyEvent.KEYCODE_ENTER)) {
+                pressedVisual = false;
+                invalidate();
+                performClick();
+                return true;
+            }
+            return super.onKeyUp(keyCode, event);
+        }
+
+        @Override
         public boolean onTouchEvent(MotionEvent event) {
             if (!isEnabled()) return false;
             int action = event.getActionMasked();
@@ -496,6 +528,7 @@ public final class SnakesUi {
             if (w <= 0 || h <= 0) return;
 
             boolean enabled = isEnabled();
+            boolean focused = enabled && isFocused();
             float padY = 2.0f * density;
             float top = padY;
             float bot = h - padY;
@@ -548,17 +581,17 @@ public final class SnakesUi {
                 fillCol = HEX_FILL_DISABLED;
                 txtCol = TEXT_DISABLED;
             } else if (style == Style.PRIMARY) {
-                fillCol = pressedVisual ? HEX_FILL_PRESSED : HEX_FILL_ACTIVE;
-                strokeCol = pressedVisual ? TEXT_WHITE : HEX_OUTLINE_ACTIVE;
+                fillCol = (pressedVisual || focused) ? HEX_FILL_PRESSED : HEX_FILL_ACTIVE;
+                strokeCol = focused ? ACCENT_CYAN : (pressedVisual ? TEXT_WHITE : HEX_OUTLINE_ACTIVE);
                 txtCol = TEXT_WHITE;
             } else if (style == Style.DANGER) {
-                fillCol = pressedVisual ? Color.rgb(92, 16, 28) : Color.rgb(34, 12, 34);
-                strokeCol = pressedVisual ? ACCENT_CRIMSON : Color.argb(120, 190, 56, 72);
-                txtCol = pressedVisual ? TEXT_WHITE : Color.rgb(236, 134, 146);
+                fillCol = (pressedVisual || focused) ? Color.rgb(92, 16, 28) : Color.rgb(34, 12, 34);
+                strokeCol = focused ? ACCENT_CYAN : (pressedVisual ? ACCENT_CRIMSON : Color.argb(120, 190, 56, 72));
+                txtCol = (pressedVisual || focused) ? TEXT_WHITE : Color.rgb(236, 134, 146);
             } else {
-                fillCol = pressedVisual ? HEX_FILL_PRESSED : HEX_FILL;
-                strokeCol = pressedVisual ? HEX_OUTLINE_ACTIVE : (showRails ? 0 : HEX_OUTLINE_SUBTLE);
-                txtCol = pressedVisual ? TEXT_WHITE : TEXT_PERIWINKLE;
+                fillCol = (pressedVisual || focused) ? HEX_FILL_PRESSED : HEX_FILL;
+                strokeCol = focused ? ACCENT_CYAN : (pressedVisual ? HEX_OUTLINE_ACTIVE : (showRails ? 0 : HEX_OUTLINE_SUBTLE));
+                txtCol = (pressedVisual || focused) ? TEXT_WHITE : TEXT_PERIWINKLE;
             }
 
             fillPaint.setColor(fillCol);
@@ -566,7 +599,7 @@ public final class SnakesUi {
 
             if (strokeCol != 0) {
                 strokePaint.setColor(strokeCol);
-                strokePaint.setStrokeWidth((style == Style.PRIMARY || pressedVisual ? 1.4f : 1.0f) * density);
+                strokePaint.setStrokeWidth((focused ? 2.0f : (style == Style.PRIMARY || pressedVisual ? 1.4f : 1.0f)) * density);
                 canvas.drawPath(shapePath, strokePaint);
             }
 
@@ -730,6 +763,28 @@ public final class SnakesUi {
             syncVisual(false);
         }
 
+        @Override
+        protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
+            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+            if (gainFocus) {
+                setBackground(new ChamferedPanelDrawable(
+                        getContext(), Color.argb(110, 32, 46, 150), ACCENT_CYAN, 6f));
+            } else {
+                setBackground(null);
+            }
+        }
+
+        @Override
+        public boolean onKeyUp(int keyCode, KeyEvent event) {
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_A
+                    || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                    || keyCode == KeyEvent.KEYCODE_ENTER) {
+                performClick();
+                return true;
+            }
+            return super.onKeyUp(keyCode, event);
+        }
+
         private void syncVisual(boolean animate) {
             titleView.setTextColor(checked ? TEXT_WHITE : TEXT_PERIWINKLE);
             switchView.setChecked(checked, animate);
@@ -782,7 +837,7 @@ public final class SnakesUi {
     }
 
     /**
-     * Minimal Evolver-bar styled opacity slider.
+     * Minimal Evolver-bar styled opacity/tuning slider with D-pad/gamepad support.
      */
     public static final class EvolverSlider extends View {
         public interface OnValueListener {
@@ -809,6 +864,7 @@ public final class SnakesUi {
             this.maxVal = maxVal;
             this.value = Math.max(minVal, Math.min(maxVal, initial));
             this.listener = listener;
+            setFocusable(true);
 
             trackPaint.setStyle(Paint.Style.FILL);
             trackPaint.setColor(Color.rgb(16, 18, 52));
@@ -830,6 +886,28 @@ public final class SnakesUi {
                 this.value = clamped;
                 invalidate();
             }
+        }
+
+        @Override
+        protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
+            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+            invalidate();
+        }
+
+        @Override
+        public boolean onKeyDown(int keyCode, KeyEvent event) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                int step = Math.max(1, (maxVal - minVal) / 14);
+                int delta = (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) ? step : -step;
+                int nv = Math.max(minVal, Math.min(maxVal, value + delta));
+                if (nv != value) {
+                    value = nv;
+                    invalidate();
+                    if (listener != null) listener.onChanged(value, true);
+                }
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
         }
 
         @Override
@@ -888,6 +966,8 @@ public final class SnakesUi {
 
             trackRect.set(left, midY - r, right, midY + r);
             canvas.drawRoundRect(trackRect, r, r, trackPaint);
+            strokePaint.setColor(isFocused() ? ACCENT_CYAN : Color.rgb(66, 74, 166));
+            strokePaint.setStrokeWidth((isFocused() ? 1.6f : 1.0f) * density);
             canvas.drawRoundRect(trackRect, r, r, strokePaint);
 
             if (thumbX > left + 1f) {
@@ -895,6 +975,9 @@ public final class SnakesUi {
                 canvas.drawRoundRect(fillRect, r, r, fillPaint);
             }
 
+            if (isFocused()) {
+                canvas.drawCircle(thumbX, midY, 10.5f * density, strokePaint);
+            }
             canvas.drawCircle(thumbX, midY, 8f * density, thumbPaint);
         }
     }

@@ -107,36 +107,55 @@ if(ANDROID)
         -Wl,-z,max-page-size=16384
     )
 else()
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(SDL3 REQUIRED sdl3)
-    pkg_check_modules(FREETYPE REQUIRED freetype2)
+    # Prefer CMake config packages (Windows/macOS/modern distros), falling back to pkg-config (Linux)
+    find_package(SDL3 QUIET CONFIG)
+    if(NOT SDL3_FOUND)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+        set(SNAKES_SDL3_TARGET PkgConfig::SDL3)
+    else()
+        set(SNAKES_SDL3_TARGET SDL3::SDL3)
+    endif()
+
+    find_package(Freetype QUIET)
+    if(Freetype_FOUND)
+        set(SNAKES_FREETYPE_TARGET Freetype::Freetype)
+    else()
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+        set(SNAKES_FREETYPE_TARGET PkgConfig::FREETYPE)
+    endif()
+
     find_package(OpenGL REQUIRED)
     find_package(ZLIB REQUIRED)
 
     add_executable(snakes_recomp ${SNAKES_SOURCES})
 
-    target_include_directories(snakes_recomp PRIVATE
-        src
-        ${SDL3_INCLUDE_DIRS}
-        ${FREETYPE_INCLUDE_DIRS}
-    )
-
-    target_link_directories(snakes_recomp PRIVATE
-        ${SDL3_LIBRARY_DIRS}
-        ${FREETYPE_LIBRARY_DIRS}
-    )
+    target_include_directories(snakes_recomp PRIVATE src)
 
     target_link_libraries(snakes_recomp PRIVATE
-        ${SDL3_LIBRARIES}
-        ${FREETYPE_LIBRARIES}
+        ${SNAKES_SDL3_TARGET}
+        ${SNAKES_FREETYPE_TARGET}
         OpenGL::GL
         ZLIB::ZLIB
-        m
     )
 
-    target_compile_options(snakes_recomp PRIVATE
-        -O2
-        -Wno-unused-label
-        -Wno-unused-variable
-    )
+    if(NOT WIN32)
+        target_link_libraries(snakes_recomp PRIVATE m)
+    endif()
+
+    if(MSVC)
+        target_compile_definitions(snakes_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(snakes_recomp PRIVATE /O2 /wd4101 /wd4102 /wd4244 /wd4267 /wd4018)
+    else()
+        target_compile_options(snakes_recomp PRIVATE
+            -O2
+            -Wno-unused-label
+            -Wno-unused-variable
+        )
+    endif()
+
+    if(APPLE)
+        target_compile_definitions(snakes_recomp PRIVATE GL_SILENCE_DEPRECATION)
+    endif()
 endif()

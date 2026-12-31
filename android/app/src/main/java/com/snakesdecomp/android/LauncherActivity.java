@@ -8,6 +8,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -33,7 +34,7 @@ import java.util.concurrent.Executors;
  *   - Home: real user-imported mainlogo.spt (or quiet clean-room emblem) + full-bleed
  *     edge-to-edge cobalt pointed-hexagon menu bars (Play Snakes / Options / Game Files)
  *   - Options: focused settings view with smooth animated switches
- *   - Game Files: streamlined N-Gage .ZIP and Symbian S60 .SIS/.SISX importer & status
+ *   - Game Files: streamlined N-Gage .ZIP / Symbian S60 .SIS/.SISX importer & save backup/restore
  */
 public final class LauncherActivity extends AppCompatActivity {
 
@@ -68,6 +69,8 @@ public final class LauncherActivity extends AppCompatActivity {
     private TextView filesFeedback;
     private SnakesUi.HexBarButton btnFilesImportPkg;
     private SnakesUi.HexBarButton btnFilesImportFolder;
+    private SnakesUi.HexBarButton btnFilesExportSaves;
+    private SnakesUi.HexBarButton btnFilesImportSaves;
     private SnakesUi.HexBarButton btnFilesRemove;
     private SnakesUi.HexBarButton btnHomeImportPkg;
     private SnakesUi.HexBarButton btnHomeImportFolder;
@@ -81,11 +84,16 @@ public final class LauncherActivity extends AppCompatActivity {
     private SnakesUi.HexBarButton btnOptLayDpad;
     private SnakesUi.HexBarButton btnOptLaySplit;
     private SnakesUi.HexBarButton btnOptLaySwipe;
+    private SnakesUi.HexBarButton btnOptMsaa0;
+    private SnakesUi.HexBarButton btnOptMsaa2;
+    private SnakesUi.HexBarButton btnOptMsaa4;
     private SnakesUi.ToggleRow swSkipIntro;
     private SnakesUi.ToggleRow swHdRenderer;
     private SnakesUi.ToggleRow swWidescreen;
     private SnakesUi.ToggleRow swHighFps;
     private SnakesUi.ToggleRow swHdFog;
+    private SnakesUi.ToggleRow swHdBloom;
+    private SnakesUi.ToggleRow swShowFps;
     private SnakesUi.ToggleRow swHdFont;
     private SnakesUi.ToggleRow swHqAudio;
     private SnakesUi.ToggleRow swHaptics;
@@ -95,6 +103,12 @@ public final class LauncherActivity extends AppCompatActivity {
 
     private final ActivityResultLauncher<Uri> folderPicker =
             registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), this::handleFolderSelected);
+
+    private final ActivityResultLauncher<String> saveExportPicker =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("application/zip"), this::handleSaveExportSelected);
+
+    private final ActivityResultLauncher<String[]> saveImportPicker =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::handleSaveImportSelected);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -402,6 +416,47 @@ public final class LauncherActivity extends AppCompatActivity {
         panel.addView(swHdFog);
         panel.addView(SnakesUi.makeDivider(this));
 
+        swHdBloom = new SnakesUi.ToggleRow(this, "Neon Bloom",
+                "Soft glow around lit tiles, snakes & pickups", prefs.hdBloom, v -> {
+            prefs.hdBloom = v;
+            prefs.save(this);
+        });
+        panel.addView(swHdBloom);
+        panel.addView(SnakesUi.makeDivider(this));
+
+        panel.addView(SnakesUi.makeSectionLabel(this, "ANTI-ALIASING (MSAA)", 10, 6));
+        btnOptMsaa0 = makeOptSegBtn("Off");
+        btnOptMsaa2 = makeOptSegBtn("2x");
+        btnOptMsaa4 = makeOptSegBtn("4x");
+        btnOptMsaa0.setOnClickListener(v -> {
+            prefs.msaaSamples = 0;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptMsaa2.setOnClickListener(v -> {
+            prefs.msaaSamples = 2;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptMsaa4.setOnClickListener(v -> {
+            prefs.msaaSamples = 4;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        LinearLayout msaaRow = makeOptSegRow(btnOptMsaa0, btnOptMsaa2, btnOptMsaa4);
+        LinearLayout.LayoutParams msaaLp = matchWrap();
+        msaaLp.bottomMargin = dp(8);
+        panel.addView(msaaRow, msaaLp);
+        panel.addView(SnakesUi.makeDivider(this));
+
+        swShowFps = new SnakesUi.ToggleRow(this, "FPS & Frame-Time HUD",
+                "Compact performance badge at bottom center", prefs.showFps, v -> {
+            prefs.showFps = v;
+            prefs.save(this);
+        });
+        panel.addView(swShowFps);
+        panel.addView(SnakesUi.makeDivider(this));
+
         swHdFont = new SnakesUi.ToggleRow(this, "HD Vector Fonts",
                 "Crisp FreeType text vs original pixel font", prefs.hdFont, v -> {
             prefs.hdFont = v;
@@ -418,8 +473,8 @@ public final class LauncherActivity extends AppCompatActivity {
         panel.addView(swHqAudio);
         panel.addView(SnakesUi.makeDivider(this));
 
-        swHaptics = new SnakesUi.ToggleRow(this, "Touch Haptics",
-                "Subtle vibration on touch controls", prefs.haptics, v -> {
+        swHaptics = new SnakesUi.ToggleRow(this, "Haptics & Vibration",
+                "Tactile feedback on controls, pickups & hits", prefs.haptics, v -> {
             prefs.haptics = v;
             prefs.save(this);
         });
@@ -477,6 +532,14 @@ public final class LauncherActivity extends AppCompatActivity {
         btnFilesImportFolder.setOnClickListener(v -> folderPicker.launch(null));
         outer.addView(btnFilesImportFolder, railLp(dp(10)));
 
+        btnFilesExportSaves = makeRailButton("Export Save Backup (.ZIP)", SnakesUi.HexBarButton.Style.SECONDARY, 44f);
+        btnFilesExportSaves.setOnClickListener(v -> saveExportPicker.launch("snakes-saves-backup.zip"));
+        outer.addView(btnFilesExportSaves, railLp(dp(10)));
+
+        btnFilesImportSaves = makeRailButton("Import Save Backup (.ZIP)", SnakesUi.HexBarButton.Style.SECONDARY, 44f);
+        btnFilesImportSaves.setOnClickListener(v -> saveImportPicker.launch(new String[] { "application/zip", "*/*" }));
+        outer.addView(btnFilesImportSaves, railLp(dp(10)));
+
         btnFilesRemove = makeRailButton("Remove Game Files", SnakesUi.HexBarButton.Style.DANGER, 46f);
         btnFilesRemove.setOnClickListener(v -> confirmClearData());
         outer.addView(btnFilesRemove, railLp(dp(10)));
@@ -488,6 +551,15 @@ public final class LauncherActivity extends AppCompatActivity {
         outer.addView(btnBack, backLp);
 
         return scroll;
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_B && currentPage != Page.HOME) {
+            showPage(Page.HOME, true);
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     private void showPage(Page target, boolean animate) {
@@ -509,6 +581,22 @@ public final class LauncherActivity extends AppCompatActivity {
                 v.animate().cancel();
                 v.setVisibility(View.GONE);
             }
+        }
+        // Keep D-pad / gamepad focus anchored to the visible page
+        View focusTarget = null;
+        if (target == Page.HOME) {
+            focusTarget = (homeReadyStack != null && homeReadyStack.getVisibility() == View.VISIBLE)
+                    ? btnHomePlay : btnHomeImportPkg;
+        } else if (target == Page.OPTIONS) {
+            focusTarget = btnOptPreCrisp;
+        } else if (target == Page.FILES) {
+            focusTarget = btnFilesImportPkg;
+        }
+        if (focusTarget != null) {
+            final View ft = focusTarget;
+            ft.post(() -> {
+                if (!ft.isInTouchMode()) ft.requestFocus();
+            });
         }
     }
 
@@ -664,11 +752,25 @@ public final class LauncherActivity extends AppCompatActivity {
             btnOptLaySwipe.setStyle(GamePrefs.LAYOUT_SWIPE.equals(prefs.touchLayout)
                     ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
         }
+        if (btnOptMsaa0 != null) {
+            btnOptMsaa0.setStyle(prefs.msaaSamples == 0
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptMsaa2 != null) {
+            btnOptMsaa2.setStyle(prefs.msaaSamples == 2
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptMsaa4 != null) {
+            btnOptMsaa4.setStyle(prefs.msaaSamples >= 4
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
         if (swSkipIntro != null)  swSkipIntro.setChecked(prefs.skipIntro);
         if (swHdRenderer != null) swHdRenderer.setChecked(prefs.hdRenderer);
         if (swWidescreen != null) swWidescreen.setChecked(prefs.widescreen);
         if (swHighFps != null)    swHighFps.setChecked(prefs.highFps);
         if (swHdFog != null)      swHdFog.setChecked(prefs.hdFog);
+        if (swHdBloom != null)    swHdBloom.setChecked(prefs.hdBloom);
+        if (swShowFps != null)    swShowFps.setChecked(prefs.showFps);
         if (swHdFont != null)     swHdFont.setChecked(prefs.hdFont);
         if (swHqAudio != null)    swHqAudio.setChecked(prefs.hqAudio);
         if (swHaptics != null)    swHaptics.setChecked(prefs.haptics);
@@ -682,6 +784,8 @@ public final class LauncherActivity extends AppCompatActivity {
         if (btnHomeImportFolder != null) btnHomeImportFolder.setEnabled(!busy);
         if (btnFilesImportPkg != null) btnFilesImportPkg.setEnabled(!busy);
         if (btnFilesImportFolder != null) btnFilesImportFolder.setEnabled(!busy);
+        if (btnFilesExportSaves != null) btnFilesExportSaves.setEnabled(!busy && GameDataManager.hasSaveFiles(this));
+        if (btnFilesImportSaves != null) btnFilesImportSaves.setEnabled(!busy);
         if (btnFilesRemove != null) btnFilesRemove.setEnabled(!busy);
         if (btnHomePlay != null) btnHomePlay.setEnabled(!busy);
     }
@@ -712,6 +816,7 @@ public final class LauncherActivity extends AppCompatActivity {
     private void refreshStatus() {
         GameDataManager.DataStatus st = GameDataManager.getStatus(this);
         String saves = GameDataManager.getSaveSummary(this);
+        boolean hasSaves = GameDataManager.hasSaveFiles(this);
 
         if (st.ready) {
             homeReadyStack.setVisibility(View.VISIBLE);
@@ -728,8 +833,39 @@ public final class LauncherActivity extends AppCompatActivity {
             btnFilesRemove.setVisibility(st.totalFiles > 0 ? View.VISIBLE : View.GONE);
         }
 
+        if (btnFilesExportSaves != null) {
+            btnFilesExportSaves.setEnabled(hasSaves);
+        }
         filesEditionText.setText(st.summary);
         filesSaveText.setText("Saves: " + saves);
+    }
+
+    private void handleSaveExportSelected(Uri uri) {
+        if (uri == null) return;
+        setImporting(true);
+        clearFeedback();
+        ioExec.execute(() -> {
+            GameDataManager.ImportResult res = GameDataManager.exportSavesZip(this, uri);
+            runOnUiThread(() -> {
+                setImporting(false);
+                showFeedback(res.ok, res.message);
+                refreshStatus();
+            });
+        });
+    }
+
+    private void handleSaveImportSelected(Uri uri) {
+        if (uri == null) return;
+        setImporting(true);
+        clearFeedback();
+        ioExec.execute(() -> {
+            GameDataManager.ImportResult res = GameDataManager.importSavesZip(this, uri);
+            runOnUiThread(() -> {
+                setImporting(false);
+                showFeedback(res.ok, res.message);
+                refreshStatus();
+            });
+        });
     }
 
     private void handlePackageSelected(Uri uri) {

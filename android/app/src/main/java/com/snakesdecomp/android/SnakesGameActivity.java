@@ -9,6 +9,10 @@ import android.graphics.drawable.ColorDrawable;
 import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -29,7 +33,7 @@ import org.libsdl.app.SDLActivity;
  * Native SDL3 gameplay activity running in an isolated ":game" process so returning to setup
  * or relaunching always starts with clean C runtime state.
  * Supports seamless Portrait <-> Landscape rotation, Snakes-styled multi-touch overlay,
- * Bluetooth/USB gamepads, and a custom Snakes wireframe in-game options overlay.
+ * Bluetooth/USB gamepads, gameplay haptics, and an auto-pausing in-game options overlay.
  */
 public final class SnakesGameActivity extends SDLActivity
         implements TouchOverlayView.Listener, InputManager.InputDeviceListener {
@@ -37,8 +41,27 @@ public final class SnakesGameActivity extends SDLActivity
     private GamePrefs prefs;
     private TouchOverlayView touchOverlay;
     private InputManager inputManager;
+    private Vibrator vibrator;
     private Dialog settingsDialog;
     private boolean hasPhysicalGamepad = false;
+    private boolean hapticPollActive = false;
+
+    private final Choreographer.FrameCallback hapticFrameCallback = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!hapticPollActive) return;
+            if (!mBrokenLibraries && prefs != null && prefs.haptics) {
+                try {
+                    int ev = SnakesNative.nativePollHapticEvent();
+                    if (ev != SnakesNative.HAPTIC_NONE) {
+                        triggerGameplayHaptic(ev);
+                    }
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+            }
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
 
     @Override
     protected String[] getLibraries() {
@@ -69,6 +92,7 @@ public final class SnakesGameActivity extends SDLActivity
         super.onCreate(savedInstanceState);
 
         applyImmersiveMode();
+        initVibrator();
 
         touchOverlay = new TouchOverlayView(this, this);
         RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
@@ -89,6 +113,64 @@ public final class SnakesGameActivity extends SDLActivity
         }
         refreshGamepadPresence();
         syncTouchOverlay();
+    }
+
+    private void initVibrator() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager vm = (VibratorManager) getSystemService(VIBRATOR_MANAGER_SERVICE);
+            if (vm != null) vibrator = vm.getDefaultVibrator();
+        } else {
+            @SuppressWarnings("deprecation")
+            Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            vibrator = v;
+        }
+    }
+
+    private void triggerGameplayHaptic(int event) {
+        if (vibrator == null || !vibrator.hasVibrator()) return;
+        long ms;
+        int amp;
+        switch (event) {
+            case SnakesNative.HAPTIC_PICKUP:
+                ms = 14L; amp = 82;
+                break;
+            case SnakesNative.HAPTIC_BOOST:
+                ms = 16L; amp = 98;
+                break;
+            case SnakesNative.HAPTIC_COMBO:
+                ms = 28L; amp = 158;
+                break;
+            case SnakesNative.HAPTIC_WALL:
+                ms = 40L; amp = 212;
+                break;
+            case SnakesNative.HAPTIC_DEATH:
+                ms = 85L; amp = 255;
+                break;
+            default:
+                return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(ms, amp));
+            } else {
+                @SuppressWarnings("deprecation")
+                long dur = ms;
+                vibrator.vibrate(dur);
+            }
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    private void startHapticPolling() {
+        if (hapticPollActive) return;
+        hapticPollActive = true;
+        Choreographer.getInstance().postFrameCallback(hapticFrameCallback);
+    }
+
+    private void stopHapticPolling() {
+        if (!hapticPollActive) return;
+        hapticPollActive = false;
+        Choreographer.getInstance().removeFrameCallback(hapticFrameCallback);
     }
 
     private void updateSafeInsets(WindowInsets insets) {
@@ -153,7 +235,14 @@ public final class SnakesGameActivity extends SDLActivity
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        startHapticPolling();
+    }
+
+    @Override
     protected void onPause() {
+        stopHapticPolling();
         if (touchOverlay != null) {
             touchOverlay.releaseAllTrackedKeys();
         }
@@ -162,6 +251,13 @@ public final class SnakesGameActivity extends SDLActivity
 
     @Override
     protected void onDestroy() {
+        stopHapticPolling();
+        if (!mBrokenLibraries) {
+            try {
+                SnakesNative.nativeSetSettingsPaused(false);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        }
         if (settingsDialog != null && settingsDialog.isShowing()) {
             settingsDialog.dismiss();
         }
@@ -217,7 +313,8 @@ public final class SnakesGameActivity extends SDLActivity
             show = !hasPhysicalGamepad;
         }
         touchOverlay.applyPrefs(show, prefs.touchOpacity, prefs.haptics,
-                prefs.touchLayout, prefs.smartDpad, prefs.extraButtons, prefs.ctrlSteerMode);
+                prefs.touchLayout, prefs.smartDpad, prefs.extraButtons, prefs.ctrlSteerMode,
+                prefs.touchMirror, prefs.touchScale);
     }
 
     @Override
@@ -506,8 +603,16 @@ public final class SnakesGameActivity extends SDLActivity
         controlsTab.addView(swExtraBtns);
         controlsTab.addView(SnakesUi.makeDivider(this));
 
-        SnakesUi.ToggleRow swHaptics = new SnakesUi.ToggleRow(this, "Touch Haptics",
-                "Subtle vibration on buttons & turns", prefs.haptics, v -> {
+        SnakesUi.ToggleRow swMirror = new SnakesUi.ToggleRow(this, "Left-Handed / Mirrored Deck",
+                "Swap D-pad and action buttons horizontally", prefs.touchMirror, v -> {
+            prefs.touchMirror = v;
+            applyLivePrefs();
+        });
+        controlsTab.addView(swMirror);
+        controlsTab.addView(SnakesUi.makeDivider(this));
+
+        SnakesUi.ToggleRow swHaptics = new SnakesUi.ToggleRow(this, "Haptics & Vibration",
+                "Vibration on controls, pickups, boosts & hits", prefs.haptics, v -> {
             prefs.haptics = v;
             applyLivePrefs();
         });
@@ -528,13 +633,33 @@ public final class SnakesGameActivity extends SDLActivity
         SnakesUi.HexBarButton btnHide   = makeSegBtn("Hide", 34f);
         controlsTab.addView(makeSegRow(btnAuto, btnAlways, btnHide));
 
+        // Control Size Scale Slider
+        TextView scaleLabel = new TextView(this);
+        scaleLabel.setText("Control Size: " + prefs.touchScale + "%");
+        scaleLabel.setTextColor(SnakesUi.TEXT_PERIWINKLE);
+        scaleLabel.setTextSize(12.5f);
+        scaleLabel.setTypeface(SnakesUi.mediumTypeface());
+        scaleLabel.setPadding(dp(4), dp(12), 0, dp(2));
+        controlsTab.addView(scaleLabel);
+
+        SnakesUi.EvolverSlider scaleSlider = new SnakesUi.EvolverSlider(
+                this, 80, 125, prefs.touchScale, (val, finalCommit) -> {
+            prefs.touchScale = val;
+            scaleLabel.setText("Control Size: " + val + "%");
+            syncTouchOverlay();
+            if (finalCommit) {
+                prefs.save(SnakesGameActivity.this);
+            }
+        });
+        controlsTab.addView(scaleSlider);
+
         // Landscape Opacity Slider
         TextView opLabel = new TextView(this);
         opLabel.setText("Landscape Opacity: " + prefs.touchOpacity + "%");
         opLabel.setTextColor(SnakesUi.TEXT_PERIWINKLE);
         opLabel.setTextSize(12.5f);
         opLabel.setTypeface(SnakesUi.mediumTypeface());
-        opLabel.setPadding(dp(4), dp(12), 0, dp(2));
+        opLabel.setPadding(dp(4), dp(10), 0, dp(2));
         controlsTab.addView(opLabel);
 
         SnakesUi.EvolverSlider opSlider = new SnakesUi.EvolverSlider(
@@ -766,6 +891,55 @@ public final class SnakesGameActivity extends SDLActivity
         }));
         displayTab.addView(SnakesUi.makeDivider(this));
 
+        displayTab.addView(new SnakesUi.ToggleRow(this, "Neon Bloom",
+                "Soft glow on lit tiles, snakes & pickups", prefs.hdBloom, v -> {
+            prefs.hdBloom = v;
+            applyLivePrefs();
+        }));
+        displayTab.addView(SnakesUi.makeDivider(this));
+
+        displayTab.addView(SnakesUi.makeSectionLabel(this, "ANTI-ALIASING (MSAA)", 10, 6));
+        SnakesUi.HexBarButton btnMsaa0 = makeSegBtn("Off", 34f);
+        SnakesUi.HexBarButton btnMsaa2 = makeSegBtn("2x", 34f);
+        SnakesUi.HexBarButton btnMsaa4 = makeSegBtn("4x", 34f);
+        Runnable syncMsaaBtns = () -> {
+            btnMsaa0.setStyle(prefs.msaaSamples == 0
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+            btnMsaa2.setStyle(prefs.msaaSamples == 2
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+            btnMsaa4.setStyle(prefs.msaaSamples >= 4
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        };
+        syncMsaaBtns.run();
+        btnMsaa0.setOnClickListener(v -> {
+            prefs.msaaSamples = 0;
+            syncMsaaBtns.run();
+            applyLivePrefs();
+        });
+        btnMsaa2.setOnClickListener(v -> {
+            prefs.msaaSamples = 2;
+            syncMsaaBtns.run();
+            applyLivePrefs();
+        });
+        btnMsaa4.setOnClickListener(v -> {
+            prefs.msaaSamples = 4;
+            syncMsaaBtns.run();
+            applyLivePrefs();
+        });
+        LinearLayout msaaRow = makeSegRow(btnMsaa0, btnMsaa2, btnMsaa4);
+        LinearLayout.LayoutParams msaaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        msaaLp.bottomMargin = dp(8);
+        displayTab.addView(msaaRow, msaaLp);
+        displayTab.addView(SnakesUi.makeDivider(this));
+
+        displayTab.addView(new SnakesUi.ToggleRow(this, "FPS & Frame-Time HUD",
+                "Compact counter at bottom center", prefs.showFps, v -> {
+            prefs.showFps = v;
+            applyLivePrefs();
+        }));
+        displayTab.addView(SnakesUi.makeDivider(this));
+
         displayTab.addView(new SnakesUi.ToggleRow(this, "HD Vector Fonts", null, prefs.hdFont, v -> {
             prefs.hdFont = v;
             applyLivePrefs();
@@ -830,8 +1004,29 @@ public final class SnakesGameActivity extends SDLActivity
         frame.addView(actions);
 
         dlg.setContentView(frame);
-        dlg.setOnDismissListener(d -> applyImmersiveMode());
+        dlg.setOnKeyListener((d, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_B && event.getAction() == KeyEvent.ACTION_UP) {
+                d.dismiss();
+                return true;
+            }
+            return false;
+        });
+        dlg.setOnDismissListener(d -> {
+            if (!mBrokenLibraries) {
+                try {
+                    SnakesNative.nativeSetSettingsPaused(false);
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+            }
+            applyImmersiveMode();
+        });
         settingsDialog = dlg;
+        if (!mBrokenLibraries) {
+            try {
+                SnakesNative.nativeSetSettingsPaused(true);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        }
         dlg.show();
         if (dlg.getWindow() != null) {
             int screenW = getResources().getDisplayMetrics().widthPixels;
@@ -849,6 +1044,12 @@ public final class SnakesGameActivity extends SDLActivity
     }
 
     private void returnToLauncherSetup() {
+        if (!mBrokenLibraries) {
+            try {
+                SnakesNative.nativeSetSettingsPaused(false);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        }
         SnakesNative.nativeRequestQuit();
         Intent i = new Intent(this, LauncherActivity.class);
         i.putExtra(LauncherActivity.EXTRA_STAY_IN_SETUP, true);

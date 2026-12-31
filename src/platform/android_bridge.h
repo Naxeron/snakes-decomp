@@ -18,6 +18,9 @@ typedef struct AndroidConfigUpdate {
     bool hd_font;
     bool interp_60fps;
     bool hd_fog;
+    bool hd_bloom;
+    int  msaa_samples;
+    bool show_fps;
     bool smooth_sprites;
 } AndroidConfigUpdate;
 
@@ -43,8 +46,11 @@ bool android_bridge_poll_config(AndroidConfigUpdate *out);
 bool android_bridge_poll_controls(AndroidControlConfig *out);
 bool android_bridge_get_viewport(int *x, int *y, int *w, int *h);
 bool android_bridge_quit_requested(void);
+bool android_bridge_is_settings_paused(void);
 void android_bridge_set_gamepad_count(int count);
 void android_bridge_set_runtime_flags(int flags);
+int  android_bridge_get_runtime_flags(void);
+void android_bridge_push_haptic(int event_id);
 #else
 static inline void android_bridge_init(void) {}
 static inline void android_bridge_shutdown(void) {}
@@ -56,8 +62,11 @@ static inline bool android_bridge_get_viewport(int *x, int *y, int *w, int *h) {
     return false;
 }
 static inline bool android_bridge_quit_requested(void) { return false; }
+static inline bool android_bridge_is_settings_paused(void) { return false; }
 static inline void android_bridge_set_gamepad_count(int count) { (void)count; }
 static inline void android_bridge_set_runtime_flags(int flags) { (void)flags; }
+static inline int  android_bridge_get_runtime_flags(void) { return 0; }
+static inline void android_bridge_push_haptic(int event_id) { (void)event_id; }
 #endif
 
 #endif /* SNAKES_ANDROID_BRIDGE_H */

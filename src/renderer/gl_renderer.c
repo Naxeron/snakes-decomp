@@ -9,8 +9,7 @@
 #define SNAKES_GLES3 1
 #include <GLES3/gl3.h>
 #else
-#include <GL/gl.h>
-#include <GL/glext.h>
+#include <SDL3/SDL_opengl.h>
 #endif
 
 #ifdef __ANDROID__
@@ -216,9 +215,41 @@ static const char *FS_TEX =
     "    float a = t.r * uTint.a;\n"
     "    if (a < 0.01) discard;\n"
     "    FragColor = vec4(uTint.rgb, a);\n"
+    "  } else if (uMode == 5) {\n"
+    "    FragColor = vec4(t.rgb * uTint.rgb * uTint.a, 1.0);\n"
     "  } else {\n"
     "    FragColor = vec4(t.rgb, 1.0);\n"
     "  }\n"
+    "}\n";
+
+static const char *FS_BLOOM_EXTRACT =
+    GLSL_FS_HDR
+    "in vec2 vUV;\n"
+    "uniform sampler2D uTex;\n"
+    "out vec4 FragColor;\n"
+    "void main() {\n"
+    "  vec3 c = texture(uTex, vUV).rgb;\n"
+    "  float mx = max(c.r, max(c.g, c.b));\n"
+    "  float mn = min(c.r, min(c.g, c.b));\n"
+    "  float sat = (mx > 0.001) ? ((mx - mn) / mx) : 0.0;\n"
+    "  float energy = mx * (0.72 + 0.38 * sat);\n"
+    "  float w = smoothstep(0.46, 0.90, energy);\n"
+    "  FragColor = vec4(c * w, 1.0);\n"
+    "}\n";
+
+static const char *FS_BLOOM_BLUR =
+    GLSL_FS_HDR
+    "in vec2 vUV;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform vec2 uStep;\n"
+    "out vec4 FragColor;\n"
+    "void main() {\n"
+    "  vec3 sum = texture(uTex, vUV).rgb * 0.22702703;\n"
+    "  sum += texture(uTex, vUV + uStep * 1.38461538).rgb * 0.31621622;\n"
+    "  sum += texture(uTex, vUV - uStep * 1.38461538).rgb * 0.31621622;\n"
+    "  sum += texture(uTex, vUV + uStep * 3.23076923).rgb * 0.07027027;\n"
+    "  sum += texture(uTex, vUV - uStep * 3.23076923).rgb * 0.07027027;\n"
+    "  FragColor = vec4(sum, 1.0);\n"
     "}\n";
 
 static GLuint compile_shader(GLenum type, const char *src) {
@@ -309,6 +340,7 @@ static const float FT_OVERSAMPLE = 4.0f;
 static bool   s_ready = false;
 static int    s_fb_w = 1280, s_fb_h = 720;
 static int    s_msaa_samples = 4;
+static int    s_requested_msaa = 4;
 
 static GLuint s_prog_color = 0;
 static GLint  s_loc_color_proj = -1;
@@ -316,13 +348,25 @@ static GLint  s_loc_color_fog_col = -1;
 static GLint  s_loc_color_fog_params = -1;
 static GLuint s_prog_tex = 0;
 static GLint  s_loc_tex_proj = -1, s_loc_tex_tint = -1, s_loc_tex_mode = -1, s_loc_tex_sam = -1;
+static GLuint s_prog_bloom_extract = 0;
+static GLint  s_loc_bext_proj = -1, s_loc_bext_sam = -1;
+static GLuint s_prog_bloom_blur = 0;
+static GLint  s_loc_bblur_proj = -1, s_loc_bblur_sam = -1, s_loc_bblur_step = -1;
 
 static GLuint s_vao_color = 0, s_vbo_color = 0;
 static GLuint s_vao_tex = 0,   s_vbo_tex = 0;
 
 static GLuint s_fbo_msaa = 0, s_rbo_color = 0, s_rbo_depth = 0;
 static GLuint s_fbo_resolve = 0, s_tex_resolve = 0;
+static GLuint s_bloom_fbo[2] = { 0, 0 };
+static GLuint s_bloom_tex[2] = { 0, 0 };
+static int    s_bloom_w = 0, s_bloom_h = 0;
 static GLuint s_tex_sw = 0;
+
+static uint64_t s_fps_last_ns = 0;
+static uint64_t s_fps_update_ns = 0;
+static float    s_fps_dt_ms = 16.67f;
+static char     s_fps_label[32] = "";
 
 static int    s_present_x = 0, s_present_y = 0, s_present_w = 0, s_present_h = 0;
 
@@ -531,6 +575,49 @@ static void draw_tex_quad(GLuint tex, float x0, float y0, float x1, float y1,
 }
 
 /* ================= FBO Creation ================= */
+static int sanitize_msaa_req(int req) {
+    if (req <= 0) return 0;
+    if (req <= 2) return 2;
+    return 4;
+}
+
+static void destroy_bloom_fbos(void) {
+    for (int i = 0; i < 2; i++) {
+        if (s_bloom_fbo[i]) { p_glDeleteFramebuffers(1, &s_bloom_fbo[i]); s_bloom_fbo[i] = 0; }
+        if (s_bloom_tex[i]) { glDeleteTextures(1, &s_bloom_tex[i]); s_bloom_tex[i] = 0; }
+    }
+    s_bloom_w = 0;
+    s_bloom_h = 0;
+}
+
+static void create_bloom_fbos(int w, int h) {
+    destroy_bloom_fbos();
+    int bw = w / 4;
+    int bh = h / 4;
+    if (bw < 2) bw = 2;
+    if (bh < 2) bh = 2;
+
+    for (int i = 0; i < 2; i++) {
+        glGenTextures(1, &s_bloom_tex[i]);
+        glBindTexture(GL_TEXTURE_2D, s_bloom_tex[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, bw, bh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+        p_glGenFramebuffers(1, &s_bloom_fbo[i]);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[i]);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_bloom_tex[i], 0);
+        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            destroy_bloom_fbos();
+            return;
+        }
+    }
+    s_bloom_w = bw;
+    s_bloom_h = bh;
+}
+
 static bool create_fbos(int w, int h) {
     if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) { p_glDeleteFramebuffers(1, &s_fbo_resolve); }
     s_fbo_resolve = 0;
@@ -538,16 +625,25 @@ static bool create_fbos(int w, int h) {
     if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color); s_rbo_color = 0; }
     if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth); s_rbo_depth = 0; }
     if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve); s_tex_resolve = 0; }
+    destroy_bloom_fbos();
 
     s_fb_w = w > 1 ? w : 1;
     s_fb_h = h > 1 ? h : 1;
     update_projection();
 
+    int req = sanitize_msaa_req(g_cfg.msaa_samples);
+    s_requested_msaa = req;
+
     GLint max_s = 0;
     glGetIntegerv(GL_MAX_SAMPLES, &max_s);
+    int top_s = req;
+    if (top_s > max_s) top_s = (max_s >= 2) ? 2 : 0;
+    if (top_s == 3) top_s = 2;
+    if (top_s < 2) top_s = 0;
+
     int candidates[3] = {
-        (max_s >= 4) ? 4 : ((max_s >= 2) ? 2 : 0),
-        (max_s >= 2) ? 2 : 0,
+        top_s,
+        (top_s >= 4 && max_s >= 2) ? 2 : 0,
         0
     };
 
@@ -571,58 +667,52 @@ static bool create_fbos(int w, int h) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+        /* Always separate draw FBO (s_fbo_msaa) from resolve FBO (s_fbo_resolve) so
+           bloom post-process never feeds back into Clear Mode 2/3 motion-trail frames. */
+        p_glGenFramebuffers(1, &s_fbo_msaa);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
+
+        p_glGenRenderbuffers(1, &s_rbo_color);
+        p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_color);
         if (samples >= 2) {
-            p_glGenFramebuffers(1, &s_fbo_msaa);
-            p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
-
-            p_glGenRenderbuffers(1, &s_rbo_color);
-            p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_color);
             p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, s_fb_w, s_fb_h);
-            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s_rbo_color);
-
-            p_glGenRenderbuffers(1, &s_rbo_depth);
-            p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_depth);
-            p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, s_fb_w, s_fb_h);
-            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_depth);
-
-            if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                continue;
-            }
-
-            p_glGenFramebuffers(1, &s_fbo_resolve);
-            p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_resolve);
-            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_resolve, 0);
-            if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                continue;
-            }
-            s_msaa_samples = samples;
-            ok = true;
         } else {
-            p_glGenFramebuffers(1, &s_fbo_msaa);
-            p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
-            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_resolve, 0);
-
-            p_glGenRenderbuffers(1, &s_rbo_depth);
-            p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_depth);
-            p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, s_fb_w, s_fb_h);
-            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_depth);
-
-            if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, s_fb_w, s_fb_h);
-                if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                    continue;
-                }
-            }
-            s_fbo_resolve = s_fbo_msaa;
-            s_msaa_samples = 0;
-            ok = true;
+            p_glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, s_fb_w, s_fb_h);
         }
+        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s_rbo_color);
+
+        p_glGenRenderbuffers(1, &s_rbo_depth);
+        p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_depth);
+        if (samples >= 2) {
+            p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, s_fb_w, s_fb_h);
+        } else {
+            p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, s_fb_w, s_fb_h);
+        }
+        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_depth);
+
+        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE && samples == 0) {
+            p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, s_fb_w, s_fb_h);
+        }
+        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            continue;
+        }
+
+        p_glGenFramebuffers(1, &s_fbo_resolve);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_resolve);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_resolve, 0);
+        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            continue;
+        }
+        s_msaa_samples = samples;
+        ok = true;
     }
 
     if (!ok) {
         GL_LOG("[GL] FBO creation failed for %dx%d!\n", s_fb_w, s_fb_h);
         return false;
     }
+
+    create_bloom_fbos(s_fb_w, s_fb_h);
 
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
     glClearColor(0, 0, 0, 1);
@@ -642,6 +732,16 @@ static void ft_init(void) {
         "/system/fonts/NotoSans-Regular.ttf",
         "/system/fonts/DroidSans.ttf",
         "/system/fonts/Roboto-Medium.ttf",
+#elif defined(_WIN32)
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/tahoma.ttf",
+        "C:/Windows/Fonts/calibri.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/SFNS.ttf",
+        "/Library/Fonts/Arial.ttf",
 #endif
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -657,6 +757,16 @@ static void ft_init(void) {
         "/system/fonts/NotoSans-Bold.ttf",
         "/system/fonts/DroidSans-Bold.ttf",
         "/system/fonts/Roboto-Medium.ttf",
+#elif defined(_WIN32)
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/tahomabd.ttf",
+        "C:/Windows/Fonts/calibrib.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/SFNS.ttf",
+        "/Library/Fonts/Arial Bold.ttf",
 #endif
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
@@ -820,6 +930,9 @@ bool gl_renderer_init(int fb_w, int fb_h) {
     s_prog_tex   = create_program(VS_TEX, FS_TEX);
     if (!s_prog_color || !s_prog_tex) return false;
 
+    s_prog_bloom_extract = create_program(VS_TEX, FS_BLOOM_EXTRACT);
+    s_prog_bloom_blur    = create_program(VS_TEX, FS_BLOOM_BLUR);
+
     s_loc_color_proj       = p_glGetUniformLocation(s_prog_color, "uProj");
     s_loc_color_fog_col    = p_glGetUniformLocation(s_prog_color, "uFogColor");
     s_loc_color_fog_params = p_glGetUniformLocation(s_prog_color, "uFogParams");
@@ -827,6 +940,15 @@ bool gl_renderer_init(int fb_w, int fb_h) {
     s_loc_tex_tint   = p_glGetUniformLocation(s_prog_tex, "uTint");
     s_loc_tex_mode   = p_glGetUniformLocation(s_prog_tex, "uMode");
     s_loc_tex_sam    = p_glGetUniformLocation(s_prog_tex, "uTex");
+    if (s_prog_bloom_extract) {
+        s_loc_bext_proj = p_glGetUniformLocation(s_prog_bloom_extract, "uProj");
+        s_loc_bext_sam  = p_glGetUniformLocation(s_prog_bloom_extract, "uTex");
+    }
+    if (s_prog_bloom_blur) {
+        s_loc_bblur_proj = p_glGetUniformLocation(s_prog_bloom_blur, "uProj");
+        s_loc_bblur_sam  = p_glGetUniformLocation(s_prog_bloom_blur, "uTex");
+        s_loc_bblur_step = p_glGetUniformLocation(s_prog_bloom_blur, "uStep");
+    }
 
     p_glGenVertexArrays(1, &s_vao_color);
     p_glBindVertexArray(s_vao_color);
@@ -863,25 +985,31 @@ bool gl_renderer_init(int fb_w, int fb_h) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
 
     s_last_gl_render_us = 0;
+    s_fps_last_ns = 0;
+    s_fps_update_ns = 0;
+    s_fps_dt_ms = 16.67f;
+    s_fps_label[0] = '\0';
 
     if (!create_fbos(fb_w, fb_h)) return false;
     ft_init();
 
     s_ready = true;
-    GL_LOG("[GL] HD %s Renderer initialized (%dx%d, %dx MSAA)\n",
+    GL_LOG("[GL] HD %s Renderer initialized (%dx%d, %dx MSAA, bloom=%s)\n",
 #ifdef SNAKES_GLES3
            "OpenGL ES 3.0",
 #else
            "OpenGL 3.3",
 #endif
-           s_fb_w, s_fb_h, s_msaa_samples);
+           s_fb_w, s_fb_h, s_msaa_samples,
+           (s_prog_bloom_extract && s_prog_bloom_blur && s_bloom_fbo[0]) ? "ready" : "off");
     return true;
 }
 
 void gl_renderer_resize(int fb_w, int fb_h) {
     if (!s_ready) return;
     if (fb_w <= 0 || fb_h <= 0) return;
-    if (fb_w == s_fb_w && fb_h == s_fb_h) return;
+    if (fb_w == s_fb_w && fb_h == s_fb_h &&
+        sanitize_msaa_req(g_cfg.msaa_samples) == s_requested_msaa) return;
     create_fbos(fb_w, fb_h);
 }
 
@@ -892,6 +1020,7 @@ void gl_renderer_shutdown(void) {
     for (int i = 0; i < s_spr_cache_cnt; i++) glDeleteTextures(1, &s_spr_cache[i].tex);
     memset(s_spr_cache, 0, sizeof(s_spr_cache));
     s_spr_cache_cnt = 0;
+    destroy_bloom_fbos();
     if (s_atlas_tex)   { glDeleteTextures(1, &s_atlas_tex); s_atlas_tex = 0; }
     if (s_tex_sw)      { glDeleteTextures(1, &s_tex_sw); s_tex_sw = 0; }
     if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve); s_tex_resolve = 0; }
@@ -906,6 +1035,8 @@ void gl_renderer_shutdown(void) {
     if (s_vao_tex)     { p_glDeleteVertexArrays(1, &s_vao_tex); s_vao_tex = 0; }
     if (s_prog_color)  { p_glDeleteProgram(s_prog_color); s_prog_color = 0; }
     if (s_prog_tex)    { p_glDeleteProgram(s_prog_tex); s_prog_tex = 0; }
+    if (s_prog_bloom_extract) { p_glDeleteProgram(s_prog_bloom_extract); s_prog_bloom_extract = 0; }
+    if (s_prog_bloom_blur)    { p_glDeleteProgram(s_prog_bloom_blur); s_prog_bloom_blur = 0; }
     for (int i = 0; i < 3; i++) {
         if (s_ft_faces[i]) { FT_Done_Face(s_ft_faces[i]); s_ft_faces[i] = NULL; }
     }
@@ -917,6 +1048,9 @@ void gl_renderer_shutdown(void) {
     s_atlas_row_h = 0;
     s_present_x = s_present_y = s_present_w = s_present_h = 0;
     s_last_gl_render_us = 0;
+    s_fps_last_ns = 0;
+    s_fps_update_ns = 0;
+    s_fps_label[0] = '\0';
     s_clear_override = false;
     s_batch_cnt = 0;
     s_ready = false;
@@ -1149,13 +1283,18 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     }
     s_last_gl_render_us = now_us;
 
+    if (sanitize_msaa_req(g_cfg.msaa_samples) != s_requested_msaa) {
+        create_fbos(s_fb_w, s_fb_h);
+    }
+
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
     glViewport(0, 0, s_fb_w, s_fb_h);
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 #ifndef SNAKES_GLES3
-    glEnable(GL_MULTISAMPLE);
+    if (s_msaa_samples >= 2) glEnable(GL_MULTISAMPLE);
+    else glDisable(GL_MULTISAMPLE);
 #endif
     glDisable(GL_SCISSOR_TEST);
 
@@ -1249,6 +1388,22 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
 
     apply_base_scissor();
 
+    bool bloom_eligible = (g_cfg.hd_bloom && !clear_white && cm != 3u &&
+                           s_prog_bloom_extract != 0 && s_prog_bloom_blur != 0 &&
+                           s_bloom_fbo[0] != 0 && s_bloom_fbo[1] != 0 &&
+                           s_bloom_w > 0 && s_bloom_h > 0);
+    bool bloom_captured = false;
+    int  prim_3d_count  = 0;
+
+    static const float kFullscreenVerts[24] = {
+        0.0f, 0.0f, 0.0f, 1.0f,
+        1.0f, 0.0f, 1.0f, 1.0f,
+        1.0f, 1.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+        1.0f, 1.0f, 1.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+    };
+
     /* 2. Stream all display-list packets directly to GPU batches */
     int32_t z_bias = (int32_t)mem_r32(rend + 0x250u);
     uint32_t list  = mem_r32(rend + 0x240u);
@@ -1261,6 +1416,59 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
 
         uint32_t op  = mem_r32(pkt + 4) - 0x70000001u;
         uint32_t pay = pkt + 8;
+
+        /* Snapshot 3D neon scene for bloom right before post-3D 2D HUD text/sprites */
+        if (bloom_eligible && !bloom_captured && prim_3d_count >= 12 &&
+            (op == 26u || op == 27u)) {
+            batch_flush();
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glDisable(GL_BLEND);
+
+            p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_msaa);
+            p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fbo_resolve);
+            p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, s_fb_w, s_fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+            p_glBindVertexArray(s_vao_tex);
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
+            p_glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kFullscreenVerts), kFullscreenVerts);
+            p_glActiveTexture(GL_TEXTURE0);
+
+            /* Bright-pass extract -> bloom[0] */
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[0]);
+            glViewport(0, 0, s_bloom_w, s_bloom_h);
+            p_glUseProgram(s_prog_bloom_extract);
+            p_glUniform4f(s_loc_bext_proj, 0.0f, 1.0f, 0.0f, 1.0f);
+            p_glUniform1i(s_loc_bext_sam, 0);
+            glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+
+            /* Dual-pass separable Gaussian blur (tight + wide neon halo) */
+            p_glUseProgram(s_prog_bloom_blur);
+            p_glUniform4f(s_loc_bblur_proj, 0.0f, 1.0f, 0.0f, 1.0f);
+            p_glUniform1i(s_loc_bblur_sam, 0);
+            const float strides[2] = { 1.0f, 1.85f };
+            for (int r = 0; r < 2; r++) {
+                p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[1]);
+                p_glUniform2f(s_loc_bblur_step, strides[r] / (float)s_bloom_w, 0.0f);
+                glBindTexture(GL_TEXTURE_2D, s_bloom_tex[0]);
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+
+                p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[0]);
+                p_glUniform2f(s_loc_bblur_step, 0.0f, strides[r] / (float)s_bloom_h);
+                glBindTexture(GL_TEXTURE_2D, s_bloom_tex[1]);
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+            }
+
+            /* Restore main render FBO and state for 2D HUD / text */
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
+            glViewport(0, 0, s_fb_w, s_fb_h);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            apply_base_scissor();
+            bloom_captured = true;
+        }
 
         switch (op) {
             case 0: case 2: case 16: {
@@ -1282,12 +1490,14 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
                 ColorVert v0 = read_vert(pay,      r, g, b, 1.0f, false, false, zb);
                 ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, zb);
                 batch_line(&v0, &v1, 1.00f, true);
+                prim_3d_count++;
                 break;
             }
             case 11: {
                 ColorVert v0 = read_vert(pay,      0, 0, 0, 1.0f, true, false, 0);
                 ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, false, 0);
                 batch_line(&v0, &v1, 1.00f, true);
+                prim_3d_count++;
                 break;
             }
             case 1: case 3: case 9: {
@@ -1297,6 +1507,7 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
                 ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, 0);
                 ColorVert v2 = read_vert(pay + 40, r, g, b, 1.0f, false, false, 0);
                 batch_tri(v0, v1, v2, depth);
+                if (depth) prim_3d_count++;
                 break;
             }
             case 6: case 12: case 13: {
@@ -1306,6 +1517,7 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
                 ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, alpha, 0);
                 ColorVert v2 = read_vert(pay + 40, 0, 0, 0, 1.0f, true, alpha, 0);
                 batch_tri(v0, v1, v2, depth);
+                if (depth) prim_3d_count++;
                 break;
             }
             case 14: {
@@ -1316,6 +1528,7 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
                 ColorVert q3 = { v0.x - 1.5f, v0.y + 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind };
                 batch_tri(q0, q1, q2, true);
                 batch_tri(q0, q2, q3, true);
+                prim_3d_count++;
                 break;
             }
             case 17: {
@@ -1429,6 +1642,53 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     }
     batch_flush();
 
+    /* Capture bloom at end of 3D pass if the frame had 3D geometry with no trailing 2D HUD */
+    if (bloom_eligible && !bloom_captured && prim_3d_count >= 12) {
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_BLEND);
+
+        p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_msaa);
+        p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fbo_resolve);
+        p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, s_fb_w, s_fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+        p_glBindVertexArray(s_vao_tex);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
+        p_glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kFullscreenVerts), kFullscreenVerts);
+        p_glActiveTexture(GL_TEXTURE0);
+
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[0]);
+        glViewport(0, 0, s_bloom_w, s_bloom_h);
+        p_glUseProgram(s_prog_bloom_extract);
+        p_glUniform4f(s_loc_bext_proj, 0.0f, 1.0f, 0.0f, 1.0f);
+        p_glUniform1i(s_loc_bext_sam, 0);
+        glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        p_glUseProgram(s_prog_bloom_blur);
+        p_glUniform4f(s_loc_bblur_proj, 0.0f, 1.0f, 0.0f, 1.0f);
+        p_glUniform1i(s_loc_bblur_sam, 0);
+        const float strides[2] = { 1.0f, 1.85f };
+        for (int r = 0; r < 2; r++) {
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[1]);
+            p_glUniform2f(s_loc_bblur_step, strides[r] / (float)s_bloom_w, 0.0f);
+            glBindTexture(GL_TEXTURE_2D, s_bloom_tex[0]);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[0]);
+            p_glUniform2f(s_loc_bblur_step, 0.0f, strides[r] / (float)s_bloom_h);
+            glBindTexture(GL_TEXTURE_2D, s_bloom_tex[1]);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
+
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
+        glViewport(0, 0, s_fb_w, s_fb_h);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        bloom_captured = true;
+    }
+
     /* 3. Fade post-process */
     if (fx.fade_active && fx.fade_alpha > 0.001f) {
         glDisable(GL_SCISSOR_TEST);
@@ -1444,12 +1704,34 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
         batch_flush();
     }
 
-    /* 4. Resolve MSAA -> texture FBO (skip when non-MSAA renders directly into s_tex_resolve) */
+    /* 4. Resolve draw FBO -> texture FBO + additive 3D Neon Bloom composite */
     glDisable(GL_SCISSOR_TEST);
     if (s_fbo_msaa != s_fbo_resolve) {
         p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_msaa);
         p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fbo_resolve);
         p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, s_fb_w, s_fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+
+    if (bloom_captured) {
+        float fade_atten = fx.fade_active ? (1.0f - fx.fade_alpha) : 1.0f;
+        float intensity = 0.44f * fade_atten;
+        if (intensity > 0.01f) {
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_resolve);
+            glViewport(0, 0, s_fb_w, s_fb_h);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ONE, GL_ONE);
+            float old_l = s_proj_l, old_r = s_proj_r, old_t = s_proj_t, old_b = s_proj_b;
+            s_proj_l = 0.0f; s_proj_r = 1.0f;
+            s_proj_t = 0.0f; s_proj_b = 1.0f;
+            draw_tex_quad(s_bloom_tex[0], 0.0f, 0.0f, 1.0f, 1.0f,
+                          0.0f, 1.0f, 1.0f, 0.0f,
+                          1.0f, 1.0f, 1.0f, intensity, 5);
+            s_proj_l = old_l; s_proj_r = old_r; s_proj_t = old_t; s_proj_b = old_b;
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
     }
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
@@ -1467,6 +1749,92 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
         g_rt.frame_dirty = true;
     }
     return true;
+}
+
+/* ================= Optional Compact FPS / Frame-Time HUD ================= */
+static void draw_fps_overlay(int dst_w, int dst_h) {
+    uint64_t now_ns = SDL_GetTicksNS();
+    if (s_fps_last_ns != 0 && now_ns > s_fps_last_ns) {
+        float dt_ms = (float)(now_ns - s_fps_last_ns) / 1000000.0f;
+        if (dt_ms >= 0.5f && dt_ms <= 250.0f) {
+            s_fps_dt_ms = s_fps_dt_ms * 0.90f + dt_ms * 0.10f;
+        }
+    }
+    s_fps_last_ns = now_ns;
+
+    if (s_fps_label[0] == '\0' || now_ns - s_fps_update_ns >= 250000000ull) {
+        s_fps_update_ns = now_ns;
+        float fps = (s_fps_dt_ms > 0.05f) ? (1000.0f / s_fps_dt_ms) : 0.0f;
+        snprintf(s_fps_label, sizeof(s_fps_label), "%d FPS  %.1fms",
+                 (int)(fps + 0.5f), (double)s_fps_dt_ms);
+    }
+
+    int len = (int)strlen(s_fps_label);
+    if (len <= 0 || len > 31) return;
+    uint16_t u16[32];
+    for (int i = 0; i < len; i++) u16[i] = (uint16_t)(unsigned char)s_fps_label[i];
+
+    const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
+    float aspect = (float)dst_w / (float)(dst_h > 0 ? dst_h : 1);
+    if (aspect >= orig_aspect) {
+        float half_w = aspect * (float)SCREEN_H * 0.5f;
+        s_proj_l = 88.0f - half_w;
+        s_proj_r = 88.0f + half_w;
+        s_proj_t = 0.0f;
+        s_proj_b = (float)SCREEN_H;
+    } else {
+        float half_h = ((float)SCREEN_W / (aspect > 0.01f ? aspect : 0.01f)) * 0.5f;
+        s_proj_l = 0.0f;
+        s_proj_r = (float)SCREEN_W;
+        s_proj_t = 104.0f - half_h;
+        s_proj_b = 104.0f + half_h;
+    }
+
+    float text_w = 0.0f;
+    if (g_cfg.hd_font && s_ft_ready) {
+        for (int i = 0; i < len; i++) text_w += ft_get_glyph(1, u16[i])->adv;
+    } else {
+        for (int i = 0; i < len; i++) text_w += (float)font_char_advance(u16[i], 1);
+    }
+    float pill_w = text_w + 10.0f;
+    float pill_h = 12.0f;
+    float cx = (s_proj_l + s_proj_r) * 0.5f;
+    float x0 = cx - pill_w * 0.5f;
+    float x1 = cx + pill_w * 0.5f;
+    float y1 = s_proj_b - 2.5f;
+    float y0 = y1 - pill_h;
+
+    float old_fog = s_fog_active;
+    s_fog_active = 0.0f;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    /* Semi-transparent dark pill + crisp neon border */
+    ColorVert bg[4] = {
+        { x0, y0, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f },
+        { x1, y0, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f },
+        { x1, y1, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f },
+        { x0, y1, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f },
+    };
+    batch_tri(bg[0], bg[1], bg[2], false);
+    batch_tri(bg[0], bg[2], bg[3], false);
+    ColorVert bd[4] = {
+        { x0, y0, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f },
+        { x1, y0, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f },
+        { x1, y1, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f },
+        { x0, y1, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f },
+    };
+    batch_line(&bd[0], &bd[1], 0.55f, false);
+    batch_line(&bd[1], &bd[2], 0.55f, false);
+    batch_line(&bd[2], &bd[3], 0.55f, false);
+    batch_line(&bd[3], &bd[0], 0.55f, false);
+    batch_flush();
+
+    draw_text_prim(u16, len, 1, 0, x0, pill_w, y0, pill_h, 0.0f, 0.52f, 1.0f, 0.86f);
+    s_fog_active = old_fog;
 }
 
 /* ================= Presentation & Screenshot ================= */
@@ -1524,6 +1892,9 @@ void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use
         }
         draw_tex_quad(s_tex_sw, 0.0f, 0.0f, (float)SCREEN_W, (float)SCREEN_H,
                       0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 4);
+    }
+    if (g_cfg.show_fps) {
+        draw_fps_overlay(dst_w, dst_h);
     }
     s_proj_l = old_l; s_proj_r = old_r; s_proj_t = old_t; s_proj_b = old_b;
 }

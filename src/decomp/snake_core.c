@@ -1038,6 +1038,7 @@ static void snake_trigger_explosion(Cpu *cpu, CSnake *s, uint32_t snake_va) {
     if (mem_r8(s->iEngine + 0x17AEu) != 2)
         call_guest_fn(cpu, 0x1000B6ACu, s->iEngine, 0, 0, 0);
     snake_play_sfx(cpu, s, 1, 0);
+    if (snake_is_human_active(s)) hooks_push_haptic(HAPTIC_DEATH);
 
     uint32_t fx = guest_alloc_zero(0x0F88u);
     if (fx != 0) {
@@ -1878,9 +1879,11 @@ bool decomp_snake_process_input(Cpu *cpu) {
     if (human) ext->latched_press[2] = 0;
     if (boost_active) {
         uint32_t prev_idx = (s->iReplayWriteIdx - 2u) & 0x1FFu;
-        if ((s->iReplayBuf[prev_idx] & 4u) == 0)
+        bool boost_onset = ((s->iReplayBuf[prev_idx] & 4u) == 0);
+        if (boost_onset)
             snake_play_sfx(cpu, s, 12, 0);
         if (snake_get_energy(s) > 0) {
+            if (human && boost_onset) hooks_push_haptic(HAPTIC_BOOST);
             snake_boost_speed(s);
             s->iEnergy--;
         } else {
@@ -2180,6 +2183,8 @@ static void snake_on_enter_target_tile(Cpu *cpu, CSnake *s, uint32_t s_va, CAren
 
         if (ptype != 0x19000u)
             snake_play_sfx(cpu, s, 0, 0);
+        if (snake_is_human_active(s))
+            hooks_push_haptic(HAPTIC_PICKUP);
 
         if (ptype & 0x20000000u) {
             int32_t bit = ((int32_t)(ptype & 0xF000u) >> 12) - 1;
@@ -2267,6 +2272,8 @@ static void snake_on_enter_target_tile(Cpu *cpu, CSnake *s, uint32_t s_va, CAren
 
             if (s->iComboHasStart) {
                 snake_play_sfx(cpu, s, 5, 0);
+                if (snake_is_human_active(s))
+                    hooks_push_haptic(HAPTIC_COMBO);
                 score_add(&s->iChainScore, a->iField2D4, 0xFFFFu, 1);
                 score_add(&s->iTotalScore, a->iField2D4, 0, 0);
                 call_guest_fn(cpu, 0x1004860Cu, s->iArena,
@@ -2685,6 +2692,7 @@ bool decomp_snake_step_movement(Cpu *cpu) {
             }
 
             if (wall_damage != 0) {
+                if (snake_is_human_active(s)) hooks_push_haptic(HAPTIC_WALL);
                 s->iDamageFlash = 1;
                 s->iFlashPhase = FX_ONE;
                 s->iFlashDir = 0;

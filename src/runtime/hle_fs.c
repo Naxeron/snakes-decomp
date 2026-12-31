@@ -1,10 +1,8 @@
 #include "hle.h"
 #include "symbian.h"
 #include "s60_assets.h"
+#include <SDL3/SDL.h>
 #include <ctype.h>
-#include <dirent.h>
-#include <strings.h>
-#include <sys/stat.h>
 #include <zlib.h>
 
 /* ================= VIRTUAL FILE SYSTEM (Symbian paths -> host) ================= */
@@ -19,20 +17,30 @@ static int alloc_file_handle(FILE *f) {
     return 0;
 }
 
+typedef struct FindCiCtx {
+    const char *dir;
+    const char *fname;
+    char       *out;
+    size_t      out_sz;
+    bool        found;
+} FindCiCtx;
+
+static SDL_EnumerationResult SDLCALL find_file_ci_cb(void *userdata, const char *dirname, const char *fname) {
+    (void)dirname;
+    FindCiCtx *ctx = (FindCiCtx *)userdata;
+    if (SDL_strcasecmp(fname, ctx->fname) == 0) {
+        snprintf(ctx->out, ctx->out_sz, "%s/%s", ctx->dir, fname);
+        ctx->found = true;
+        return SDL_ENUM_SUCCESS;
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
 /* Case-insensitive file lookup inside a host directory */
 static bool find_file_ci(const char *dir, const char *fname, char *out, size_t out_sz) {
-    DIR *dp = opendir(dir);
-    if (!dp) return false;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (strcasecmp(de->d_name, fname) == 0) {
-            snprintf(out, out_sz, "%s/%s", dir, de->d_name);
-            closedir(dp);
-            return true;
-        }
-    }
-    closedir(dp);
-    return false;
+    FindCiCtx ctx = { dir, fname, out, out_sz, false };
+    SDL_EnumerateDirectory(dir, find_file_ci_cb, &ctx);
+    return ctx.found;
 }
 
 /* Map Symbian path (e.g. "C:\SYSTEM\apps\6R45\6R45-ZZ01.PAK" or "e:\system\apps\6r45\...") to host path */
@@ -45,9 +53,9 @@ static bool map_symbian_path(const char *sym_path, char *host_out, size_t out_sz
     if (!*base) return false;
 
     /* User save files (sno.bin, sts.bin) go to save_dir */
-    bool is_save = (strcasecmp(base, "sno.bin") == 0 || strcasecmp(base, "sts.bin") == 0);
+    bool is_save = (SDL_strcasecmp(base, "sno.bin") == 0 || SDL_strcasecmp(base, "sts.bin") == 0);
     if (for_write || is_save) {
-        mkdir(g_rt.save_dir, 0755);
+        SDL_CreateDirectory(g_rt.save_dir);
         if (find_file_ci(g_rt.save_dir, base, host_out, out_sz)) return true;
         if (for_write) {
             snprintf(host_out, out_sz, "%s/%s", g_rt.save_dir, base);
@@ -59,18 +67,18 @@ static bool map_symbian_path(const char *sym_path, char *host_out, size_t out_sz
 
     /* S60 3rd Edition fallback: *.pak -> *.pakc */
     size_t blen = strlen(base);
-    if (blen > 4 && strcasecmp(base + blen - 4, ".pak") == 0) {
+    if (blen > 4 && SDL_strcasecmp(base + blen - 4, ".pak") == 0) {
         char pakc[280];
         snprintf(pakc, sizeof(pakc), "%sc", base);
         if (find_file_ci(g_rt.app_dir, pakc, host_out, out_sz)) return true;
     }
 
     /* S60 3rd / 2nd Edition fallback: 6r45_1.rXX -> 6r45_1b.rXX / 6r45_1.rsc / 6r45_1b.rsc */
-    if (strncasecmp(base, "6r45_1.", 7) == 0 && (base[7] == 'r' || base[7] == 'R')) {
+    if (SDL_strncasecmp(base, "6r45_1.", 7) == 0 && (base[7] == 'r' || base[7] == 'R')) {
         char s60r[280];
         snprintf(s60r, sizeof(s60r), "6r45_1b.%s", base + 7);
         if (find_file_ci(g_rt.app_dir, s60r, host_out, out_sz)) return true;
-        if (strcasecmp(base + 7, "r01") == 0) {
+        if (SDL_strcasecmp(base + 7, "r01") == 0) {
             static const char *kRscFallbacks[] = {
                 "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
             };
@@ -442,6 +450,62 @@ static bool wildcard_ci(const char *s, const char *p) {
     return *p == '\0';
 }
 
+typedef struct FindWildCtx {
+    const char *dir;
+    const char *wild;
+    int         mode; /* 0 = direct wildcard, 1 = *.pakc -> *.pak, 2 = 6r45_1b.r0x -> 6r45_1.r0x */
+    char        matches[128][256];
+    uint32_t    sizes[128];
+    int         count;
+} FindWildCtx;
+
+static uint32_t portable_file_size(const char *dir, const char *fname) {
+    char full[512];
+    snprintf(full, sizeof(full), "%s/%s", dir, fname);
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(full, &info)) {
+        return (uint32_t)info.size;
+    }
+    return 0;
+}
+
+static SDL_EnumerationResult SDLCALL find_wild_cb(void *userdata, const char *dirname, const char *fname) {
+    (void)dirname;
+    FindWildCtx *ctx = (FindWildCtx *)userdata;
+    if (ctx->count >= 128) return SDL_ENUM_SUCCESS;
+    if (!fname || fname[0] == '.') return SDL_ENUM_CONTINUE;
+
+    if (ctx->mode == 0) {
+        if (wildcard_ci(fname, ctx->wild)) {
+            snprintf(ctx->matches[ctx->count], sizeof(ctx->matches[ctx->count]), "%s", fname);
+            ctx->sizes[ctx->count] = portable_file_size(ctx->dir, fname);
+            ctx->count++;
+        }
+    } else if (ctx->mode == 1) {
+        if (wildcard_ci(fname, "*.pakc")) {
+            size_t dl = strlen(fname);
+            if (dl > 5 && dl < sizeof(ctx->matches[ctx->count])) {
+                /* Expose virtual name without trailing 'c' so pak_unload("6R45-ZZ01.PAK") matches */
+                memcpy(ctx->matches[ctx->count], fname, dl - 1);
+                ctx->matches[ctx->count][dl - 1] = '\0';
+                ctx->sizes[ctx->count] = portable_file_size(ctx->dir, fname);
+                ctx->count++;
+            }
+        }
+    } else if (ctx->mode == 2) {
+        if (SDL_strncasecmp(fname, "6r45_1b.r", 9) == 0 &&
+            strlen(fname) == 11 &&
+            fname[9] == '0' &&
+            fname[10] >= '1' && fname[10] <= '5') {
+            snprintf(ctx->matches[ctx->count], sizeof(ctx->matches[ctx->count]),
+                     "6r45_1.r%c%c", fname[9], fname[10]);
+            ctx->sizes[ctx->count] = portable_file_size(ctx->dir, fname);
+            ctx->count++;
+        }
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
 /* ================= CDesC16ArrayFlat ================= */
 static void thunk_cdesc16_dtor(Cpu *cpu, void *ctx) {
     (void)ctx;
@@ -567,13 +631,13 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
             case 39: { /* RFs::Entry(const TDesC16& path, TEntry& entry) const */
                 char sym[512], host[512];
                 des16_to_cstr(r[1], sym, sizeof(sym));
-                struct stat st;
-                if (!map_symbian_path(sym, host, sizeof(host), false) || stat(host, &st) != 0) {
+                SDL_PathInfo info;
+                if (!map_symbian_path(sym, host, sizeof(host), false) || !SDL_GetPathInfo(host, &info)) {
                     r[0] = (uint32_t)KErrNotFound;
                     return true;
                 }
                 mem_w32(r[2] + 0, 0); /* iAtt */
-                mem_w32(r[2] + 4, (uint32_t)st.st_size);
+                mem_w32(r[2] + 4, (uint32_t)info.size);
                 r[0] = 0;
                 return true;
             }
@@ -635,71 +699,36 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 char wild[256], dirp[256];
                 des16_to_cstr(r[1], wild, sizeof(wild));
                 des16_to_cstr(r[2], dirp, sizeof(dirp));
-                DIR *dp = opendir(g_rt.app_dir);
-                if (!dp) { r[0] = (uint32_t)KErrNotFound; return true; }
-                char matches[128][256];
-                uint32_t sizes[128];
-                int n = 0;
-                struct dirent *de;
-                while ((de = readdir(dp)) != NULL && n < 128) {
-                    if (de->d_name[0] == '.') continue;
-                    if (wildcard_ci(de->d_name, wild)) {
-                        snprintf(matches[n], sizeof(matches[n]), "%s", de->d_name);
-                        char full[512];
-                        snprintf(full, sizeof(full), "%s/%s", g_rt.app_dir, de->d_name);
-                        struct stat st;
-                        sizes[n] = (stat(full, &st) == 0) ? (uint32_t)st.st_size : 0;
-                        n++;
-                    }
+                SDL_PathInfo dinfo;
+                if (!SDL_GetPathInfo(g_rt.app_dir, &dinfo) || dinfo.type != SDL_PATHTYPE_DIRECTORY) {
+                    r[0] = (uint32_t)KErrNotFound;
+                    return true;
                 }
-                if (n == 0 && strcasecmp(wild, "*.pak") == 0) {
-                    rewinddir(dp);
-                    while ((de = readdir(dp)) != NULL && n < 128) {
-                        if (de->d_name[0] == '.') continue;
-                        if (wildcard_ci(de->d_name, "*.pakc")) {
-                            size_t dl = strlen(de->d_name);
-                            if (dl > 5 && dl < sizeof(matches[n])) {
-                                /* Expose virtual name without trailing 'c' so pak_unload("6R45-ZZ01.PAK") matches */
-                                memcpy(matches[n], de->d_name, dl - 1);
-                                matches[n][dl - 1] = '\0';
-                                char full[512];
-                                snprintf(full, sizeof(full), "%s/%s", g_rt.app_dir, de->d_name);
-                                struct stat st;
-                                sizes[n] = (stat(full, &st) == 0) ? (uint32_t)st.st_size : 0;
-                                n++;
-                            }
-                        }
-                    }
-                } else if (n == 0 && strcasecmp(wild, "6r45_1.r??") == 0) {
-                    rewinddir(dp);
-                    while ((de = readdir(dp)) != NULL && n < 128) {
-                        if (de->d_name[0] == '.') continue;
-                        if (strncasecmp(de->d_name, "6r45_1b.r", 9) == 0 &&
-                            strlen(de->d_name) == 11 &&
-                            de->d_name[9] == '0' &&
-                            de->d_name[10] >= '1' && de->d_name[10] <= '5') {
-                            snprintf(matches[n], sizeof(matches[n]), "6r45_1.r%c%c",
-                                     de->d_name[9], de->d_name[10]);
-                            char full[512];
-                            snprintf(full, sizeof(full), "%s/%s", g_rt.app_dir, de->d_name);
-                            struct stat st;
-                            sizes[n] = (stat(full, &st) == 0) ? (uint32_t)st.st_size : 0;
-                            n++;
-                        }
-                    }
+                FindWildCtx fctx;
+                memset(&fctx, 0, sizeof(fctx));
+                fctx.dir  = g_rt.app_dir;
+                fctx.wild = wild;
+                fctx.mode = 0;
+                SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
+                if (fctx.count == 0 && SDL_strcasecmp(wild, "*.pak") == 0) {
+                    fctx.mode = 1;
+                    SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
+                } else if (fctx.count == 0 && SDL_strcasecmp(wild, "6r45_1.r??") == 0) {
+                    fctx.mode = 2;
+                    SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
                 }
-                closedir(dp);
-                /* Deterministic alphabetical order across Linux/Android filesystems (matches Symbian ESortByName) */
+                int n = fctx.count;
+                /* Deterministic alphabetical order across Linux/Windows/macOS/Android (matches Symbian ESortByName) */
                 for (int i = 0; i < n - 1; i++) {
                     for (int j = i + 1; j < n; j++) {
-                        if (strcasecmp(matches[i], matches[j]) > 0) {
+                        if (SDL_strcasecmp(fctx.matches[i], fctx.matches[j]) > 0) {
                             char tmp_name[256];
-                            memcpy(tmp_name, matches[i], sizeof(tmp_name));
-                            memcpy(matches[i], matches[j], sizeof(matches[i]));
-                            memcpy(matches[j], tmp_name, sizeof(matches[j]));
-                            uint32_t tmp_sz = sizes[i];
-                            sizes[i] = sizes[j];
-                            sizes[j] = tmp_sz;
+                            memcpy(tmp_name, fctx.matches[i], sizeof(tmp_name));
+                            memcpy(fctx.matches[i], fctx.matches[j], sizeof(fctx.matches[i]));
+                            memcpy(fctx.matches[j], tmp_name, sizeof(fctx.matches[j]));
+                            uint32_t tmp_sz = fctx.sizes[i];
+                            fctx.sizes[i] = fctx.sizes[j];
+                            fctx.sizes[j] = tmp_sz;
                         }
                     }
                 }
@@ -720,11 +749,11 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 for (int i = 0; i < n; i++) {
                     uint32_t e = ents + (uint32_t)i * TENTRY_SIZE;
                     mem_w32(e + 0, 0);
-                    mem_w32(e + 4, sizes[i]);
-                    /* TEntry::iName is TBufC<256> at offset +28 (let's verify: iAtt(4)+iSize(4)+iModified(8)+iType(12)=28!) */
-                    uint32_t nl = (uint32_t)strlen(matches[i]);
+                    mem_w32(e + 4, fctx.sizes[i]);
+                    /* TEntry::iName is TBufC<256> at offset +28 (iAtt(4)+iSize(4)+iModified(8)+iType(12)=28) */
+                    uint32_t nl = (uint32_t)strlen(fctx.matches[i]);
                     mem_w32(e + 28, (DES_BUFC << 28) | nl);
-                    for (uint32_t j = 0; j < nl; j++) mem_w16(e + 32 + j * 2, (uint16_t)(uint8_t)matches[i][j]);
+                    for (uint32_t j = 0; j < nl; j++) mem_w16(e + 32 + j * 2, (uint16_t)(uint8_t)fctx.matches[i][j]);
                 }
                 mem_w32(r[3], cdir);
                 /* Populate TFindFile::iFile (TParse at r[0] + 4) with the matched directory */
