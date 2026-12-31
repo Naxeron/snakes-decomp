@@ -35,6 +35,16 @@ uint32_t guest_realloc(uint32_t addr, uint32_t new_size);
 void     guest_free(uint32_t addr);
 uint32_t guest_static_alloc(uint32_t size); /* bump allocator in 0x20000000..0x200FFFFF */
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define SNAKES_FATAL(...) do { \
+    __android_log_print(ANDROID_LOG_ERROR, "Snakes", __VA_ARGS__); \
+    fprintf(stderr, __VA_ARGS__); \
+} while (0)
+#else
+#define SNAKES_FATAL(...) fprintf(stderr, __VA_ARGS__)
+#endif
+
 /* Bounds-checked pointer translation */
 static inline uint8_t *mem_ptr(uint32_t addr) {
     if (addr >= GUEST_RAM_BASE && addr < GUEST_RAM_BASE + GUEST_RAM_SIZE) {
@@ -43,7 +53,7 @@ static inline uint8_t *mem_ptr(uint32_t addr) {
     if (addr >= GUEST_CODE_BASE && addr < GUEST_CODE_BASE + g_code_size) {
         return g_code_mem + (addr - GUEST_CODE_BASE);
     }
-    fprintf(stderr, "[MEM FATAL] invalid guest address 0x%08X\n", addr);
+    SNAKES_FATAL("[MEM FATAL] invalid guest address 0x%08X\n", addr);
     abort();
 }
 
@@ -82,7 +92,7 @@ static inline uint32_t mem_r32_arm(uint32_t addr) {
 
 static inline void mem_w8(uint32_t addr, uint8_t v) {
     if (addr < GUEST_RAM_BASE || addr >= GUEST_RAM_BASE + GUEST_RAM_SIZE) {
-        fprintf(stderr, "[MEM FATAL] write8 to non-RAM 0x%08X (val=0x%02X)\n", addr, v);
+        SNAKES_FATAL("[MEM FATAL] write8 to non-RAM 0x%08X (val=0x%02X)\n", addr, v);
         abort();
     }
     g_ram_mem[addr - GUEST_RAM_BASE] = v;
@@ -90,7 +100,7 @@ static inline void mem_w8(uint32_t addr, uint8_t v) {
 
 static inline void mem_w16(uint32_t addr, uint16_t v) {
     if (addr < GUEST_RAM_BASE || addr + 2 > GUEST_RAM_BASE + GUEST_RAM_SIZE) {
-        fprintf(stderr, "[MEM FATAL] write16 to non-RAM 0x%08X\n", addr);
+        SNAKES_FATAL("[MEM FATAL] write16 to non-RAM 0x%08X\n", addr);
         abort();
     }
     memcpy(g_ram_mem + (addr - GUEST_RAM_BASE), &v, 2);
@@ -98,7 +108,7 @@ static inline void mem_w16(uint32_t addr, uint16_t v) {
 
 static inline void mem_w32(uint32_t addr, uint32_t v) {
     if (addr < GUEST_RAM_BASE || addr + 4 > GUEST_RAM_BASE + GUEST_RAM_SIZE) {
-        fprintf(stderr, "[MEM FATAL] write32 to non-RAM 0x%08X (val=0x%08X)\n", addr, v);
+        SNAKES_FATAL("[MEM FATAL] write32 to non-RAM 0x%08X (val=0x%08X)\n", addr, v);
         abort();
     }
     memcpy(g_ram_mem + (addr - GUEST_RAM_BASE), &v, 4);

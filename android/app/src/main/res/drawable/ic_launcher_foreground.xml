@@ -4,33 +4,82 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Glowing segmented 3D neon snake trail -->
+    <!-- Orbital teal-cyan swoosh arc inspired by the Snakes title emblem -->
     <path
-        android:strokeColor="#148F40"
-        android:strokeWidth="13"
+        android:strokeColor="#166E80"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M26,42 C32,25 60,20 79,30" />
+    <path
+        android:strokeColor="#26C4D8"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M27,42 C33,26 60,21 78,30" />
+    <!-- Lower crimson accent arc -->
+    <path
+        android:strokeColor="#9E1822"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M30,77 C48,86 73,82 82,66" />
+    <path
+        android:strokeColor="#D92E3B"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M31,77 C48,85 72,81 81,66" />
+
+    <!-- Pointed-hexagon cobalt-indigo Snakes emblem plate -->
+    <path
+        android:fillColor="#120E68"
+        android:strokeColor="#4A52CC"
+        android:strokeWidth="3.6"
+        android:strokeLineJoin="miter"
+        android:pathData="M21,54 L34,34 L74,34 L87,54 L74,74 L34,74 Z" />
+    <!-- Inner luminous periwinkle-white wireframe border -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B8C0FF"
+        android:strokeWidth="1.35"
+        android:strokeLineJoin="miter"
+        android:pathData="M22.8,54 L35,35.6 L73,35.6 L85.2,54 L73,72.4 L35,72.4 Z" />
+    <!-- Subtle inner hex grid facet -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2B3096"
+        android:strokeWidth="0.9"
+        android:pathData="M35,54 L73,54 M54,36 L54,72" />
+
+    <!-- 3D segmented neon-green snake winding inside the cobalt hex arena -->
+    <path
+        android:strokeColor="#0D6E30"
+        android:strokeWidth="10.2"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:fillColor="#00000000"
-        android:pathData="M34,74 L54,74 L68,62 L54,50 L40,38 L66,32" />
+        android:pathData="M34,64 L51,64 L62,54 L47,45 L64,42" />
     <path
-        android:strokeColor="#2EE86C"
-        android:strokeWidth="8.5"
+        android:strokeColor="#3EE87C"
+        android:strokeWidth="6.4"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:fillColor="#00000000"
-        android:pathData="M34,74 L54,74 L68,62 L54,50 L40,38 L66,32" />
+        android:pathData="M34,64 L51,64 L62,54 L47,45 L64,42" />
     <path
-        android:strokeColor="#A7FFCA"
-        android:strokeWidth="2.5"
+        android:strokeColor="#C8FFE0"
+        android:strokeWidth="1.9"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:fillColor="#00000000"
-        android:pathData="M36,74 L54,74 L66,62 L54,50 L42,38 L64,32" />
-    <!-- Glowing pickup orb ahead of snake -->
+        android:pathData="M35.5,64 L50.5,64 L60.8,54 L48,45 L63,42" />
+
+    <!-- Glowing cyan pickup orb ahead of the snake head -->
     <path
-        android:fillColor="#38D4FF"
-        android:pathData="M75,30 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+        android:fillColor="#26C4D8"
+        android:pathData="M73.5,41.5 m-4.2,0 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0" />
     <path
-        android:fillColor="#E3FAFF"
-        android:pathData="M74,29 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+        android:fillColor="#E6FCFF"
+        android:pathData="M72.7,40.7 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
 </vector>

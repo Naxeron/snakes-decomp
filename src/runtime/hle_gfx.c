@@ -107,6 +107,7 @@ static uint32_t s_dev_vtbl = 0;
 static uint32_t s_font_vtbl = 0;
 static uint32_t s_dsa_vtbl = 0;
 static uint32_t s_keysnd_vtbl = 0;
+static uint32_t s_keysnd_obj = 0;
 
 /* CCoeStatic singleton registry (uid -> guest object ptr) */
 #define MAX_COE_STATICS 16
@@ -593,6 +594,10 @@ static void thunk_font_max_char_width(Cpu *cpu, void *ctx) {
 }
 
 void hle_gfx_init(void) {
+    s_keysnd_obj = 0;
+    s_num_coe_statics = 0;
+    memset(s_coe_statics, 0, sizeof(s_coe_statics));
+
     /* Build CFbsBitmap vtable */
     s_bitmap_vtbl = guest_static_alloc(32);
     mem_w32(s_bitmap_vtbl + 8, hle_register_thunk("CFbsBitmap::~", thunk_bitmap_dtor, NULL));
@@ -1036,9 +1041,8 @@ bool hle_gfx(Cpu *cpu, const char *dll, int ord, const char *name) {
             case 878: r[0] = g_rt.font_latin_bold19; return true;
             case 880: r[0] = g_rt.font_latin_plain12; return true;
             case 874: { /* CAknAppUi::KeySounds() */
-                static uint32_t ks = 0;
-                if (!ks) { ks = guest_static_alloc(16); mem_w32(ks, s_keysnd_vtbl); }
-                r[0] = ks;
+                if (!s_keysnd_obj) { s_keysnd_obj = guest_static_alloc(16); mem_w32(s_keysnd_obj, s_keysnd_vtbl); }
+                r[0] = s_keysnd_obj;
                 return true;
             }
             case 63:   /* BaseConstructL */

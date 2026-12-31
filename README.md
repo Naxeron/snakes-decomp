@@ -39,6 +39,7 @@ Run from the project root (or from `build/` — the executable automatically sea
 | `--no-high-fps` | Run at original ~21.3 FPS game tick cadence without 3D interpolation |
 | `--no-fog` | Disable GPU horizon fog & seamless toroidal wrapping |
 | `--no-vsync` | Disable VSync |
+| `--skip-intro` | Skip boot splash logos and jump straight to the main menu |
 | `--headless <steps>` | Run headless for `<steps>` virtual ticks (`--gl-headless`, `--demo`, `--dump-wav <file>`) |
 
 ## Controls
@@ -91,7 +92,7 @@ The `android/` directory contains a native Android Gradle/NDK port using SDL3, O
 
 - **User-supplied game files**: On first launch, import your own N-Gage `6R45_1` `.zip` archive (any nesting depth/casing) or `6R45_1` folder via Android's file picker. (Symbian S60 3rd Edition `.sis` builds are not compatible with this N-Gage `6r45_1.app` decompilation.)
 - **Both orientations**: Portrait renders the HD 4:5 viewport above an unobstructed Nokia-style touch control deck; rotating to Landscape switches live to widescreen 3D with translucent floating controls. Bluetooth/USB gamepads are supported automatically.
-- **Live HD toggles**: Tap `SET` in-game to toggle the HD OpenGL ES 3.0 renderer, widescreen, 44.1 kHz stereo audio, HD fonts, high-FPS 3D interpolation, GPU horizon fog, touch opacity, and haptics.
+- **Live HD toggles**: Tap `SET` in-game (or configure in the launcher) to toggle the HD OpenGL ES 3.0 renderer, widescreen, 44.1 kHz stereo audio, HD fonts, high-FPS 3D interpolation, GPU horizon fog, skip intro logos, touch opacity, and haptics.
 
 ### Building the APK
 

@@ -437,6 +437,13 @@ int main(int argc, char **argv) {
     int trace = 0;
     bool vsync = true;
 
+    s_audio_stream = NULL;
+    s_audio_rate = 0;
+    s_audio_ch = 0;
+    memset(s_gamepads, 0, sizeof(s_gamepads));
+    memset(s_stick_dir, 0, sizeof(s_stick_dir));
+    memset(s_trig_state, 0, sizeof(s_trig_state));
+
     android_bridge_init();
     hooks_init_defaults();
     interp_reset();
@@ -461,6 +468,8 @@ int main(int argc, char **argv) {
             g_cfg.hd_fog = false;
         } else if (strcmp(argv[i], "--smooth-sprites") == 0) {
             g_cfg.smooth_sprites = true;
+        } else if (strcmp(argv[i], "--skip-intro") == 0) {
+            g_cfg.skip_intro = true;
         } else if (strcmp(argv[i], "--no-vsync") == 0) {
             vsync = false;
         } else if (strcmp(argv[i], "--demo") == 0) {
@@ -849,7 +858,7 @@ int main(int argc, char **argv) {
 
     gamepad_shutdown();
     android_bridge_shutdown();
-    if (s_audio_stream) SDL_DestroyAudioStream(s_audio_stream);
+    if (s_audio_stream) { SDL_DestroyAudioStream(s_audio_stream); s_audio_stream = NULL; }
     gl_renderer_shutdown();
     if (glctx) SDL_GL_DestroyContext(glctx);
     SDL_DestroyWindow(win);

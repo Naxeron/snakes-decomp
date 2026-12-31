@@ -84,11 +84,11 @@ static void thunk_audio_stop(Cpu *cpu, void *ctx) {
     (void)cpu; (void)ctx;
     g_rt.audio.pending_buf_cb = false;
 }
+static uint32_t s_pos_box = 0;
 static void thunk_audio_pos(Cpu *cpu, void *ctx) {
     (void)ctx;
-    static uint32_t pos_box = 0;
-    if (!pos_box) pos_box = guest_static_alloc(8);
-    cpu->r[0] = pos_box;
+    if (!s_pos_box) s_pos_box = guest_static_alloc(8);
+    cpu->r[0] = s_pos_box;
 }
 
 static uint32_t get_audio_vtbl(void) {
@@ -122,6 +122,12 @@ static uint32_t make_dummy_obj(uint32_t sz) {
     uint32_t obj = guest_alloc_zero(sz);
     mem_w32(obj, s_dummy_vtbl);
     return obj;
+}
+
+void hle_audio_net_reset(void) {
+    s_audio_vtbl = 0;
+    s_dummy_vtbl = 0;
+    s_pos_box = 0;
 }
 
 bool hle_audio_net(Cpu *cpu, const char *dll, int ord, const char *name) {

@@ -194,6 +194,11 @@ static uint32_t get_cperiodic_vtbl(void) {
     return s_cperiodic_vtbl;
 }
 
+void hle_euser_reset(void) {
+    s_cbuf_vtbl = 0;
+    s_cperiodic_vtbl = 0;
+}
+
 /* Symbian TDes8::AppendFormat helper (handles %d, %i, %u, %x, %X, %s, %S, %f, %2.2f, %+2.2f, %c, %%) */
 static void do_append_format8(Cpu *cpu, uint32_t des, uint32_t fmt_des) {
     char fmt[512];

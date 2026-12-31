@@ -1,30 +1,26 @@
 package com.snakesdecomp.android;
 
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.RelativeLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
@@ -32,8 +28,8 @@ import org.libsdl.app.SDLActivity;
 /**
  * Native SDL3 gameplay activity running in an isolated ":game" process so returning to setup
  * or relaunching always starts with clean C runtime state.
- * Supports seamless Portrait <-> Landscape rotation, multi-touch overlay, Bluetooth/USB gamepads,
- * and a live in-game HD settings dialog.
+ * Supports seamless Portrait <-> Landscape rotation, Snakes-styled multi-touch overlay,
+ * Bluetooth/USB gamepads, and a custom Snakes wireframe in-game options overlay.
  */
 public final class SnakesGameActivity extends SDLActivity
         implements TouchOverlayView.Listener, InputManager.InputDeviceListener {
@@ -41,7 +37,7 @@ public final class SnakesGameActivity extends SDLActivity
     private GamePrefs prefs;
     private TouchOverlayView touchOverlay;
     private InputManager inputManager;
-    private AlertDialog settingsDialog;
+    private Dialog settingsDialog;
     private boolean hasPhysicalGamepad = false;
 
     @Override
@@ -74,7 +70,6 @@ public final class SnakesGameActivity extends SDLActivity
 
         applyImmersiveMode();
 
-        // Mount our adaptive multi-touch overlay directly on top of SDLActivity's mLayout
         touchOverlay = new TouchOverlayView(this, this);
         RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -174,13 +169,11 @@ public final class SnakesGameActivity extends SDLActivity
             inputManager.unregisterInputDeviceListener(this);
         }
         super.onDestroy();
-        // Isolated ":game" process: exit cleanly so relaunching starts fresh SDL3 & C runtime state
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // Map Android system Back button cleanly to Symbian Right Softkey (Back / Pause)
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (settingsDialog != null && settingsDialog.isShowing()) {
                 return super.dispatchKeyEvent(event);
@@ -259,181 +252,224 @@ public final class SnakesGameActivity extends SDLActivity
         showInGameSettingsDialog();
     }
 
-    private int dp(int v) {
-        return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    private int dp(float v) {
+        return SnakesUi.dp(this, v);
     }
 
     private void showInGameSettingsDialog() {
         if (settingsDialog != null && settingsDialog.isShowing()) return;
 
+        Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackground(new SnakesUi.ChamferedPanelDrawable(
+                this, Color.argb(244, 6, 6, 26), SnakesUi.HEX_GLOW, SnakesUi.HEX_GLOW_BRIGHT, 14f));
+        frame.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView header = new TextView(this);
+        header.setText("SNAKES HD  //  OPTIONS");
+        header.setGravity(Gravity.CENTER);
+        header.setTextColor(SnakesUi.TEXT_WHITE);
+        header.setTextSize(15f);
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setLetterSpacing(0.10f);
+        header.setPadding(0, 0, 0, dp(8));
+        frame.addView(header);
+
+        View topRail = new View(this);
+        topRail.setBackgroundColor(SnakesUi.HEX_STROKE);
+        LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1.5f));
+        railLp.bottomMargin = dp(8);
+        frame.addView(topRail, railLp);
+
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(16, 23, 35));
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        frame.addView(scroll, scrollLp);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(18);
-        root.setPadding(pad, dp(14), pad, dp(14));
         scroll.addView(root);
 
-        TextView header = new TextView(this);
-        header.setText("SNAKES HD — OPTIONS");
-        header.setTextColor(Color.rgb(46, 232, 108));
-        header.setTextSize(16f);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setPadding(0, 0, 0, dp(10));
-        root.addView(header);
+        root.addView(new SnakesUi.ToggleRow(this, "Skip Intro Logos",
+                "Boot straight to menu on next launch", prefs.skipIntro, v -> {
+            prefs.skipIntro = v;
+            prefs.save(this);
+        }));
+        root.addView(SnakesUi.makeDivider(this));
 
-        addToggle(root, "HD OpenGL ES 3.0 Renderer", prefs.hdRenderer, v -> {
+        root.addView(new SnakesUi.ToggleRow(this, "HD OpenGL ES 3.0 Renderer", null, prefs.hdRenderer, v -> {
             prefs.hdRenderer = v;
             applyLivePrefs();
-        });
-        addToggle(root, "Widescreen in Landscape", prefs.widescreen, v -> {
+        }));
+        root.addView(SnakesUi.makeDivider(this));
+
+        root.addView(new SnakesUi.ToggleRow(this, "Widescreen in Landscape", null, prefs.widescreen, v -> {
             prefs.widescreen = v;
             applyLivePrefs();
-        });
-        addToggle(root, "High-FPS 3D Interpolation", prefs.highFps, v -> {
+        }));
+        root.addView(SnakesUi.makeDivider(this));
+
+        root.addView(new SnakesUi.ToggleRow(this, "High-FPS 3D Interpolation", null, prefs.highFps, v -> {
             prefs.highFps = v;
             applyLivePrefs();
-        });
-        addToggle(root, "GPU Horizon Fog & Seamless Wrap", prefs.hdFog, v -> {
+        }));
+        root.addView(SnakesUi.makeDivider(this));
+
+        root.addView(new SnakesUi.ToggleRow(this, "GPU Horizon Fog & Wrap", null, prefs.hdFog, v -> {
             prefs.hdFog = v;
             applyLivePrefs();
-        });
-        addToggle(root, "HD FreeType Fonts", prefs.hdFont, v -> {
+        }));
+        root.addView(SnakesUi.makeDivider(this));
+
+        root.addView(new SnakesUi.ToggleRow(this, "HD FreeType Fonts", null, prefs.hdFont, v -> {
             prefs.hdFont = v;
             applyLivePrefs();
-        });
-        addToggle(root, "44.1 kHz Stereo Audio", prefs.hqAudio, v -> {
+        }));
+        root.addView(SnakesUi.makeDivider(this));
+
+        root.addView(new SnakesUi.ToggleRow(this, "44.1 kHz Stereo Audio", null, prefs.hqAudio, v -> {
             prefs.hqAudio = v;
             applyLivePrefs();
-        });
-        addToggle(root, "Smooth 2D Sprites", prefs.smoothSprites, v -> {
+        }));
+        root.addView(SnakesUi.makeDivider(this));
+
+        root.addView(new SnakesUi.ToggleRow(this, "Smooth 2D Sprites", null, prefs.smoothSprites, v -> {
             prefs.smoothSprites = v;
             applyLivePrefs();
-        });
-        addToggle(root, "Touch Haptic Feedback", prefs.haptics, v -> {
+        }));
+        root.addView(SnakesUi.makeDivider(this));
+
+        root.addView(new SnakesUi.ToggleRow(this, "Touch Haptic Feedback", null, prefs.haptics, v -> {
             prefs.haptics = v;
             prefs.save(this);
             syncTouchOverlay();
-        });
+        }));
 
+        // On-Screen Controls Mode Selector (3 Snakes hex buttons)
         TextView touchHdr = new TextView(this);
-        touchHdr.setText("On-Screen Controls");
-        touchHdr.setTextColor(Color.rgb(180, 198, 220));
-        touchHdr.setTextSize(13f);
+        touchHdr.setText("ON-SCREEN CONTROLS");
+        touchHdr.setTextColor(SnakesUi.TEXT_PERIWINKLE);
+        touchHdr.setTextSize(11.5f);
         touchHdr.setTypeface(Typeface.DEFAULT_BOLD);
-        touchHdr.setPadding(0, dp(12), 0, dp(4));
+        touchHdr.setLetterSpacing(0.10f);
+        touchHdr.setPadding(dp(4), dp(12), 0, dp(6));
         root.addView(touchHdr);
 
-        RadioGroup rg = new RadioGroup(this);
-        rg.setOrientation(LinearLayout.HORIZONTAL);
-        RadioButton rbAuto = makeRadio("Auto (hide on gamepad)", GamePrefs.TOUCH_AUTO.equals(prefs.touchMode));
-        RadioButton rbAlways = makeRadio("Always", GamePrefs.TOUCH_ALWAYS.equals(prefs.touchMode));
-        RadioButton rbHidden = makeRadio("Hide", GamePrefs.TOUCH_HIDDEN.equals(prefs.touchMode));
-        rg.addView(rbAuto);
-        rg.addView(rbAlways);
-        rg.addView(rbHidden);
-        rg.setOnCheckedChangeListener((group, checkedId) -> {
-            if (checkedId == rbAlways.getId()) prefs.touchMode = GamePrefs.TOUCH_ALWAYS;
-            else if (checkedId == rbHidden.getId()) prefs.touchMode = GamePrefs.TOUCH_HIDDEN;
-            else prefs.touchMode = GamePrefs.TOUCH_AUTO;
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        SnakesUi.HexBarButton btnAuto = new SnakesUi.HexBarButton(this, "AUTO", SnakesUi.HexBarButton.Style.SECONDARY);
+        SnakesUi.HexBarButton btnAlways = new SnakesUi.HexBarButton(this, "ALWAYS", SnakesUi.HexBarButton.Style.SECONDARY);
+        SnakesUi.HexBarButton btnHide = new SnakesUi.HexBarButton(this, "HIDE", SnakesUi.HexBarButton.Style.SECONDARY);
+        btnAuto.setShowRails(false);   btnAuto.setBarHeightDp(34f);
+        btnAlways.setShowRails(false); btnAlways.setBarHeightDp(34f);
+        btnHide.setShowRails(false);   btnHide.setBarHeightDp(34f);
+
+        Runnable refreshModes = () -> {
+            btnAuto.setStyle(GamePrefs.TOUCH_AUTO.equals(prefs.touchMode)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+            btnAlways.setStyle(GamePrefs.TOUCH_ALWAYS.equals(prefs.touchMode)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+            btnHide.setStyle(GamePrefs.TOUCH_HIDDEN.equals(prefs.touchMode)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        };
+        refreshModes.run();
+
+        btnAuto.setOnClickListener(v -> {
+            prefs.touchMode = GamePrefs.TOUCH_AUTO;
             prefs.save(this);
             syncTouchOverlay();
+            refreshModes.run();
         });
-        root.addView(rg);
+        btnAlways.setOnClickListener(v -> {
+            prefs.touchMode = GamePrefs.TOUCH_ALWAYS;
+            prefs.save(this);
+            syncTouchOverlay();
+            refreshModes.run();
+        });
+        btnHide.setOnClickListener(v -> {
+            prefs.touchMode = GamePrefs.TOUCH_HIDDEN;
+            prefs.save(this);
+            syncTouchOverlay();
+            refreshModes.run();
+        });
 
+        LinearLayout.LayoutParams segLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        segLp1.setMarginEnd(dp(4));
+        LinearLayout.LayoutParams segLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        segLp2.setMarginEnd(dp(4));
+        LinearLayout.LayoutParams segLp3 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        modeRow.addView(btnAuto, segLp1);
+        modeRow.addView(btnAlways, segLp2);
+        modeRow.addView(btnHide, segLp3);
+        root.addView(modeRow);
+
+        // Landscape Opacity Evolver Slider
         TextView opLabel = new TextView(this);
-        opLabel.setText("Landscape Control Opacity: " + prefs.touchOpacity + "%");
-        opLabel.setTextColor(Color.rgb(180, 198, 220));
-        opLabel.setTextSize(13f);
-        opLabel.setPadding(0, dp(10), 0, dp(4));
+        opLabel.setText("LANDSCAPE OPACITY: " + prefs.touchOpacity + "%");
+        opLabel.setTextColor(SnakesUi.TEXT_PERIWINKLE);
+        opLabel.setTextSize(11.5f);
+        opLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        opLabel.setLetterSpacing(0.10f);
+        opLabel.setPadding(dp(4), dp(12), 0, dp(2));
         root.addView(opLabel);
 
-        SeekBar seek = new SeekBar(this);
-        seek.setMax(70); // 30..100
-        seek.setProgress(prefs.touchOpacity - 30);
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                prefs.touchOpacity = 30 + progress;
-                opLabel.setText("Landscape Control Opacity: " + prefs.touchOpacity + "%");
-                syncTouchOverlay();
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
+        SnakesUi.EvolverSlider slider = new SnakesUi.EvolverSlider(
+                this, 30, 100, prefs.touchOpacity, (val, finalCommit) -> {
+            prefs.touchOpacity = val;
+            opLabel.setText("LANDSCAPE OPACITY: " + val + "%");
+            syncTouchOverlay();
+            if (finalCommit) {
                 prefs.save(SnakesGameActivity.this);
             }
         });
-        root.addView(seek);
+        root.addView(slider);
 
+        // Footer Hex-Rail Action Buttons
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.END);
-        actions.setPadding(0, dp(16), 0, dp(4));
+        actions.setPadding(0, dp(12), 0, 0);
 
-        Button btnSetup = new Button(this);
-        btnSetup.setText("Manage Files");
-        btnSetup.setAllCaps(false);
-        btnSetup.setTextColor(Color.rgb(255, 196, 110));
-        btnSetup.setBackgroundColor(Color.rgb(28, 38, 56));
-        LinearLayout.LayoutParams lpSetup = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpSetup.setMarginEnd(dp(10));
-        btnSetup.setLayoutParams(lpSetup);
+        SnakesUi.HexBarButton btnSetup = new SnakesUi.HexBarButton(
+                this, "Manage Files", SnakesUi.HexBarButton.Style.CYAN);
+        btnSetup.setShowRails(false);
+        btnSetup.setBarHeightDp(40f);
         btnSetup.setOnClickListener(v -> {
-            if (settingsDialog != null) settingsDialog.dismiss();
+            dlg.dismiss();
             returnToLauncherSetup();
         });
-        actions.addView(btnSetup);
+        LinearLayout.LayoutParams lpSetup = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpSetup.setMarginEnd(dp(8));
+        actions.addView(btnSetup, lpSetup);
 
-        Button btnResume = new Button(this);
-        btnResume.setText("Resume");
-        btnResume.setAllCaps(false);
-        btnResume.setTextColor(Color.rgb(7, 23, 13));
-        btnResume.setBackgroundColor(Color.rgb(46, 232, 108));
-        btnResume.setOnClickListener(v -> {
-            if (settingsDialog != null) settingsDialog.dismiss();
-        });
-        actions.addView(btnResume);
+        SnakesUi.HexBarButton btnResume = new SnakesUi.HexBarButton(
+                this, "Resume", SnakesUi.HexBarButton.Style.PRIMARY);
+        btnResume.setShowRails(false);
+        btnResume.setBarHeightDp(40f);
+        btnResume.setOnClickListener(v -> dlg.dismiss());
+        LinearLayout.LayoutParams lpRes = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        actions.addView(btnResume, lpRes);
 
-        root.addView(actions);
+        frame.addView(actions);
 
-        settingsDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
-                .setView(scroll)
-                .create();
-        settingsDialog.setOnDismissListener(d -> applyImmersiveMode());
-        settingsDialog.show();
-    }
-
-    private interface BoolConsumer {
-        void accept(boolean value);
-    }
-
-    private void addToggle(LinearLayout parent, String label, boolean initial, BoolConsumer onChange) {
-        Switch sw = new Switch(this);
-        sw.setText(label);
-        sw.setTextColor(Color.rgb(236, 242, 249));
-        sw.setTextSize(14f);
-        sw.setChecked(initial);
-        sw.setPadding(0, dp(6), 0, dp(6));
-        sw.setOnCheckedChangeListener((btn, isChecked) -> onChange.accept(isChecked));
-        parent.addView(sw);
-    }
-
-    private RadioButton makeRadio(String text, boolean checked) {
-        RadioButton rb = new RadioButton(this);
-        rb.setId(View.generateViewId());
-        rb.setText(text);
-        rb.setTextColor(Color.rgb(228, 236, 246));
-        rb.setTextSize(12.5f);
-        rb.setChecked(checked);
-        rb.setPadding(0, 0, dp(8), 0);
-        return rb;
+        dlg.setContentView(frame);
+        dlg.setOnDismissListener(d -> applyImmersiveMode());
+        settingsDialog = dlg;
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            int screenH = getResources().getDisplayMetrics().heightPixels;
+            int dlgW = Math.min(screenW - dp(32), dp(460));
+            int dlgH = Math.min(screenH - dp(36), dp(580));
+            dlg.getWindow().setLayout(dlgW, dlgH);
+        }
     }
 
     private void applyLivePrefs() {

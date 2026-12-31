@@ -18,9 +18,13 @@ typedef struct HeapHdr {
 static uint32_t s_heap_head = 0;
 
 bool mem_init(const char *app_path) {
+    mem_shutdown();
+    s_static_ptr = GUEST_STATIC_BASE + 0x100;
+    s_heap_head = 0;
+
     FILE *f = fopen(app_path, "rb");
     if (!f) {
-        fprintf(stderr, "[MEM] cannot open %s\n", app_path);
+        SNAKES_FATAL("[MEM] cannot open %s\n", app_path);
         return false;
     }
     fseek(f, 0, SEEK_END);
@@ -78,6 +82,9 @@ void mem_shutdown(void) {
     free(g_ram_mem);
     g_code_mem = NULL;
     g_ram_mem = NULL;
+    g_code_size = 0;
+    s_static_ptr = GUEST_STATIC_BASE + 0x100;
+    s_heap_head = 0;
 }
 
 uint32_t guest_static_alloc(uint32_t size) {

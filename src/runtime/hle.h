@@ -96,6 +96,8 @@ bool hle_gfx(Cpu *cpu, const char *dll, int ordinal, const char *name);
 bool hle_audio_net(Cpu *cpu, const char *dll, int ordinal, const char *name);
 
 /* Shared helpers exported by modules */
+void hle_euser_reset(void);
+void hle_audio_net_reset(void);
 void hle_gfx_init(void);
 void hle_fs_init(void);
 uint32_t hle_rsc_read_des16(int resource_id);

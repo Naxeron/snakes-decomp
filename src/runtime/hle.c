@@ -241,19 +241,23 @@ void rt_dump_ppm(const char *path) {
 
 void hle_init(const char *app_dir, const char *save_dir) {
     memset(&g_rt, 0, sizeof(g_rt));
+    memset(s_thunks, 0, sizeof(s_thunks));
+    s_num_thunks = 0;
     snprintf(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", app_dir);
     snprintf(g_rt.save_dir, sizeof(g_rt.save_dir), "%s", save_dir);
     g_rt.screen_display_mode = EColor4K;
     g_rt.audio.sample_rate = 16000;
     g_rt.audio.channels = 1;
     g_rt.audio.volume = 10;
+    hle_euser_reset();
+    hle_audio_net_reset();
     hle_fs_init();
     hle_gfx_init();
 }
 
 void hle_dispatch(Cpu *cpu, int iat_idx) {
     if (iat_idx < 0 || iat_idx >= IAT_COUNT) {
-        fprintf(stderr, "[HLE FATAL] bad iat_idx %d\n", iat_idx);
+        SNAKES_FATAL("[HLE FATAL] bad iat_idx %d\n", iat_idx);
         abort();
     }
     const IatEntry *e = &g_iat_table[iat_idx];
@@ -277,7 +281,7 @@ void hle_dispatch(Cpu *cpu, int iat_idx) {
         if (hle_audio_net(cpu, e->dll, e->ordinal, e->name)) return;
     }
 
-    fprintf(stderr, "[HLE UNIMPL] %s@%d %s (r0=0x%08X r1=0x%08X r2=0x%08X r3=0x%08X lr=0x%08X)\n",
-            e->dll, e->ordinal, e->name, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3], cpu->r[14]);
+    SNAKES_FATAL("[HLE UNIMPL] %s@%d %s (r0=0x%08X r1=0x%08X r2=0x%08X r3=0x%08X lr=0x%08X)\n",
+                 e->dll, e->ordinal, e->name, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3], cpu->r[14]);
     abort();
 }

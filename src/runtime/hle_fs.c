@@ -2,12 +2,14 @@
 #include "symbian.h"
 #include <ctype.h>
 #include <dirent.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <zlib.h>
 
 /* ================= VIRTUAL FILE SYSTEM (Symbian paths -> host) ================= */
 #define MAX_OPEN_FILES 64
 static FILE *s_files[MAX_OPEN_FILES];
+static uint32_t s_fman_vtbl = 0;
 
 static int alloc_file_handle(FILE *f) {
     for (int i = 1; i < MAX_OPEN_FILES; i++) {
@@ -107,10 +109,25 @@ static bool rsc_get_entry(const RscData *r, int res_id, const uint8_t **out_ptr,
     return true;
 }
 
+static uint32_t s_tmembuf_vtbl = 0;
+static uint32_t s_cdir_vtbl = 0;
+static uint32_t s_cdesc16_vtbl = 0;
+
 void hle_fs_init(void) {
-    memset(s_files, 0, sizeof(s_files));
+    for (int i = 0; i < MAX_OPEN_FILES; i++) {
+        if (s_files[i]) { fclose(s_files[i]); s_files[i] = NULL; }
+    }
+    for (int i = 0; i < MAX_RSC_FILES; i++) {
+        free(s_rsc[i].buf);
+        s_rsc[i].buf = NULL;
+    }
+    free(s_default_rsc.buf);
     memset(s_rsc, 0, sizeof(s_rsc));
     memset(&s_default_rsc, 0, sizeof(s_default_rsc));
+    s_tmembuf_vtbl = 0;
+    s_cdir_vtbl = 0;
+    s_cdesc16_vtbl = 0;
+    s_fman_vtbl = 0;
     char rpath[512];
     if (find_file_ci(g_rt.app_dir, "6r45_1.r01", rpath, sizeof(rpath))) {
         if (rsc_load_host(&s_default_rsc, rpath)) {
@@ -155,7 +172,6 @@ static void tparse_set_cstr(uint32_t tp, const char *s) {
 /* ================= ESTOR StreamBuf helpers ================= */
 /* TMemBuf / MStreamBuf real vtable!
    TMemBuf layout: +0 vptr (s_tmembuf_vtbl), +4 base_ptr, +8 cur_ptr, +12 end_ptr */
-static uint32_t s_tmembuf_vtbl = 0;
 
 static void thunk_membuf_noop(Cpu *cpu, void *ctx) { (void)cpu; (void)ctx; }
 static void thunk_membuf_doreadl(Cpu *cpu, void *ctx) {
@@ -253,7 +269,6 @@ static void stream_write_bytes(Cpu *cpu, uint32_t st, const void *src, uint32_t 
 /* We allocate a guest CDir object:
    +0: vptr, +4: count, +8: entries_base (each TEntry is 544 bytes: +0 iAtt, +4 iSize, +8 iModified(8), +16 iType(12), +28 TBuf<256> iName!) */
 #define TENTRY_SIZE 544u
-static uint32_t s_cdir_vtbl = 0;
 static void thunk_cdir_dtor(Cpu *cpu, void *ctx) {
     (void)ctx;
     uint32_t buf = mem_r32(cpu->r[0] + 8);
@@ -274,7 +289,6 @@ static bool wildcard_ci(const char *s, const char *p) {
 }
 
 /* ================= CDesC16ArrayFlat ================= */
-static uint32_t s_cdesc16_vtbl = 0;
 static void thunk_cdesc16_dtor(Cpu *cpu, void *ctx) {
     (void)ctx;
     uint32_t self = cpu->r[0];
@@ -446,7 +460,6 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
             case 227: /* TEntry::TEntry() */
                 return true;
             case 106: { /* CFileMan::NewL(RFs&) */
-                static uint32_t s_fman_vtbl = 0;
                 if (!s_fman_vtbl) {
                     s_fman_vtbl = guest_static_alloc(16);
                     mem_w32(s_fman_vtbl + 8, hle_register_thunk("CFileMan::~CFileMan", thunk_cdir_dtor, NULL));

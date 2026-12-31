@@ -890,22 +890,35 @@ bool gl_renderer_is_ready(void) { return s_ready; }
 void gl_renderer_shutdown(void) {
     if (!s_ready) return;
     for (int i = 0; i < s_spr_cache_cnt; i++) glDeleteTextures(1, &s_spr_cache[i].tex);
+    memset(s_spr_cache, 0, sizeof(s_spr_cache));
     s_spr_cache_cnt = 0;
-    if (s_atlas_tex)   glDeleteTextures(1, &s_atlas_tex);
-    if (s_tex_sw)      glDeleteTextures(1, &s_tex_sw);
-    if (s_tex_resolve) glDeleteTextures(1, &s_tex_resolve);
-    if (s_rbo_color)   p_glDeleteRenderbuffers(1, &s_rbo_color);
-    if (s_rbo_depth)   p_glDeleteRenderbuffers(1, &s_rbo_depth);
+    if (s_atlas_tex)   { glDeleteTextures(1, &s_atlas_tex); s_atlas_tex = 0; }
+    if (s_tex_sw)      { glDeleteTextures(1, &s_tex_sw); s_tex_sw = 0; }
+    if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve); s_tex_resolve = 0; }
+    if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color); s_rbo_color = 0; }
+    if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth); s_rbo_depth = 0; }
     if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) p_glDeleteFramebuffers(1, &s_fbo_resolve);
-    if (s_fbo_msaa)    p_glDeleteFramebuffers(1, &s_fbo_msaa);
-    if (s_vbo_color)   p_glDeleteBuffers(1, &s_vbo_color);
-    if (s_vao_color)   p_glDeleteVertexArrays(1, &s_vao_color);
-    if (s_vbo_tex)     p_glDeleteBuffers(1, &s_vbo_tex);
-    if (s_vao_tex)     p_glDeleteVertexArrays(1, &s_vao_tex);
-    if (s_prog_color)  p_glDeleteProgram(s_prog_color);
-    if (s_prog_tex)    p_glDeleteProgram(s_prog_tex);
-    for (int i = 0; i < 3; i++) if (s_ft_faces[i]) FT_Done_Face(s_ft_faces[i]);
-    if (s_ft_lib) FT_Done_FreeType(s_ft_lib);
+    s_fbo_resolve = 0;
+    if (s_fbo_msaa)    { p_glDeleteFramebuffers(1, &s_fbo_msaa); s_fbo_msaa = 0; }
+    if (s_vbo_color)   { p_glDeleteBuffers(1, &s_vbo_color); s_vbo_color = 0; }
+    if (s_vao_color)   { p_glDeleteVertexArrays(1, &s_vao_color); s_vao_color = 0; }
+    if (s_vbo_tex)     { p_glDeleteBuffers(1, &s_vbo_tex); s_vbo_tex = 0; }
+    if (s_vao_tex)     { p_glDeleteVertexArrays(1, &s_vao_tex); s_vao_tex = 0; }
+    if (s_prog_color)  { p_glDeleteProgram(s_prog_color); s_prog_color = 0; }
+    if (s_prog_tex)    { p_glDeleteProgram(s_prog_tex); s_prog_tex = 0; }
+    for (int i = 0; i < 3; i++) {
+        if (s_ft_faces[i]) { FT_Done_Face(s_ft_faces[i]); s_ft_faces[i] = NULL; }
+    }
+    if (s_ft_lib) { FT_Done_FreeType(s_ft_lib); s_ft_lib = NULL; }
+    s_ft_ready = false;
+    s_glyph_cache_cnt = 0;
+    s_atlas_x = 1;
+    s_atlas_y = 1;
+    s_atlas_row_h = 0;
+    s_present_x = s_present_y = s_present_w = s_present_h = 0;
+    s_last_gl_render_us = 0;
+    s_clear_override = false;
+    s_batch_cnt = 0;
     s_ready = false;
 }
 

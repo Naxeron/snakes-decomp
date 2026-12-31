@@ -26,6 +26,7 @@ public final class GamePrefs {
     public boolean highFps       = true;
     public boolean hdFog         = true;
     public boolean smoothSprites = false;
+    public boolean skipIntro     = false;
 
     public String  touchMode     = TOUCH_AUTO;
     public int     touchOpacity  = 72; // 30..100% (used for translucent landscape controls)
@@ -49,6 +50,7 @@ public final class GamePrefs {
             p.highFps       = Boolean.parseBoolean(props.getProperty("highFps", "true"));
             p.hdFog         = Boolean.parseBoolean(props.getProperty("hdFog", "true"));
             p.smoothSprites = Boolean.parseBoolean(props.getProperty("smoothSprites", "false"));
+            p.skipIntro     = Boolean.parseBoolean(props.getProperty("skipIntro", "false"));
             p.touchMode     = props.getProperty("touchMode", TOUCH_AUTO);
             if (!TOUCH_AUTO.equals(p.touchMode) && !TOUCH_ALWAYS.equals(p.touchMode) && !TOUCH_HIDDEN.equals(p.touchMode)) {
                 p.touchMode = TOUCH_AUTO;
@@ -74,6 +76,7 @@ public final class GamePrefs {
         props.setProperty("highFps", Boolean.toString(highFps));
         props.setProperty("hdFog", Boolean.toString(hdFog));
         props.setProperty("smoothSprites", Boolean.toString(smoothSprites));
+        props.setProperty("skipIntro", Boolean.toString(skipIntro));
         props.setProperty("touchMode", touchMode);
         props.setProperty("touchOpacity", Integer.toString(touchOpacity));
         props.setProperty("haptics", Boolean.toString(haptics));
@@ -115,6 +118,7 @@ public final class GamePrefs {
         if (!highFps)      args.add("--no-high-fps");
         if (!hdFog)        args.add("--no-fog");
         if (smoothSprites) args.add("--smooth-sprites");
+        if (skipIntro)     args.add("--skip-intro");
         return args.toArray(new String[0]);
     }
 

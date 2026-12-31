@@ -24,6 +24,7 @@ void hooks_init_defaults(void) {
     g_cfg.interp_60fps   = true;
     g_cfg.hd_fog         = true;
     g_cfg.smooth_sprites = false;
+    g_cfg.skip_intro     = false;
     g_cfg.dump_dl_stats  = false;
     memset(s_op_counts, 0, sizeof(s_op_counts));
     memset(s_clear_counts, 0, sizeof(s_clear_counts));

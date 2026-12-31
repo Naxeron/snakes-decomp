@@ -14,6 +14,7 @@ typedef struct PortConfig {
     bool interp_60fps;    /* F9: smooth 60/120/144+ Hz 3D engine-level high-FPS mode */
     bool hd_fog;          /* F10: smooth per-pixel GPU horizon fog & seamless toroidal wrap */
     bool smooth_sprites;  /* Bilinear vs nearest filtering on 2D sprites */
+    bool skip_intro;      /* Skip ~22s boot splash logos while still running staged asset loaders */
     bool dump_dl_stats;   /* Diagnostic: log display-list opcode statistics */
 } PortConfig;
 

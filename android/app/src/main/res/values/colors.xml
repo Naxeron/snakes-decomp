@@ -1,13 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="snakes_bg">#0A0E16</color>
-    <color name="snakes_surface">#121926</color>
-    <color name="snakes_surface_alt">#1A2436</color>
-    <color name="snakes_accent">#2EE86C</color>
+    <color name="snakes_bg">#000000</color>
+    <color name="snakes_surface">#090924</color>
+    <color name="snakes_surface_alt">#120E68</color>
+    <color name="snakes_hex_fill">#120E68</color>
+    <color name="snakes_hex_fill_active">#1E18A0</color>
+    <color name="snakes_hex_stroke">#3F45B5</color>
+    <color name="snakes_hex_glow">#9BA2FF</color>
+    <color name="snakes_accent">#3EE87C</color>
     <color name="snakes_accent_dark">#159C43</color>
-    <color name="snakes_cyan">#38D4FF</color>
-    <color name="snakes_amber">#FFB74D</color>
-    <color name="snakes_error">#FF5C72</color>
-    <color name="snakes_text">#F0F5FA</color>
-    <color name="snakes_text_muted">#93A4BC</color>
+    <color name="snakes_cyan">#26C4D8</color>
+    <color name="snakes_amber">#F5A623</color>
+    <color name="snakes_error">#FF4B5C</color>
+    <color name="snakes_crimson">#9E1822</color>
+    <color name="snakes_text">#F2F4FF</color>
+    <color name="snakes_text_periwinkle">#BEC4FF</color>
+    <color name="snakes_text_muted">#7E84BE</color>
 </resources>

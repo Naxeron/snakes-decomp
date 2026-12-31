@@ -8,6 +8,7 @@
 #include "math3d.h"
 #include "sprite_loc.h"
 #include "../runtime/mem.h"
+#include "../runtime/hooks.h"
 #include <string.h>
 
 extern void recomp_call(Cpu *cpu, uint32_t addr);
@@ -195,6 +196,39 @@ static void tick_state_lang_switch(Cpu *cpu, uint32_t eng_va) {
 /* State 0: Boot Splash & Staged Asset Loading ("whizzosplasho") */
 static void tick_state_boot_splash(Cpu *cpu, uint32_t eng_va) {
     uint32_t rend_va = mem_r32(eng_va + ENG_OFF_RENDERER);
+    if (g_cfg.skip_intro) {
+        /* Run all required staged loaders in original order, skipping splash logo delays */
+        uint32_t step = mem_r32(eng_va + 0x18E8u);
+        if (step <= 1u) {
+            call_guest_fn(cpu, 0x10010C8Cu, eng_va, 0, 0, 0);
+            call_guest_fn(cpu, 0x10010D6Cu, eng_va, 0, 0, 0);
+        }
+        if (step <= 7u) {
+            call_guest_fn(cpu, 0x10012AACu, eng_va, eng_va + ENG_OFF_RFS, 0, 0);
+        }
+        if (step <= 13u) {
+            call_guest_fn(cpu, 0x10012968u, eng_va, 0, 0, 0);
+        }
+        if (step <= 19u) {
+            call_guest_fn(cpu, 0x100112A0u, eng_va, 0, 0, 0);
+            call_guest_fn(cpu, 0x100120E8u, eng_va, 0, 0, 0);
+        }
+        if (step <= 25u) {
+            call_guest_fn(cpu, 0x1000AAACu, eng_va, 0, 0, 0);
+            call_guest_fn(cpu, 0x1000B408u, eng_va, 0, 0, 0);
+        }
+        if (step <= 30u) {
+            call_guest_fn(cpu, 0x1002198Cu, eng_va, 0u, 0, 0);
+            uint32_t ui_va = mem_r32(eng_va + ENG_OFF_MENU_MGR);
+            uint32_t menu_id = (mem_r32(eng_va + 0x1998u) != 0) ? 0x461u : 0x3E8u;
+            open_menu_by_id(cpu, ui_va, menu_id, 1u);
+            rend_start_fade(rend_va, 2u);
+        }
+        mem_w32(eng_va + 0x18E8u, 31u);
+        mem_w32(eng_va + 0x18E4u, 0u);
+        return;
+    }
+
     if (mem_r32(eng_va + 0x18E4u) == 0u) {
         uint32_t step = mem_r32(eng_va + 0x18E8u);
         mem_w32(eng_va + 0x18E8u, step + 1u);

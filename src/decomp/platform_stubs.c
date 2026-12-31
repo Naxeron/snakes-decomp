@@ -10,7 +10,7 @@
 
 extern void recomp_call(Cpu *cpu, uint32_t addr);
 
-#define IMP_CBASE_NEWL       0x10092E3Cu
+#define IMP_CBASE_NEWL       0x1009317Cu
 #define IMP_CBASE_DTOR       0x10092D6Cu
 
 #define VTABLE_ARENA_MAIN    0x1009C0F0u
@@ -72,13 +72,16 @@ bool decomp_arena_online_disconnect(Cpu *cpu) {
     return true;
 }
 
-static void guest_strcpy(uint32_t dst, uint32_t src) {
-    if (dst == 0 || src == 0) return;
-    uint8_t ch;
-    do {
-        ch = mem_r8(src++);
-        mem_w8(dst++, ch);
-    } while (ch != 0);
+static void guest_strcpy_n(uint32_t dst, uint32_t src, uint32_t max_bytes) {
+    if (dst == 0 || src == 0 || max_bytes == 0) return;
+    uint32_t i = 0;
+    while (i + 1u < max_bytes) {
+        uint8_t ch = mem_r8(src + i);
+        mem_w8(dst + i, ch);
+        if (ch == 0) return;
+        i++;
+    }
+    mem_w8(dst + i, 0);
 }
 
 /* 0x10001F24: CArenaOnline::GetCredentials(SArCreds *dst) */
@@ -86,9 +89,9 @@ bool decomp_arena_online_get_user(Cpu *cpu) {
     uint32_t obj = cpu->r[0];
     uint32_t dst = cpu->r[1];
     if (obj != 0 && dst != 0) {
-        guest_strcpy(dst + 0x00u, obj + 0x2A0u);
-        guest_strcpy(dst + 0x40u, obj + 0x2FCu);
-        guest_strcpy(dst + 0x80u, obj + 0x2FCu);
+        guest_strcpy_n(dst + 0x00u, obj + 0x2A0u, 0x40u);
+        guest_strcpy_n(dst + 0x40u, obj + 0x2FCu, 0x40u);
+        guest_strcpy_n(dst + 0x80u, obj + 0x2FCu, 0x40u);
     }
     return true;
 }
@@ -98,9 +101,9 @@ bool decomp_arena_online_set_user(Cpu *cpu) {
     uint32_t obj = cpu->r[0];
     uint32_t src = cpu->r[1];
     if (obj != 0 && src != 0) {
-        guest_strcpy(obj + 0x2A0u, src + 0x00u);
-        guest_strcpy(obj + 0x2ECu, src + 0x00u);
-        guest_strcpy(obj + 0x2FCu, src + 0x40u);
+        guest_strcpy_n(obj + 0x2A0u, src + 0x00u, 0x40u);
+        guest_strcpy_n(obj + 0x2ECu, src + 0x00u, 0x10u);
+        guest_strcpy_n(obj + 0x2FCu, src + 0x40u, 0x40u);
     }
     return true;
 }

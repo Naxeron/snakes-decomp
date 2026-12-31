@@ -1996,8 +1996,8 @@ void recomp_call(Cpu *cpu, uint32_t addr) {
         case 0x100948BCu: hle_dispatch(cpu, 585); return;
         case 0x100948CCu: hle_dispatch(cpu, 589); return;
         default:
-            fprintf(stderr, "[DECOMP FATAL] unknown call target 0x%08X (lr=0x%08X r0=0x%08X)\n",
-                    addr, cpu->r[14], cpu->r[0]);
+            SNAKES_FATAL("[DECOMP FATAL] unknown call target 0x%08X (lr=0x%08X r0=0x%08X)\n",
+                         addr, cpu->r[14], cpu->r[0]);
             abort();
     }
 }
