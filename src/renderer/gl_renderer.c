@@ -1,0 +1,1326 @@
+#include "gl_renderer.h"
+#include "../runtime/mem.h"
+#include "../runtime/hle.h"
+#include "../runtime/hooks.h"
+#include "../runtime/font.h"
+#include "../runtime/interp.h"
+
+#include <GL/gl.h>
+#include <GL/glext.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ================= Minimal OpenGL 3.3 Core Function Loader via SDL3 ================= */
+#define GL_FUNCS(X) \
+    X(PFNGLGENVERTEXARRAYSPROC,           glGenVertexArrays) \
+    X(PFNGLDELETEVERTEXARRAYSPROC,        glDeleteVertexArrays) \
+    X(PFNGLBINDVERTEXARRAYPROC,           glBindVertexArray) \
+    X(PFNGLGENBUFFERSPROC,                glGenBuffers) \
+    X(PFNGLDELETEBUFFERSPROC,             glDeleteBuffers) \
+    X(PFNGLBINDBUFFERPROC,                glBindBuffer) \
+    X(PFNGLBUFFERDATAPROC,                glBufferData) \
+    X(PFNGLBUFFERSUBDATAPROC,             glBufferSubData) \
+    X(PFNGLENABLEVERTEXATTRIBARRAYPROC,   glEnableVertexAttribArray) \
+    X(PFNGLVERTEXATTRIBPOINTERPROC,       glVertexAttribPointer) \
+    X(PFNGLCREATESHADERPROC,              glCreateShader) \
+    X(PFNGLDELETESHADERPROC,              glDeleteShader) \
+    X(PFNGLSHADERSOURCEPROC,              glShaderSource) \
+    X(PFNGLCOMPILESHADERPROC,             glCompileShader) \
+    X(PFNGLGETSHADERIVPROC,               glGetShaderiv) \
+    X(PFNGLGETSHADERINFOLOGPROC,          glGetShaderInfoLog) \
+    X(PFNGLCREATEPROGRAMPROC,             glCreateProgram) \
+    X(PFNGLDELETEPROGRAMPROC,             glDeleteProgram) \
+    X(PFNGLATTACHSHADERPROC,              glAttachShader) \
+    X(PFNGLLINKPROGRAMPROC,               glLinkProgram) \
+    X(PFNGLGETPROGRAMIVPROC,              glGetProgramiv) \
+    X(PFNGLGETPROGRAMINFOLOGPROC,         glGetProgramInfoLog) \
+    X(PFNGLUSEPROGRAMPROC,                glUseProgram) \
+    X(PFNGLGETUNIFORMLOCATIONPROC,        glGetUniformLocation) \
+    X(PFNGLUNIFORM1IPROC,                 glUniform1i) \
+    X(PFNGLUNIFORM1FPROC,                 glUniform1f) \
+    X(PFNGLUNIFORM2FPROC,                 glUniform2f) \
+    X(PFNGLUNIFORM4FPROC,                 glUniform4f) \
+    X(PFNGLACTIVETEXTUREPROC,             glActiveTexture) \
+    X(PFNGLGENFRAMEBUFFERSPROC,           glGenFramebuffers) \
+    X(PFNGLDELETEFRAMEBUFFERSPROC,        glDeleteFramebuffers) \
+    X(PFNGLBINDFRAMEBUFFERPROC,           glBindFramebuffer) \
+    X(PFNGLFRAMEBUFFERTEXTURE2DPROC,      glFramebufferTexture2D) \
+    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC,   glFramebufferRenderbuffer) \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC,    glCheckFramebufferStatus) \
+    X(PFNGLBLITFRAMEBUFFERPROC,           glBlitFramebuffer) \
+    X(PFNGLGENRENDERBUFFERSPROC,          glGenRenderbuffers) \
+    X(PFNGLDELETERENDERBUFFERSPROC,       glDeleteRenderbuffers) \
+    X(PFNGLBINDRENDERBUFFERPROC,          glBindRenderbuffer) \
+    X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, glRenderbufferStorageMultisample)
+
+#define DECL_GL(type, name) static type p_##name = NULL;
+GL_FUNCS(DECL_GL)
+#undef DECL_GL
+
+static bool load_gl_procs(void) {
+#define LOAD_GL(type, name) \
+    p_##name = (type)SDL_GL_GetProcAddress(#name); \
+    if (!p_##name) { fprintf(stderr, "[GL] missing proc: %s\n", #name); return false; }
+    GL_FUNCS(LOAD_GL)
+#undef LOAD_GL
+    return true;
+}
+
+/* ================= Shaders ================= */
+static const char *VS_COLOR =
+    "#version 330 core\n"
+    "layout(location = 0) in vec3 aPos;\n"
+    "layout(location = 1) in vec4 aCol;\n"
+    "layout(location = 2) in vec2 aFog;\n"
+    "uniform vec4 uProj;\n"
+    "out vec4 vCol;\n"
+    "out vec2 vFog;\n"
+    "void main() {\n"
+    "  float nx = (aPos.x - uProj.x) / (uProj.y - uProj.x) * 2.0 - 1.0;\n"
+    "  float ny = 1.0 - (aPos.y - uProj.z) / (uProj.w - uProj.z) * 2.0;\n"
+    "  gl_Position = vec4(nx, ny, aPos.z, 1.0);\n"
+    "  vCol = aCol;\n"
+    "  vFog = aFog;\n"
+    "}\n";
+
+static const char *FS_COLOR =
+    "#version 330 core\n"
+    "in vec4 vCol;\n"
+    "in vec2 vFog;\n"
+    "uniform vec4 uFogColor;\n"
+    "uniform vec4 uFogParams;\n"
+    "out vec4 FragColor;\n"
+    "void main() {\n"
+    "  vec4 col = vCol;\n"
+    "  if (uFogColor.a > 0.5 && vFog.x > 0.0) {\n"
+    "    float fStart = mix(uFogParams.x, uFogParams.z, vFog.y);\n"
+    "    float fEnd   = mix(uFogParams.y, uFogParams.w, vFog.y);\n"
+    "    float t = clamp((vFog.x - fStart) / max(fEnd - fStart, 0.001), 0.0, 1.0);\n"
+    "    float fog = t * t * (3.0 - 2.0 * t);\n"
+    "    if (col.a < 0.999) {\n"
+    "      col.a *= (1.0 - fog);\n"
+    "    } else {\n"
+    "      col.rgb = mix(col.rgb, uFogColor.rgb, fog);\n"
+    "    }\n"
+    "  }\n"
+    "  FragColor = col;\n"
+    "}\n";
+
+static const char *VS_TEX =
+    "#version 330 core\n"
+    "layout(location = 0) in vec2 aPos;\n"
+    "layout(location = 1) in vec2 aUV;\n"
+    "uniform vec4 uProj;\n"
+    "out vec2 vUV;\n"
+    "void main() {\n"
+    "  float nx = (aPos.x - uProj.x) / (uProj.y - uProj.x) * 2.0 - 1.0;\n"
+    "  float ny = 1.0 - (aPos.y - uProj.z) / (uProj.w - uProj.z) * 2.0;\n"
+    "  gl_Position = vec4(nx, ny, 0.0, 1.0);\n"
+    "  vUV = aUV;\n"
+    "}\n";
+
+static const char *FS_TEX =
+    "#version 330 core\n"
+    "in vec2 vUV;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform vec4 uTint;\n"
+    "uniform int uMode;\n"
+    "out vec4 FragColor;\n"
+    "void main() {\n"
+    "  vec4 t = texture(uTex, vUV);\n"
+    "  if (uMode == 0) {\n"
+    "    if (t.a < 0.01) discard;\n"
+    "    FragColor = vec4(t.rgb, t.a * uTint.a);\n"
+    "  } else if (uMode == 1) {\n"
+    "    if (t.a < 0.5) discard;\n"
+    "    FragColor = vec4(uTint.rgb, uTint.a);\n"
+    "  } else if (uMode == 2) {\n"
+    "    if (t.r + t.g + t.b < 0.01) discard;\n"
+    "    FragColor = vec4(uTint.rgb, uTint.a);\n"
+    "  } else {\n"
+    "    float a = t.r * uTint.a;\n"
+    "    if (a < 0.01) discard;\n"
+    "    FragColor = vec4(uTint.rgb, a);\n"
+    "  }\n"
+    "}\n";
+
+static GLuint compile_shader(GLenum type, const char *src) {
+    GLuint s = p_glCreateShader(type);
+    p_glShaderSource(s, 1, &src, NULL);
+    p_glCompileShader(s);
+    GLint ok = 0;
+    p_glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        p_glGetShaderInfoLog(s, sizeof(log), NULL, log);
+        fprintf(stderr, "[GL SHADER ERROR] %s\n", log);
+        return 0;
+    }
+    return s;
+}
+
+static GLuint create_program(const char *vs, const char *fs) {
+    GLuint v = compile_shader(GL_VERTEX_SHADER, vs);
+    GLuint f = compile_shader(GL_FRAGMENT_SHADER, fs);
+    if (!v || !f) return 0;
+    GLuint p = p_glCreateProgram();
+    p_glAttachShader(p, v);
+    p_glAttachShader(p, f);
+    p_glLinkProgram(p);
+    GLint ok = 0;
+    p_glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        p_glGetProgramInfoLog(p, sizeof(log), NULL, log);
+        fprintf(stderr, "[GL LINK ERROR] %s\n", log);
+    }
+    p_glDeleteShader(v);
+    p_glDeleteShader(f);
+    return p;
+}
+
+/* ================= Vertex Batching ================= */
+typedef struct ColorVert {
+    float x, y, z;
+    float r, g, b, a;
+    float fog_w;    /* 0 = no fog (2D UI/HUD); >0 = 3D clip-space W depth */
+    float fog_kind; /* 0 = standard 3D fog; 1 = emissive/glowing (horizon-only fade) */
+} ColorVert;
+
+#define MAX_BATCH_VERTS 65536
+static ColorVert s_batch[MAX_BATCH_VERTS];
+static int       s_batch_cnt = 0;
+static bool      s_batch_depth = false;
+
+static uint64_t  s_last_gl_render_us = 0;
+
+/* ================= Sprite Texture Cache ================= */
+#define MAX_SPR_CACHE 512
+typedef struct SprCacheEntry {
+    uint32_t pix_addr;
+    int      w, h;
+    uint8_t  has_mask;
+    uint32_t checksum;
+    GLuint   tex;
+} SprCacheEntry;
+
+static SprCacheEntry s_spr_cache[MAX_SPR_CACHE];
+static int           s_spr_cache_cnt = 0;
+
+/* ================= FreeType HD Glyph Atlas ================= */
+#define ATLAS_SZ 1024
+#define MAX_GLYPH_CACHE 1024
+
+typedef struct AtlasGlyph {
+    uint32_t key;
+    float    u0, v0, u1, v1;
+    float    bw, bh;
+    float    bl, bt;
+    float    adv;
+} AtlasGlyph;
+
+static FT_Library s_ft_lib = NULL;
+static FT_Face    s_ft_faces[3] = { NULL, NULL, NULL };
+static bool       s_ft_ready = false;
+static GLuint     s_atlas_tex = 0;
+static int        s_atlas_x = 1, s_atlas_y = 1, s_atlas_row_h = 0;
+static AtlasGlyph s_glyph_cache[MAX_GLYPH_CACHE];
+static int        s_glyph_cache_cnt = 0;
+static const float FT_OVERSAMPLE = 4.0f;
+
+/* ================= Renderer State ================= */
+static bool   s_ready = false;
+static int    s_fb_w = 1280, s_fb_h = 720;
+static int    s_msaa_samples = 4;
+
+static GLuint s_prog_color = 0;
+static GLint  s_loc_color_proj = -1;
+static GLint  s_loc_color_fog_col = -1;
+static GLint  s_loc_color_fog_params = -1;
+static GLuint s_prog_tex = 0;
+static GLint  s_loc_tex_proj = -1, s_loc_tex_tint = -1, s_loc_tex_mode = -1, s_loc_tex_sam = -1;
+
+static GLuint s_vao_color = 0, s_vbo_color = 0;
+static GLuint s_vao_tex = 0,   s_vbo_tex = 0;
+
+static GLuint s_fbo_msaa = 0, s_rbo_color = 0, s_rbo_depth = 0;
+static GLuint s_fbo_resolve = 0, s_tex_resolve = 0;
+static GLuint s_tex_sw = 0;
+
+static float  s_proj_l = 0.0f, s_proj_r = 176.0f, s_proj_t = 0.0f, s_proj_b = 208.0f;
+static bool   s_clear_override = false;
+static float  s_clear_ovr_r = 0.0f, s_clear_ovr_g = 0.0f, s_clear_ovr_b = 0.0f;
+static float  s_fog_r = 0.0f, s_fog_g = 0.0f, s_fog_b = 0.0f, s_fog_active = 0.0f;
+static float  s_fog_std_start = 3.65f, s_fog_std_end = 10.22f;
+static float  s_fog_em_start  = 6.57f, s_fog_em_end  = 10.04f;
+
+/* ================= Helpers ================= */
+static inline void unpack_4k(uint32_t c, float *r, float *g, float *b) {
+    *r = (float)((c >> 8) & 0xFu) / 15.0f;
+    *g = (float)((c >> 4) & 0xFu) / 15.0f;
+    *b = (float)(c & 0xFu) / 15.0f;
+}
+
+static inline float norm_z(int32_t z_fixed) {
+    float z = (float)z_fixed / 4096.0f;
+    float d = z / 262144.0f;
+    if (d < 0.0f) d = 0.0f;
+    if (d > 1.0f) d = 1.0f;
+    return d * 2.0f - 1.0f;
+}
+
+static void update_projection(void) {
+    float aspect = (float)s_fb_w / (float)(s_fb_h > 0 ? s_fb_h : 1);
+    float virt_w = aspect * (float)SCREEN_H;
+    float half_w = virt_w * 0.5f;
+    s_proj_l = 88.0f - half_w;
+    s_proj_r = 88.0f + half_w;
+    s_proj_t = 0.0f;
+    s_proj_b = (float)SCREEN_H;
+}
+
+void gl_renderer_get_proj_x(float *out_l, float *out_r) {
+    if (out_l) *out_l = s_proj_l;
+    if (out_r) *out_r = s_proj_r;
+}
+
+bool gl_widescreen_active(void) {
+    return s_ready && g_cfg.hd_renderer && g_cfg.widescreen;
+}
+
+int32_t gl_widescreen_hud_shift(void) {
+    if (!gl_widescreen_active()) return 0;
+    float extra = -s_proj_l;
+    if (extra <= 1.0f) return 0;
+    float shift = extra * 0.78f;
+    if (shift > 180.0f) shift = 180.0f;
+    return (int32_t)lroundf(shift);
+}
+
+void gl_renderer_set_clear_override(bool enable, float r, float g, float b) {
+    s_clear_override = enable;
+    s_clear_ovr_r = r;
+    s_clear_ovr_g = g;
+    s_clear_ovr_b = b;
+}
+
+static void apply_base_scissor(void) {
+    if (g_cfg.widescreen) {
+        glDisable(GL_SCISSOR_TEST);
+    } else {
+        float scale = (float)s_fb_h / (float)SCREEN_H;
+        int w = (int)roundf((float)SCREEN_W * scale);
+        int x = (s_fb_w - w) / 2;
+        if (x < 0) { x = 0; w = s_fb_w; }
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x, 0, w, s_fb_h);
+    }
+}
+
+static void apply_virt_scissor(float vx0, float vy0, float vx1, float vy1) {
+    float scale_x = (float)s_fb_w / (s_proj_r - s_proj_l);
+    float scale_y = (float)s_fb_h / (s_proj_b - s_proj_t);
+    int sx0 = (int)floorf((vx0 - s_proj_l) * scale_x);
+    int sx1 = (int)ceilf((vx1 - s_proj_l) * scale_x);
+    int sy_top = (int)floorf((vy0 - s_proj_t) * scale_y);
+    int sy_bot = (int)ceilf((vy1 - s_proj_t) * scale_y);
+    int gl_y = s_fb_h - sy_bot;
+    int gl_h = sy_bot - sy_top;
+    int gl_w = sx1 - sx0;
+    if (gl_w < 0) gl_w = 0;
+    if (gl_h < 0) gl_h = 0;
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(sx0, gl_y, gl_w, gl_h);
+}
+
+static void batch_flush(void) {
+    if (s_batch_cnt == 0) return;
+    if (s_batch_depth) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+    } else {
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+    }
+    p_glUseProgram(s_prog_color);
+    p_glUniform4f(s_loc_color_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
+    p_glUniform4f(s_loc_color_fog_col, s_fog_r, s_fog_g, s_fog_b, s_fog_active);
+    p_glUniform4f(s_loc_color_fog_params, s_fog_std_start, s_fog_std_end, s_fog_em_start, s_fog_em_end);
+    p_glBindVertexArray(s_vao_color);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_color);
+    p_glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(s_batch_cnt * (int)sizeof(ColorVert)), s_batch);
+    glDrawArrays(GL_TRIANGLES, 0, s_batch_cnt);
+    s_batch_cnt = 0;
+}
+
+static inline void batch_ensure(int needed, bool depth) {
+    if (s_batch_cnt + needed > MAX_BATCH_VERTS || (s_batch_cnt > 0 && s_batch_depth != depth)) {
+        batch_flush();
+    }
+    s_batch_depth = depth;
+}
+
+static inline void batch_tri(ColorVert a, ColorVert b, ColorVert c, bool depth) {
+    batch_ensure(3, depth);
+    s_batch[s_batch_cnt++] = a;
+    s_batch[s_batch_cnt++] = b;
+    s_batch[s_batch_cnt++] = c;
+}
+
+static void batch_line(const ColorVert *p0, const ColorVert *p1, float thickness, bool depth) {
+    float x0 = p0->x, y0 = p0->y, x1 = p1->x, y1 = p1->y;
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    float half_t = thickness * 0.5f;
+    float nx, ny;
+    if (len < 1e-4f) {
+        nx = half_t; ny = 0.0f;
+        x0 -= half_t; x1 += half_t;
+    } else {
+        nx = (-dy / len) * half_t;
+        ny = ( dx / len) * half_t;
+    }
+    ColorVert v0 = { x0 - nx, y0 - ny, p0->z, p0->r, p0->g, p0->b, p0->a, p0->fog_w, p0->fog_kind };
+    ColorVert v1 = { x0 + nx, y0 + ny, p0->z, p0->r, p0->g, p0->b, p0->a, p0->fog_w, p0->fog_kind };
+    ColorVert v2 = { x1 + nx, y1 + ny, p1->z, p1->r, p1->g, p1->b, p1->a, p1->fog_w, p1->fog_kind };
+    ColorVert v3 = { x1 - nx, y1 - ny, p1->z, p1->r, p1->g, p1->b, p1->a, p1->fog_w, p1->fog_kind };
+    batch_tri(v0, v1, v2, depth);
+    batch_tri(v0, v2, v3, depth);
+}
+
+static void draw_tex_quad(GLuint tex, float x0, float y0, float x1, float y1,
+                          float u0, float v0, float u1, float v1,
+                          float tr, float tg, float tb, float ta, int mode) {
+    batch_flush();
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    p_glUseProgram(s_prog_tex);
+    p_glUniform4f(s_loc_tex_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
+    p_glUniform4f(s_loc_tex_tint, tr, tg, tb, ta);
+    p_glUniform1i(s_loc_tex_mode, mode);
+    p_glUniform1i(s_loc_tex_sam, 0);
+    p_glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+
+    float verts[24] = {
+        x0, y0, u0, v0,
+        x1, y0, u1, v0,
+        x1, y1, u1, v1,
+        x0, y0, u0, v0,
+        x1, y1, u1, v1,
+        x0, y1, u0, v1,
+    };
+    p_glBindVertexArray(s_vao_tex);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
+    p_glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+/* ================= FBO Creation ================= */
+static bool create_fbos(int w, int h) {
+    if (s_fbo_msaa)    { p_glDeleteFramebuffers(1, &s_fbo_msaa); s_fbo_msaa = 0; }
+    if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color); s_rbo_color = 0; }
+    if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth); s_rbo_depth = 0; }
+    if (s_fbo_resolve) { p_glDeleteFramebuffers(1, &s_fbo_resolve); s_fbo_resolve = 0; }
+    if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve); s_tex_resolve = 0; }
+
+    s_fb_w = w > 1 ? w : 1;
+    s_fb_h = h > 1 ? h : 1;
+    update_projection();
+
+    GLint max_s = 1;
+    glGetIntegerv(GL_MAX_SAMPLES, &max_s);
+    s_msaa_samples = (max_s >= 4) ? 4 : (max_s >= 2 ? 2 : 1);
+
+    p_glGenFramebuffers(1, &s_fbo_msaa);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
+
+    p_glGenRenderbuffers(1, &s_rbo_color);
+    p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_color);
+    p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, s_msaa_samples, GL_RGBA8, s_fb_w, s_fb_h);
+    p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s_rbo_color);
+
+    p_glGenRenderbuffers(1, &s_rbo_depth);
+    p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_depth);
+    p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, s_msaa_samples, GL_DEPTH_COMPONENT24, s_fb_w, s_fb_h);
+    p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_depth);
+
+    if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "[GL] MSAA FBO incomplete!\n");
+        return false;
+    }
+
+    p_glGenFramebuffers(1, &s_fbo_resolve);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_resolve);
+
+    glGenTextures(1, &s_tex_resolve);
+    glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, s_fb_w, s_fb_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_resolve, 0);
+
+    if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "[GL] Resolve FBO incomplete!\n");
+        return false;
+    }
+
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
+}
+
+/* ================= FreeType HD Font Initialization & Atlas ================= */
+static void ft_init(void) {
+    if (FT_Init_FreeType(&s_ft_lib) != 0) return;
+
+    const char *reg_paths[] = {
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        NULL
+    };
+    const char *bold_paths[] = {
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        NULL
+    };
+    const char *reg = NULL, *bold = NULL;
+    for (int i = 0; reg_paths[i]; i++)  if (FT_New_Face(s_ft_lib, reg_paths[i], 0, &s_ft_faces[0]) == 0) { reg = reg_paths[i]; break; }
+    for (int i = 0; bold_paths[i]; i++) if (FT_New_Face(s_ft_lib, bold_paths[i], 0, &s_ft_faces[1]) == 0) { bold = bold_paths[i]; break; }
+    if (bold) FT_New_Face(s_ft_lib, bold, 0, &s_ft_faces[2]);
+    else if (reg) FT_New_Face(s_ft_lib, reg, 0, &s_ft_faces[2]);
+
+    if (!s_ft_faces[0] && s_ft_faces[1]) FT_New_Face(s_ft_lib, bold, 0, &s_ft_faces[0]);
+    if (!s_ft_faces[1] && s_ft_faces[0]) FT_New_Face(s_ft_lib, reg, 0, &s_ft_faces[1]);
+    if (!s_ft_faces[0] || !s_ft_faces[1] || !s_ft_faces[2]) return;
+
+    FT_Set_Pixel_Sizes(s_ft_faces[0], 0, (FT_UInt)(10.0f * FT_OVERSAMPLE));
+    FT_Set_Pixel_Sizes(s_ft_faces[1], 0, (FT_UInt)(10.5f * FT_OVERSAMPLE));
+    FT_Set_Pixel_Sizes(s_ft_faces[2], 0, (FT_UInt)(16.0f * FT_OVERSAMPLE));
+
+    glGenTextures(1, &s_atlas_tex);
+    glBindTexture(GL_TEXTURE_2D, s_atlas_tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    uint8_t *zeros = (uint8_t *)calloc((size_t)ATLAS_SZ * (size_t)ATLAS_SZ, 1u);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, ATLAS_SZ, ATLAS_SZ, 0, GL_RED, GL_UNSIGNED_BYTE, zeros);
+    free(zeros);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+    s_ft_ready = true;
+    fprintf(stderr, "[GL] FreeType HD font ready (%s / %s)\n", reg ? reg : "?", bold ? bold : "?");
+}
+
+static const AtlasGlyph *ft_get_glyph(int style, uint16_t cp) {
+    if (style < 0 || style > 2) style = 0;
+    uint32_t key = ((uint32_t)style << 24) | cp;
+    for (int i = 0; i < s_glyph_cache_cnt; i++) {
+        if (s_glyph_cache[i].key == key) return &s_glyph_cache[i];
+    }
+    if (s_glyph_cache_cnt >= MAX_GLYPH_CACHE) return &s_glyph_cache[0];
+
+    FT_Face face = s_ft_faces[style];
+    if (FT_Load_Char(face, cp, FT_LOAD_RENDER) != 0) {
+        FT_Load_Char(face, '?', FT_LOAD_RENDER);
+    }
+    FT_GlyphSlot g = face->glyph;
+    int gw = (int)g->bitmap.width;
+    int gh = (int)g->bitmap.rows;
+
+    if (s_atlas_x + gw + 2 >= ATLAS_SZ) {
+        s_atlas_x = 1;
+        s_atlas_y += s_atlas_row_h + 2;
+        s_atlas_row_h = 0;
+    }
+    if (s_atlas_y + gh + 2 >= ATLAS_SZ) {
+        s_atlas_x = 1; s_atlas_y = 1; s_atlas_row_h = 0; s_glyph_cache_cnt = 0;
+    }
+
+    if (gw > 0 && gh > 0) {
+        glBindTexture(GL_TEXTURE_2D, s_atlas_tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, s_atlas_x, s_atlas_y, gw, gh, GL_RED, GL_UNSIGNED_BYTE, g->bitmap.buffer);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
+
+    AtlasGlyph *ag = &s_glyph_cache[s_glyph_cache_cnt++];
+    ag->key = key;
+    ag->u0 = (float)s_atlas_x / (float)ATLAS_SZ;
+    ag->v0 = (float)s_atlas_y / (float)ATLAS_SZ;
+    ag->u1 = (float)(s_atlas_x + gw) / (float)ATLAS_SZ;
+    ag->v1 = (float)(s_atlas_y + gh) / (float)ATLAS_SZ;
+    ag->bw = (float)gw / FT_OVERSAMPLE;
+    ag->bh = (float)gh / FT_OVERSAMPLE;
+    ag->bl = (float)g->bitmap_left / FT_OVERSAMPLE;
+    ag->bt = (float)g->bitmap_top / FT_OVERSAMPLE;
+    ag->adv = (float)(g->advance.x >> 6) / FT_OVERSAMPLE;
+
+    s_atlas_x += gw + 2;
+    if (gh > s_atlas_row_h) s_atlas_row_h = gh;
+    return ag;
+}
+
+/* ================= Sprite Texture Cache Lookup ================= */
+static uint32_t quick_checksum(const uint16_t *p, int count) {
+    uint32_t h = 2166136261u;
+    int step = count > 64 ? (count / 64) : 1;
+    for (int i = 0; i < count; i += step) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static GLuint get_sprite_texture(uint32_t pix_addr, int w, int h, uint8_t has_mask) {
+    if (!pix_addr || w <= 0 || h <= 0) return 0;
+    const uint16_t *src = (const uint16_t *)mem_ptr(pix_addr);
+    uint32_t csum = quick_checksum(src, w * h);
+
+    for (int i = 0; i < s_spr_cache_cnt; i++) {
+        SprCacheEntry *e = &s_spr_cache[i];
+        if (e->pix_addr == pix_addr && e->w == w && e->h == h &&
+            e->has_mask == has_mask && e->checksum == csum) {
+            return e->tex;
+        }
+    }
+
+    SprCacheEntry *slot = NULL;
+    if (s_spr_cache_cnt < MAX_SPR_CACHE) {
+        slot = &s_spr_cache[s_spr_cache_cnt++];
+        glGenTextures(1, &slot->tex);
+    } else {
+        static int evict = 0;
+        slot = &s_spr_cache[evict];
+        evict = (evict + 1) % MAX_SPR_CACHE;
+    }
+
+    uint32_t *rgba = (uint32_t *)malloc((size_t)(w * h) * 4u);
+    for (int i = 0; i < w * h; i++) {
+        uint16_t v = src[i];
+        if (has_mask && (v & 0xF000u) == 0) {
+            rgba[i] = 0x00000000u;
+        } else {
+            uint32_t R = ((v >> 8) & 0xFu) * 17u;
+            uint32_t G = ((v >> 4) & 0xFu) * 17u;
+            uint32_t B = (v & 0xFu) * 17u;
+            rgba[i] = 0xFF000000u | (B << 16) | (G << 8) | R;
+        }
+    }
+
+    glBindTexture(GL_TEXTURE_2D, slot->tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    GLint filt = g_cfg.smooth_sprites ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    free(rgba);
+
+    slot->pix_addr = pix_addr;
+    slot->w = w;
+    slot->h = h;
+    slot->has_mask = has_mask;
+    slot->checksum = csum;
+    return slot->tex;
+}
+
+/* ================= Public Lifecycle ================= */
+bool gl_renderer_init(int fb_w, int fb_h) {
+    if (!load_gl_procs()) return false;
+
+    fprintf(stderr, "[GL] Renderer: %s | Version: %s\n",
+            (const char *)glGetString(GL_RENDERER),
+            (const char *)glGetString(GL_VERSION));
+
+    s_prog_color = create_program(VS_COLOR, FS_COLOR);
+    s_prog_tex   = create_program(VS_TEX, FS_TEX);
+    if (!s_prog_color || !s_prog_tex) return false;
+
+    s_loc_color_proj       = p_glGetUniformLocation(s_prog_color, "uProj");
+    s_loc_color_fog_col    = p_glGetUniformLocation(s_prog_color, "uFogColor");
+    s_loc_color_fog_params = p_glGetUniformLocation(s_prog_color, "uFogParams");
+    s_loc_tex_proj   = p_glGetUniformLocation(s_prog_tex, "uProj");
+    s_loc_tex_tint   = p_glGetUniformLocation(s_prog_tex, "uTint");
+    s_loc_tex_mode   = p_glGetUniformLocation(s_prog_tex, "uMode");
+    s_loc_tex_sam    = p_glGetUniformLocation(s_prog_tex, "uTex");
+
+    p_glGenVertexArrays(1, &s_vao_color);
+    p_glBindVertexArray(s_vao_color);
+    p_glGenBuffers(1, &s_vbo_color);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_color);
+    p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(MAX_BATCH_VERTS * (int)sizeof(ColorVert)), NULL, GL_DYNAMIC_DRAW);
+    p_glEnableVertexAttribArray(0);
+    p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ColorVert), (void *)0);
+    p_glEnableVertexAttribArray(1);
+    p_glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ColorVert), (void *)(3 * sizeof(float)));
+    p_glEnableVertexAttribArray(2);
+    p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(ColorVert), (void *)(7 * sizeof(float)));
+
+    p_glGenVertexArrays(1, &s_vao_tex);
+    p_glBindVertexArray(s_vao_tex);
+    p_glGenBuffers(1, &s_vbo_tex);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
+    p_glBufferData(GL_ARRAY_BUFFER, 24 * (GLsizeiptr)sizeof(float), NULL, GL_DYNAMIC_DRAW);
+    p_glEnableVertexAttribArray(0);
+    p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+    p_glEnableVertexAttribArray(1);
+    p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)(2 * sizeof(float)));
+
+    glGenTextures(1, &s_tex_sw);
+    glBindTexture(GL_TEXTURE_2D, s_tex_sw);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SCREEN_W, SCREEN_H, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    s_last_gl_render_us = 0;
+
+    if (!create_fbos(fb_w, fb_h)) return false;
+    ft_init();
+
+    s_ready = true;
+    fprintf(stderr, "[GL] HD OpenGL 3.3 Renderer initialized (%dx%d, %dx MSAA)\n",
+            s_fb_w, s_fb_h, s_msaa_samples);
+    return true;
+}
+
+void gl_renderer_resize(int fb_w, int fb_h) {
+    if (!s_ready) return;
+    if (fb_w <= 0 || fb_h <= 0) return;
+    if (fb_w == s_fb_w && fb_h == s_fb_h) return;
+    create_fbos(fb_w, fb_h);
+}
+
+bool gl_renderer_is_ready(void) { return s_ready; }
+
+void gl_renderer_shutdown(void) {
+    if (!s_ready) return;
+    for (int i = 0; i < s_spr_cache_cnt; i++) glDeleteTextures(1, &s_spr_cache[i].tex);
+    s_spr_cache_cnt = 0;
+    if (s_atlas_tex)   glDeleteTextures(1, &s_atlas_tex);
+    if (s_tex_sw)      glDeleteTextures(1, &s_tex_sw);
+    if (s_tex_resolve) glDeleteTextures(1, &s_tex_resolve);
+    if (s_rbo_color)   p_glDeleteRenderbuffers(1, &s_rbo_color);
+    if (s_rbo_depth)   p_glDeleteRenderbuffers(1, &s_rbo_depth);
+    if (s_fbo_msaa)    p_glDeleteFramebuffers(1, &s_fbo_msaa);
+    if (s_fbo_resolve) p_glDeleteFramebuffers(1, &s_fbo_resolve);
+    if (s_vbo_color)   p_glDeleteBuffers(1, &s_vbo_color);
+    if (s_vao_color)   p_glDeleteVertexArrays(1, &s_vao_color);
+    if (s_vbo_tex)     p_glDeleteBuffers(1, &s_vbo_tex);
+    if (s_vao_tex)     p_glDeleteVertexArrays(1, &s_vao_tex);
+    if (s_prog_color)  p_glDeleteProgram(s_prog_color);
+    if (s_prog_tex)    p_glDeleteProgram(s_prog_tex);
+    for (int i = 0; i < 3; i++) if (s_ft_faces[i]) FT_Done_Face(s_ft_faces[i]);
+    if (s_ft_lib) FT_Done_FreeType(s_ft_lib);
+    s_ready = false;
+}
+
+/* ================= Text Drawing from Snapshot ================= */
+static void draw_text_prim(const uint16_t *chars, int len, int style, int align,
+                           float box_x, float box_w, float box_y, float box_h, float scroll,
+                           float cr, float cg, float cb) {
+    if (len <= 0) return;
+
+    if (g_cfg.hd_font && s_ft_ready) {
+        float total_w = 0.0f;
+        for (int i = 0; i < len; i++) {
+            uint16_t ch = chars[i];
+            if (ch == '\r' || ch == '\n' || ch == 0) continue;
+            total_w += ft_get_glyph(style, ch)->adv;
+        }
+        float x = box_x;
+        if (box_w > 0.0f) {
+            if (align == 0)      x += (box_w - total_w) * 0.5f;
+            else if (align == 2) x += (box_w - total_w);
+        }
+        float font_h = (style == 2) ? 16.0f : (style == 1 ? 10.5f : 10.0f);
+        float cap_h  = (style == 2) ? 12.0f : (style == 1 ? 7.8f : 7.4f);
+        float base_y = box_y + ((box_h > 0.0f) ? ((box_h + cap_h) * 0.5f) : font_h);
+
+        bool overflow = (box_w > 0.0f && total_w > box_w);
+        float scroll_off = 0.0f;
+        float wrap_gap = (style == 2) ? 12.0f : 7.0f;
+        if (overflow) {
+            float period = total_w + wrap_gap;
+            scroll_off = fmodf(scroll, period);
+            if (scroll_off < 0.0f) scroll_off += period;
+            x = box_x - scroll_off;
+            apply_virt_scissor(box_x, box_y - 2.0f,
+                               box_x + box_w, box_y + (box_h > 0.0f ? box_h : font_h + 4.0f));
+        }
+
+        int passes = (overflow && scroll_off > 0.0f) ? 2 : 1;
+        for (int pass = 0; pass < passes; pass++) {
+            float cx = (pass == 0) ? x : (x + total_w + wrap_gap);
+            for (int i = 0; i < len; i++) {
+                uint16_t ch = chars[i];
+                if (ch == '\r' || ch == '\n' || ch == 0) continue;
+                const AtlasGlyph *ag = ft_get_glyph(style, ch);
+                if (ag->bw > 0.0f && ag->bh > 0.0f) {
+                    float gx0 = cx + ag->bl;
+                    float gy0 = base_y - ag->bt;
+                    draw_tex_quad(s_atlas_tex, gx0, gy0, gx0 + ag->bw, gy0 + ag->bh,
+                                  ag->u0, ag->v0, ag->u1, ag->v1,
+                                  cr, cg, cb, 1.0f, 3);
+                }
+                cx += ag->adv;
+            }
+        }
+        if (overflow) apply_base_scissor();
+        return;
+    }
+
+    /* Pixel-font fallback (F8 off) */
+    int total_w = 0;
+    for (int i = 0; i < len; i++) total_w += font_char_advance(chars[i], style);
+    int fh = (style == 2) ? 18 : (style == 1 ? 12 : 11);
+    float x = box_x;
+    if (box_w > 0.0f) {
+        if (align == 0)      x += (box_w - (float)total_w) * 0.5f;
+        else if (align == 2) x += (box_w - (float)total_w);
+    }
+    float y = box_y + ((box_h > 0.0f) ? ((box_h - (float)fh) * 0.5f) : 0.0f);
+    float by = y + (float)fh;
+    float top_y = (style == 2) ? (by - 16.0f) : (by - 9.0f);
+
+    bool overflow = (box_w > 0.0f && (float)total_w > box_w);
+    if (overflow) {
+        float period = (float)total_w + ((style == 2) ? 12.0f : 7.0f);
+        float so = fmodf(scroll, period);
+        if (so < 0.0f) so += period;
+        x = box_x - so;
+        apply_virt_scissor(box_x, box_y, box_x + box_w, box_y + (box_h > 0.0f ? box_h : (float)fh));
+    }
+    float cx = x;
+    for (int i = 0; i < len; i++) {
+        uint16_t ch = chars[i];
+        if (ch == '\r' || ch == '\n' || ch == 0) continue;
+        const BitmapGlyph *g = font_get_glyph(ch);
+        const BitmapGlyph *bo = (style == 1) ? font_get_bold_override(ch) : NULL;
+        float sc = (style == 2) ? 2.0f : 1.0f;
+        for (int ry = 0; ry < 9; ry++) {
+            uint8_t bits = bo ? bo->rows[ry] : g->rows[ry];
+            if (!bits) continue;
+            uint16_t row = (style == 1 && !bo) ? ((uint16_t)bits | ((uint16_t)bits >> 1)) : (uint16_t)bits;
+            for (int rx = 0; rx < 8; rx++) {
+                if (row & (0x80u >> rx)) {
+                    float px0 = cx + (float)rx * sc, py0 = top_y + (float)ry * sc;
+                    float px1 = px0 + sc, py1 = py0 + sc;
+                    ColorVert v0 = { px0, py0, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f };
+                    ColorVert v1 = { px1, py0, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f };
+                    ColorVert v2 = { px1, py1, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f };
+                    ColorVert v3 = { px0, py1, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f };
+                    batch_tri(v0, v1, v2, false);
+                    batch_tri(v0, v2, v3, false);
+                }
+            }
+        }
+        cx += (float)font_char_advance(ch, style);
+    }
+    batch_flush();
+    if (overflow) apply_base_scissor();
+}
+
+/* ================= Direct Single-Pass Display-List Renderer ================= */
+static inline ColorVert read_vert(uint32_t v, float fr, float fg, float fb, float fa,
+                                  bool use_vc, bool has_alpha, int32_t z_bias) {
+    ColorVert o;
+    o.x = (float)(int32_t)mem_r32(v + 0x00) / 4096.0f;
+    o.y = (float)(int32_t)mem_r32(v + 0x04) / 4096.0f;
+    int32_t z_raw = (int32_t)mem_r32(v + 0x08);
+    o.z = norm_z(z_raw - z_bias);
+    uint32_t clip = mem_r32(v + 0x10);
+    if (g_cfg.hd_fog && (clip & 0x80000000u)) {
+        o.fog_w    = (z_raw > 0) ? ((float)z_raw / 4096.0f) : 0.0f;
+        o.fog_kind = (clip & 0x40000000u) ? 1.0f : 0.0f;
+    } else {
+        o.fog_w    = 0.0f;
+        o.fog_kind = 0.0f;
+    }
+    if (use_vc) {
+        uint32_t c = mem_r32(v + 0x0C);
+        unpack_4k(c, &o.r, &o.g, &o.b);
+        o.a = has_alpha ? ((float)((c >> 12) & 0xFu) / 15.0f) : 1.0f;
+    } else {
+        o.r = fr; o.g = fg; o.b = fb; o.a = fa;
+    }
+    return o;
+}
+
+/* Step authoritative clear-mode-4 BG pulse & post-fade counters (mirrors scene3d.c) */
+static InterpRenderFx step_authoritative_render_fx(uint32_t rend) {
+    InterpRenderFx fx;
+    memset(&fx, 0, sizeof(fx));
+
+    uint32_t cm = mem_r32(rend + 0x2A4u);
+    if (cm == 4u) {
+        uint32_t cb  = mem_r32(rend + 0x2A8u);
+        uint8_t  dir = mem_r8(rend + 0x2ACu);
+        if (dir) {
+            cb++;
+            if (cb == 15u) dir = 0;
+        } else {
+            cb--;
+            if (cb == 0u) dir = 1;
+        }
+        mem_w32(rend + 0x2A8u, cb);
+        mem_w8(rend + 0x2ACu, dir);
+
+        uint32_t bg_col = mem_r32(rend + 0x290u) & 0x0FFFu;
+        uint32_t lut = mem_r32(rend + 0x268u);
+        uint16_t fill16 = mem_r8(rend + 0x299u) ? 0xFFFFu :
+                          (lut ? mem_r16(lut + (((cb & 0xFu) << 12) | bg_col) * 2u) : (uint16_t)bg_col);
+        fx.bg_pulse_active = true;
+        unpack_4k(fill16, &fx.bg_pulse_r, &fx.bg_pulse_g, &fx.bg_pulse_b);
+    }
+
+    uint32_t fade_mode = mem_r32(rend + 0x29Cu);
+    if (fade_mode >= 1u && fade_mode <= 4u) {
+        uint32_t fade_val = mem_r32(rend + 0x2A0u) & 0xFu;
+        bool     is_white = (fade_mode == 1u || fade_mode == 2u);
+        /* Match scene3d.c rend_apply_post_fade exactly:
+         * 1=to white (level=step), 2=from white (level=15-step),
+         * 3=from black (level=step), 4=to black (level=15-step) */
+        uint32_t level = (fade_mode == 2u || fade_mode == 4u) ? (15u - fade_val) : fade_val;
+        uint32_t tbl   = mem_r32(rend + (is_white ? 0x26Cu : 0x268u));
+        float alpha = 0.0f;
+        if (tbl) {
+            if (is_white) {
+                uint16_t mapped = mem_r16(tbl + ((level << 12) | 0x0000u) * 2u);
+                alpha = (float)((mapped >> 8) & 0xFu) / 15.0f;
+            } else {
+                uint16_t mapped = mem_r16(tbl + ((level << 12) | 0x0FFFu) * 2u);
+                alpha = (float)(15u - ((mapped >> 8) & 0xFu)) / 15.0f;
+            }
+        }
+        fx.fade_active = (alpha > 0.001f);
+        fx.fade_white  = is_white;
+        fx.fade_alpha  = alpha;
+
+        uint32_t next_fv = mem_r32(rend + 0x2A0u) + 1u;
+        if ((int32_t)next_fv > 15) {
+            mem_w32(rend + 0x29Cu, 0u);
+            mem_w32(rend + 0x2A0u, 0u);
+        } else {
+            mem_w32(rend + 0x2A0u, next_fv);
+        }
+    }
+
+    interp_record_render_fx(&fx);
+    return fx;
+}
+
+bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
+    if (!s_ready) return false;
+    (void)cpu;
+
+    InterpRenderFx fx;
+    if (!g_interp_subframe) {
+        fx = step_authoritative_render_fx(rend);
+
+        /* In interactive high-FPS mode, defer the actual GL draw to interp_render_frame()
+         * so we never waste a GPU pass or double-darken Clear Mode 2/3 motion trails! */
+        if (interp_is_active()) {
+            s_clear_override = false;
+            g_rt.gl_frame_ready = true;
+            g_rt.frame_count++;
+            g_rt.frame_dirty = true;
+            return true;
+        }
+    } else {
+        interp_get_subframe_fx(&fx);
+    }
+
+    /* Frame-rate-independent dt_ticks for Clear Mode 2/3 motion trails */
+    uint64_t now_us = rt_now_us();
+    float dt_ticks = 1.0f;
+    if (g_interp_subframe && s_last_gl_render_us > 0 && now_us > s_last_gl_render_us) {
+        float period = (float)interp_get_period_us();
+        dt_ticks = (float)(now_us - s_last_gl_render_us) / (period > 1000.0f ? period : 46875.0f);
+        if (dt_ticks < 0.01f) dt_ticks = 0.01f;
+        if (dt_ticks > 1.5f)  dt_ticks = 1.5f;
+    }
+    s_last_gl_render_us = now_us;
+
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
+    glViewport(0, 0, s_fb_w, s_fb_h);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_MULTISAMPLE);
+    glDisable(GL_SCISSOR_TEST);
+
+    s_batch_cnt = 0;
+
+    /* 1. Clear / Motion Trail + Smooth HD Horizon Fog Target Color */
+    uint32_t cm = mem_r32(rend + 0x2A4u);
+    bool clear_white = (mem_r8(rend + 0x299u) != 0);
+    s_fog_r = 0.0f; s_fog_g = 0.0f; s_fog_b = 0.0f;
+    s_fog_active = g_cfg.hd_fog ? 1.0f : 0.0f;
+    float base_far = (float)(int32_t)mem_r32(rend + 0x160u) / 4096.0f;
+    if (base_far < 2.0f) base_far = 9.125f;
+    s_fog_std_start = base_far * 0.40f; /* ~3.65: foreground & immediate tiles 100% vivid */
+    s_fog_std_end   = base_far * 1.12f; /* ~10.22: 100% faded strictly before 1.375x far clip */
+    s_fog_em_start  = base_far * 0.72f; /* ~6.57: pickups & glowing tiles stay bright in mid-field */
+    s_fog_em_end    = base_far * 1.10f; /* ~10.04: glowing objects smoothly dissolve before clip */
+
+    if (s_clear_override && cm == 1u && !clear_white) {
+        s_fog_r = s_clear_ovr_r; s_fog_g = s_clear_ovr_g; s_fog_b = s_clear_ovr_b;
+        glClearColor(s_clear_ovr_r, s_clear_ovr_g, s_clear_ovr_b, 1.0f);
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else if (cm == 1u) {
+        if (clear_white) {
+            s_fog_r = 1.0f; s_fog_g = 1.0f; s_fog_b = 1.0f;
+            glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+        } else {
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        }
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else if (cm == 2u || cm == 3u) {
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        float alpha_tick = 2.0f / 15.0f;
+        if (cm == 2u) {
+            uint32_t tbl = mem_r32(rend + 0x268u);
+            if (tbl) {
+                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0FFFu) * 2u);
+                float a = (float)(15u - ((mapped >> 8) & 0xFu)) / 15.0f;
+                if (a >= 0.05f) alpha_tick = a;
+            }
+        } else {
+            uint32_t tbl = mem_r32(rend + 0x26Cu);
+            if (tbl) {
+                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0000u) * 2u);
+                float a = (float)((mapped >> 8) & 0xFu) / 15.0f;
+                if (a >= 0.05f) alpha_tick = a;
+            }
+        }
+        float alpha_sub = (dt_ticks == 1.0f) ? alpha_tick : (1.0f - powf(1.0f - alpha_tick, dt_ticks));
+        float c = (cm == 3u) ? 1.0f : 0.0f;
+        s_fog_r = c; s_fog_g = c; s_fog_b = c;
+        ColorVert q[4] = {
+            { s_proj_l, s_proj_t, 0, c, c, c, alpha_sub, 0.0f, 0.0f },
+            { s_proj_r, s_proj_t, 0, c, c, c, alpha_sub, 0.0f, 0.0f },
+            { s_proj_r, s_proj_b, 0, c, c, c, alpha_sub, 0.0f, 0.0f },
+            { s_proj_l, s_proj_b, 0, c, c, c, alpha_sub, 0.0f, 0.0f },
+        };
+        batch_tri(q[0], q[1], q[2], false);
+        batch_tri(q[0], q[2], q[3], false);
+        batch_flush();
+    } else if (cm == 4u) {
+        if (clear_white) {
+            s_fog_r = 1.0f; s_fog_g = 1.0f; s_fog_b = 1.0f;
+            glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+        } else if (fx.bg_pulse_active) {
+            s_fog_r = fx.bg_pulse_r; s_fog_g = fx.bg_pulse_g; s_fog_b = fx.bg_pulse_b;
+            glClearColor(fx.bg_pulse_r, fx.bg_pulse_g, fx.bg_pulse_b, 1.0f);
+        } else {
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        }
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else if (cm == 5u) {
+        if (clear_white) {
+            s_fog_r = 1.0f; s_fog_g = 1.0f; s_fog_b = 1.0f;
+            glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+        } else {
+            float br, bg, bb;
+            unpack_4k(mem_r32(rend + 0x290u), &br, &bg, &bb);
+            s_fog_r = br; s_fog_g = bg; s_fog_b = bb;
+            glClearColor(br, bg, bb, 1.0f);
+        }
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else {
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+    }
+
+    apply_base_scissor();
+
+    /* 2. Stream all display-list packets directly to GPU batches */
+    int32_t z_bias = (int32_t)mem_r32(rend + 0x250u);
+    uint32_t list  = mem_r32(rend + 0x240u);
+    uint16_t text_buf[256];
+
+    while (list) {
+        uint32_t pkt = mem_r32(list);
+        if (!pkt) break;
+        list += 4;
+
+        uint32_t op  = mem_r32(pkt + 4) - 0x70000001u;
+        uint32_t pay = pkt + 8;
+
+        switch (op) {
+            case 0: case 2: case 16: {
+                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
+                ColorVert v0 = read_vert(pay,      r, g, b, 1.0f, false, false, 0);
+                ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, 0);
+                batch_line(&v0, &v1, (op == 16) ? 0.90f : 1.00f, false);
+                break;
+            }
+            case 5: {
+                ColorVert v0 = read_vert(pay,      0, 0, 0, 1.0f, true, false, 0);
+                ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, false, 0);
+                batch_line(&v0, &v1, 1.00f, false);
+                break;
+            }
+            case 8: case 15: {
+                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
+                int32_t zb = (op == 15) ? z_bias : 0;
+                ColorVert v0 = read_vert(pay,      r, g, b, 1.0f, false, false, zb);
+                ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, zb);
+                batch_line(&v0, &v1, 1.00f, true);
+                break;
+            }
+            case 11: {
+                ColorVert v0 = read_vert(pay,      0, 0, 0, 1.0f, true, false, 0);
+                ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, false, 0);
+                batch_line(&v0, &v1, 1.00f, true);
+                break;
+            }
+            case 1: case 3: case 9: {
+                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
+                bool depth = (op == 9);
+                ColorVert v0 = read_vert(pay,      r, g, b, 1.0f, false, false, 0);
+                ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, 0);
+                ColorVert v2 = read_vert(pay + 40, r, g, b, 1.0f, false, false, 0);
+                batch_tri(v0, v1, v2, depth);
+                break;
+            }
+            case 6: case 12: case 13: {
+                bool alpha = (op == 13);
+                bool depth = (op != 6);
+                ColorVert v0 = read_vert(pay,      0, 0, 0, 1.0f, true, alpha, 0);
+                ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, alpha, 0);
+                ColorVert v2 = read_vert(pay + 40, 0, 0, 0, 1.0f, true, alpha, 0);
+                batch_tri(v0, v1, v2, depth);
+                break;
+            }
+            case 14: {
+                ColorVert v0 = read_vert(pay, 0, 0, 0, 1.0f, true, false, 0);
+                ColorVert q0 = { v0.x - 1.5f, v0.y - 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind };
+                ColorVert q1 = { v0.x + 1.5f, v0.y - 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind };
+                ColorVert q2 = { v0.x + 1.5f, v0.y + 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind };
+                ColorVert q3 = { v0.x - 1.5f, v0.y + 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind };
+                batch_tri(q0, q1, q2, true);
+                batch_tri(q0, q2, q3, true);
+                break;
+            }
+            case 17: {
+                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
+                ColorVert v[4];
+                for (int k = 0; k < 4; k++) v[k] = read_vert(pay + (uint32_t)k * 20u, r, g, b, 1.0f, false, false, 0);
+                batch_tri(v[0], v[1], v[2], false);
+                batch_tri(v[0], v[2], v[3], false);
+                break;
+            }
+            case 21: {
+                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
+                ColorVert v[6];
+                for (int k = 0; k < 6; k++) v[k] = read_vert(pay + (uint32_t)k * 20u, r, g, b, 1.0f, false, false, 0);
+                for (int k = 1; k < 5; k++) batch_tri(v[0], v[k], v[k + 1], false);
+                break;
+            }
+            case 26: {
+                uint32_t slen = mem_r32(pay + 0x20);
+                if (slen == 0 || slen > 256) break;
+                batch_flush();
+                int32_t box_x  = (int32_t)mem_r32(pay + 0x00);
+                int32_t box_w  = (int32_t)mem_r32(pay + 0x04);
+                int32_t scroll = (int32_t)mem_r32(pay + 0x08);
+                int32_t box_y  = (int32_t)mem_r32(pay + 0x0C);
+                int32_t box_h  = (int32_t)mem_r32(pay + 0x10);
+                int32_t fid    = (int32_t)mem_r32(pay + 0x14);
+                int     style  = (fid == 1) ? 1 : ((fid == 2) ? 2 : 0);
+                int     align  = (int)mem_r32(pay + 0x18);
+                float   tr, tg, tb;
+                unpack_4k(mem_r32(pay + 0x1C), &tr, &tg, &tb);
+                for (uint32_t i = 0; i < slen; i++) {
+                    text_buf[i] = mem_r16(pay + 0x24 + i * 2u);
+                }
+                draw_text_prim(text_buf, (int)slen, style, align,
+                               (float)box_x, (float)box_w, (float)box_y, (float)box_h,
+                               (float)scroll, tr, tg, tb);
+                break;
+            }
+            case 27: {
+                uint32_t spr = mem_r32(pay + 0x1C);
+                if (!spr || mem_r8(spr + 0x2C) == 0) break;
+                int32_t  cmd_x    = (int32_t)mem_r32(pay + 0x00);
+                int32_t  cmd_y    = (int32_t)mem_r32(pay + 0x04);
+                int32_t  crop_fp  = (int32_t)mem_r32(pay + 0x08);
+                uint16_t tint_val = mem_r16(pay + 0x0C);
+                uint32_t alpha_lv = mem_r32(pay + 0x10) & 0xFu;
+                int32_t  req_frm  = (int32_t)mem_r32(pay + 0x14);
+                uint8_t  flags    = mem_r8(pay + 0x18);
+
+                int32_t  hot_x    = (int32_t)mem_r32(spr + 0x04);
+                int32_t  hot_y    = (int32_t)mem_r32(spr + 0x08);
+                uint32_t frms_arr = mem_r32(spr + 0x0C);
+                int32_t  num_frms = (int32_t)mem_r32(spr + 0x18);
+                int32_t  w        = (int32_t)mem_r32(spr + 0x1C);
+                int32_t  h        = (int32_t)mem_r32(spr + 0x20);
+                uint8_t  has_mask = mem_r8(spr + 0x24);
+                int32_t  def_frm  = (int32_t)mem_r32(spr + 0x28);
+                int32_t  scale    = (int32_t)mem_r32(spr + 0x30) + 1;
+                if (!frms_arr || num_frms <= 0 || w <= 0 || h <= 0) break;
+
+                int frame = (flags & 0x02u) ? req_frm : def_frm;
+                while (frame < 0) frame += num_frms;
+                while (frame >= num_frms) frame -= num_frms;
+
+                uint32_t pix_addr = mem_r32(frms_arr + (uint32_t)frame * 4u);
+                GLuint tex = get_sprite_texture(pix_addr, w, h, has_mask);
+                if (!tex) break;
+
+                float u_max = 1.0f, draw_w = (float)w;
+                if (flags & 0x20u) {
+                    float frac = (float)crop_fp / 4096.0f;
+                    if (frac < 0.0f) frac = 0.0f;
+                    if (frac > 1.0f) frac = 1.0f;
+                    draw_w = (float)w * frac;
+                    u_max = frac;
+                    if (draw_w <= 0.0f) break;
+                }
+
+                float dx0 = (float)(cmd_x - hot_x * scale);
+                float dy0 = (float)(cmd_y - hot_y * scale);
+                if (g_interp_subframe && (spr == g_gl_bg_spr_a || spr == g_gl_bg_spr_b)) {
+                    dx0 += g_gl_sprite_subpx_x;
+                    dy0 += g_gl_sprite_subpx_y;
+                }
+                float dx1 = dx0 + draw_w * (float)scale;
+                float dy1 = dy0 + (float)(h * scale);
+
+                float tr = 1.0f, tg = 1.0f, tb = 1.0f, ta = 1.0f;
+                int spr_mode = 0;
+                if (flags & 0x01u) {
+                    unpack_4k(tint_val, &tr, &tg, &tb);
+                    spr_mode = has_mask ? 1 : 2;
+                } else if (flags & 0x10u) {
+                    uint32_t tbl = mem_r32(rend + 0x268u);
+                    if (tbl) {
+                        uint16_t mapped = mem_r16(tbl + ((alpha_lv << 12) | 0x0FFFu) * 2u);
+                        ta = (float)((mapped >> 8) & 0xFu) / 15.0f;
+                    } else {
+                        ta = (float)(15u - alpha_lv) / 15.0f;
+                    }
+                }
+                batch_flush();
+                draw_tex_quad(tex, dx0, dy0, dx1, dy1, 0.0f, 0.0f, u_max, 1.0f,
+                              tr, tg, tb, ta, spr_mode);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    batch_flush();
+
+    /* 3. Fade post-process */
+    if (fx.fade_active && fx.fade_alpha > 0.001f) {
+        glDisable(GL_SCISSOR_TEST);
+        float c = fx.fade_white ? 1.0f : 0.0f;
+        ColorVert q[4] = {
+            { s_proj_l, s_proj_t, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f },
+            { s_proj_r, s_proj_t, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f },
+            { s_proj_r, s_proj_b, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f },
+            { s_proj_l, s_proj_b, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f },
+        };
+        batch_tri(q[0], q[1], q[2], false);
+        batch_tri(q[0], q[2], q[3], false);
+        batch_flush();
+    }
+
+    /* 4. Resolve MSAA -> texture FBO */
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_msaa);
+    p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fbo_resolve);
+    p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, s_fb_w, s_fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    static bool s_checked_err = false;
+    if (!s_checked_err) {
+        GLenum err = glGetError();
+        if (err != GL_NO_ERROR) fprintf(stderr, "[GL WARN] first frame glGetError() = 0x%X\n", err);
+        s_checked_err = true;
+    }
+
+    g_rt.gl_frame_ready = true;
+    s_clear_override = false;
+    if (!g_interp_subframe) {
+        g_rt.frame_count++;
+        g_rt.frame_dirty = true;
+    }
+    return true;
+}
+
+/* ================= Presentation & Screenshot ================= */
+void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use_gl_frame) {
+    if (!s_ready) return;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, win_w, win_h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    if (use_gl_frame) {
+        p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_resolve);
+        p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, win_w, win_h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    } else if (sw_rgba) {
+        glBindTexture(GL_TEXTURE_2D, s_tex_sw);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SCREEN_W, SCREEN_H, GL_BGRA, GL_UNSIGNED_BYTE, sw_rgba);
+        float old_l = s_proj_l, old_r = s_proj_r, old_t = s_proj_t, old_b = s_proj_b;
+        float aspect = (float)win_w / (float)(win_h > 0 ? win_h : 1);
+        float half_w = aspect * (float)SCREEN_H * 0.5f;
+        s_proj_l = 88.0f - half_w;
+        s_proj_r = 88.0f + half_w;
+        s_proj_t = 0.0f;
+        s_proj_b = (float)SCREEN_H;
+        draw_tex_quad(s_tex_sw, 0.0f, 0.0f, (float)SCREEN_W, (float)SCREEN_H,
+                      0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0);
+        s_proj_l = old_l; s_proj_r = old_r; s_proj_t = old_t; s_proj_b = old_b;
+    }
+}
+
+bool gl_renderer_dump_ppm(const char *path) {
+    if (!s_ready || !s_fbo_resolve) return false;
+    uint8_t *buf = (uint8_t *)malloc((size_t)(s_fb_w * s_fb_h) * 3u);
+    if (!buf) return false;
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_resolve);
+    glFinish();
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, s_fb_w, s_fb_h, GL_RGB, GL_UNSIGNED_BYTE, buf);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    FILE *f = fopen(path, "wb");
+    if (!f) { free(buf); return false; }
+    fprintf(f, "P6\n%d %d\n255\n", s_fb_w, s_fb_h);
+    size_t row_bytes = (size_t)s_fb_w * 3u;
+    for (int y = s_fb_h - 1; y >= 0; y--) {
+        fwrite(buf + (size_t)y * row_bytes, 1, row_bytes, f);
+    }
+    fclose(f);
+    free(buf);
+    return true;
+}

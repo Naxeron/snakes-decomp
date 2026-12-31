@@ -1,0 +1,24 @@
+# Original N-Gage game binaries and assets (user-supplied)
+apps/
+
+# Reference SDKs, firmware dumps, and external repositories
+data/
+refs/
+EKA2L1/
+
+# Build outputs, Python virtualenv, and personal save data
+build/
+.venv/
+saves/
+
+# Analysis captures & disassembly dumps (keep golden MD5 manifest for verify_parity.py)
+analysis/*
+!analysis/golden_baseline.json
+
+# Python, compiler, and editor artifacts
+__pycache__/
+*.py[cod]
+*.o
+*.ppm
+*.wav
+.DS_Store

@@ -1,0 +1,662 @@
+#include <SDL3/SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "runtime/cpu.h"
+#include "runtime/mem.h"
+#include "runtime/symbian.h"
+#include "runtime/hle.h"
+#include "runtime/hooks.h"
+#include "runtime/interp.h"
+#include "renderer/gl_renderer.h"
+#include "audio/audio_hq.h"
+
+/* Key entry points discovered in 6r45_1.app */
+#define VMA_NEW_APPLICATION 0x1008A1E8u
+
+static SDL_AudioStream *s_audio_stream = NULL;
+static int s_audio_rate = 0;
+static int s_audio_ch = 0;
+static FILE *s_wav_file = NULL;
+static uint32_t s_wav_bytes = 0;
+static int s_wav_rate = 8000;
+static int s_wav_ch = 1;
+
+/* ================= SDL3 Gamepad State ================= */
+#define MAX_GAMEPADS 4
+static SDL_Gamepad *s_gamepads[MAX_GAMEPADS];
+static bool s_stick_dir[4] = { false, false, false, false }; /* Left, Right, Up, Down */
+static bool s_trig_state[2] = { false, false };              /* LT, RT */
+
+static void gamepad_open(SDL_JoystickID jid) {
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (s_gamepads[i] && SDL_GetGamepadID(s_gamepads[i]) == jid) return;
+    }
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (!s_gamepads[i]) {
+            s_gamepads[i] = SDL_OpenGamepad(jid);
+            if (s_gamepads[i]) {
+                fprintf(stderr, "[INPUT] Gamepad connected: %s\n", SDL_GetGamepadName(s_gamepads[i]));
+            }
+            return;
+        }
+    }
+}
+
+static void gamepad_close(SDL_JoystickID jid) {
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (s_gamepads[i] && SDL_GetGamepadID(s_gamepads[i]) == jid) {
+            fprintf(stderr, "[INPUT] Gamepad disconnected: %s\n", SDL_GetGamepadName(s_gamepads[i]));
+            SDL_CloseGamepad(s_gamepads[i]);
+            s_gamepads[i] = NULL;
+            return;
+        }
+    }
+}
+
+static void gamepad_scan_initial(void) {
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    if (ids) {
+        for (int i = 0; i < count; i++) gamepad_open(ids[i]);
+        SDL_free(ids);
+    }
+}
+
+static void gamepad_shutdown(void) {
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (s_gamepads[i]) { SDL_CloseGamepad(s_gamepads[i]); s_gamepads[i] = NULL; }
+    }
+}
+
+static bool map_gamepad_button(SDL_GamepadButton btn, int *out_scan, int *out_key) {
+    switch (btn) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:       *out_scan = 16;  *out_key = 0xF809; return true;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:     *out_scan = 17;  *out_key = 0xF80A; return true;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:     *out_scan = 14;  *out_key = 0xF807; return true;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:    *out_scan = 15;  *out_key = 0xF808; return true;
+        case SDL_GAMEPAD_BUTTON_SOUTH:         *out_scan = 167; *out_key = 0xF845; return true; /* A / Cross -> Select */
+        case SDL_GAMEPAD_BUTTON_EAST:          *out_scan = 165; *out_key = 0xF843; return true; /* B / Circle -> Back/Pause */
+        case SDL_GAMEPAD_BUTTON_WEST:          *out_scan = '5'; *out_key = '5';    return true; /* X / Square -> Boost */
+        case SDL_GAMEPAD_BUTTON_NORTH:         *out_scan = '7'; *out_key = '7';    return true; /* Y / Triangle -> Secondary */
+        case SDL_GAMEPAD_BUTTON_START:         *out_scan = 165; *out_key = 0xF843; return true; /* Start -> Pause */
+        case SDL_GAMEPAD_BUTTON_BACK:          *out_scan = 164; *out_key = 0xF842; return true; /* Back -> Left Softkey */
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: *out_scan = 164; *out_key = 0xF842; return true; /* LB -> Left Softkey */
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:*out_scan = 165; *out_key = 0xF843; return true; /* RB -> Right Softkey */
+        default: return false;
+    }
+}
+
+static void gamepad_handle_axis(Cpu *cpu, SDL_GamepadAxis axis, int16_t value) {
+    const int16_t thresh_on  = 14000; /* ~43% tilt */
+    const int16_t thresh_off = 10000; /* ~31% hysteresis */
+    static const int dir_scan[4] = { 14, 15, 16, 17 };
+    static const int dir_key[4]  = { 0xF807, 0xF808, 0xF809, 0xF80A };
+
+    if (axis == SDL_GAMEPAD_AXIS_LEFTX || axis == SDL_GAMEPAD_AXIS_LEFTY) {
+        int neg_i = (axis == SDL_GAMEPAD_AXIS_LEFTX) ? 0 : 2;
+        int pos_i = neg_i + 1;
+        bool want_neg = s_stick_dir[neg_i] ? (value < -thresh_off) : (value < -thresh_on);
+        bool want_pos = s_stick_dir[pos_i] ? (value >  thresh_off) : (value >  thresh_on);
+        if (want_neg != s_stick_dir[neg_i]) {
+            s_stick_dir[neg_i] = want_neg;
+            rt_send_key(cpu, dir_scan[neg_i], dir_key[neg_i], want_neg ? 3 : 2);
+            if (want_neg) rt_send_key(cpu, dir_scan[neg_i], dir_key[neg_i], 1);
+        }
+        if (want_pos != s_stick_dir[pos_i]) {
+            s_stick_dir[pos_i] = want_pos;
+            rt_send_key(cpu, dir_scan[pos_i], dir_key[pos_i], want_pos ? 3 : 2);
+            if (want_pos) rt_send_key(cpu, dir_scan[pos_i], dir_key[pos_i], 1);
+        }
+    } else if (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+        int ti = (axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) ? 1 : 0;
+        int sc = (ti == 1) ? '5' : '7';
+        bool want = s_trig_state[ti] ? (value > 6000) : (value > 11000);
+        if (want != s_trig_state[ti]) {
+            s_trig_state[ti] = want;
+            rt_send_key(cpu, sc, sc, want ? 3 : 2);
+            if (want) rt_send_key(cpu, sc, sc, 1);
+        }
+    }
+}
+
+/* ================= WAV & SDL3 Audio ================= */
+static void wav_open(const char *path) {
+    s_wav_file = fopen(path, "wb");
+    if (!s_wav_file) return;
+    uint8_t hdr[44] = {0};
+    fwrite(hdr, 1, 44, s_wav_file);
+    s_wav_bytes = 0;
+}
+
+static void wav_on_pcm(const int16_t *samples, int num_bytes, int rate, int ch) {
+    if (!s_wav_file || num_bytes <= 0) return;
+    if (g_cfg.hq_audio && ch == 1) {
+        static int16_t hq_buf[16384 * 2];
+        int frames = audio_hq_process(samples, num_bytes / 2, rate, hq_buf, 16384);
+        s_wav_rate = AUDIO_HQ_RATE;
+        s_wav_ch = AUDIO_HQ_CH;
+        int out_bytes = frames * AUDIO_HQ_CH * 2;
+        fwrite(hq_buf, 1, (size_t)out_bytes, s_wav_file);
+        s_wav_bytes += (uint32_t)out_bytes;
+        return;
+    }
+    s_wav_rate = rate;
+    s_wav_ch = ch;
+    fwrite(samples, 1, (size_t)num_bytes, s_wav_file);
+    s_wav_bytes += (uint32_t)num_bytes;
+}
+
+static void wav_close(void) {
+    if (!s_wav_file) return;
+    uint32_t riff_sz = 36 + s_wav_bytes;
+    uint16_t fmt = 1, ch = (uint16_t)s_wav_ch, bps = 16;
+    uint32_t sr = (uint32_t)s_wav_rate;
+    uint32_t br = sr * ch * 2;
+    uint16_t ba = (uint16_t)(ch * 2);
+    uint32_t fmt_sz = 16;
+    fseek(s_wav_file, 0, SEEK_SET);
+    fwrite("RIFF", 1, 4, s_wav_file); fwrite(&riff_sz, 4, 1, s_wav_file);
+    fwrite("WAVEfmt ", 1, 8, s_wav_file); fwrite(&fmt_sz, 4, 1, s_wav_file);
+    fwrite(&fmt, 2, 1, s_wav_file); fwrite(&ch, 2, 1, s_wav_file);
+    fwrite(&sr, 4, 1, s_wav_file); fwrite(&br, 4, 1, s_wav_file);
+    fwrite(&ba, 2, 1, s_wav_file); fwrite(&bps, 2, 1, s_wav_file);
+    fwrite("data", 1, 4, s_wav_file); fwrite(&s_wav_bytes, 4, 1, s_wav_file);
+    fclose(s_wav_file);
+    s_wav_file = NULL;
+    fprintf(stderr, "[WAV] wrote %u bytes (%d Hz, %d ch, %.2fs)\n",
+            s_wav_bytes, s_wav_rate, s_wav_ch, (double)s_wav_bytes / (double)(s_wav_rate * s_wav_ch * 2));
+}
+
+static void sdl_on_pcm(const int16_t *samples, int num_bytes, int rate, int ch) {
+    int out_rate = (g_cfg.hq_audio && ch == 1) ? AUDIO_HQ_RATE : rate;
+    int out_ch   = (g_cfg.hq_audio && ch == 1) ? AUDIO_HQ_CH   : ch;
+
+    if (!s_audio_stream || out_rate != s_audio_rate || out_ch != s_audio_ch) {
+        if (s_audio_stream) SDL_DestroyAudioStream(s_audio_stream);
+        SDL_AudioSpec spec = { SDL_AUDIO_S16, out_ch, out_rate };
+        s_audio_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+        if (s_audio_stream) {
+            SDL_ResumeAudioStreamDevice(s_audio_stream);
+            s_audio_rate = out_rate;
+            s_audio_ch = out_ch;
+        }
+    }
+    if (!s_audio_stream || num_bytes <= 0) return;
+
+    if (g_cfg.hq_audio && ch == 1) {
+        static int16_t hq_buf[16384 * 2];
+        int frames = audio_hq_process(samples, num_bytes / 2, rate, hq_buf, 16384);
+        if (frames > 0) {
+            SDL_PutAudioStreamData(s_audio_stream, hq_buf, frames * AUDIO_HQ_CH * 2);
+        }
+    } else {
+        SDL_PutAudioStreamData(s_audio_stream, samples, num_bytes);
+    }
+}
+
+static bool sdl_can_accept_pcm(void) {
+    if (!s_audio_stream) return true;
+    int sr = s_audio_rate > 0 ? s_audio_rate : 8000;
+    int ch = s_audio_ch > 0 ? s_audio_ch : 1;
+    int target = (sr * ch * 2) / 10;
+    return SDL_GetAudioStreamQueued(s_audio_stream) < target;
+}
+
+static void update_window_title(SDL_Window *win) {
+    char title[256];
+    snprintf(title, sizeof(title),
+             "Snakes HD  |  F5:%s  F6:%s  F7:%s  F8:%s  F9:%s  F10:%s  F11:Full",
+             g_cfg.hd_renderer  ? "HD-GL"   : "Orig-SW",
+             g_cfg.widescreen   ? "16:9"    : "4:5",
+             g_cfg.hq_audio     ? "44kHz"   : "8kHz",
+             g_cfg.hd_font      ? "HD-Font"  : "Px-Font",
+             g_cfg.interp_60fps ? "High-FPS" : "21FPS",
+             g_cfg.hd_fog       ? "Fog"      : "NoFog");
+    SDL_SetWindowTitle(win, title);
+}
+
+/* Map SDL scancodes to Symbian S60 / N-Gage scan codes & key codes */
+static bool map_sdl_key(SDL_Scancode sc, int *out_scan, int *out_key) {
+    switch (sc) {
+        case SDL_SCANCODE_UP:
+        case SDL_SCANCODE_W:      *out_scan = 16;  *out_key = 0xF809; return true;
+        case SDL_SCANCODE_DOWN:
+        case SDL_SCANCODE_S:      *out_scan = 17;  *out_key = 0xF80A; return true;
+        case SDL_SCANCODE_LEFT:
+        case SDL_SCANCODE_A:      *out_scan = 14;  *out_key = 0xF807; return true;
+        case SDL_SCANCODE_RIGHT:
+        case SDL_SCANCODE_D:      *out_scan = 15;  *out_key = 0xF808; return true;
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_SPACE:  *out_scan = 167; *out_key = 0xF845; return true;
+        case SDL_SCANCODE_Z:
+        case SDL_SCANCODE_5:      *out_scan = '5'; *out_key = '5';    return true;
+        case SDL_SCANCODE_X:
+        case SDL_SCANCODE_7:      *out_scan = '7'; *out_key = '7';    return true;
+        case SDL_SCANCODE_Q:
+        case SDL_SCANCODE_F1:     *out_scan = 164; *out_key = 0xF842; return true;
+        case SDL_SCANCODE_E:
+        case SDL_SCANCODE_ESCAPE:
+        case SDL_SCANCODE_F2:     *out_scan = 165; *out_key = 0xF843; return true;
+        case SDL_SCANCODE_BACKSPACE: *out_scan = 1; *out_key = 8;     return true;
+        case SDL_SCANCODE_MINUS:  *out_scan = 42;  *out_key = '*';    return true;
+        case SDL_SCANCODE_EQUALS: *out_scan = 127; *out_key = '#';    return true;
+        case SDL_SCANCODE_0:      *out_scan = '0'; *out_key = '0';    return true;
+        case SDL_SCANCODE_1:      *out_scan = '1'; *out_key = '1';    return true;
+        case SDL_SCANCODE_2:      *out_scan = '2'; *out_key = '2';    return true;
+        case SDL_SCANCODE_3:      *out_scan = '3'; *out_key = '3';    return true;
+        case SDL_SCANCODE_4:      *out_scan = '4'; *out_key = '4';    return true;
+        case SDL_SCANCODE_6:      *out_scan = '6'; *out_key = '6';    return true;
+        case SDL_SCANCODE_8:      *out_scan = '8'; *out_key = '8';    return true;
+        case SDL_SCANCODE_9:      *out_scan = '9'; *out_key = '9';    return true;
+        default: return false;
+    }
+}
+
+static bool boot_symbian_app(Cpu *cpu) {
+    memset(cpu, 0, sizeof(*cpu));
+    cpu->r[13] = GUEST_STACK_TOP;
+
+    fprintf(stderr, "[BOOT] Calling NewApplication() @ 0x%08X...\n", VMA_NEW_APPLICATION);
+    uint32_t app = guest_call(cpu, VMA_NEW_APPLICATION, 0, 0, 0, 0);
+    fprintf(stderr, "[BOOT] CSnakesApplication = 0x%08X (vtbl=0x%08X)\n", app, mem_r32(app));
+    g_rt.app_addr = app;
+
+    fprintf(stderr, "[BOOT] Calling CSnakesApplication::CreateDocumentL()...\n");
+    uint32_t doc = guest_vcall(cpu, app, 56, 0, 0, 0);
+    fprintf(stderr, "[BOOT] CSnakesDocument = 0x%08X (vtbl=0x%08X)\n", doc, mem_r32(doc));
+    g_rt.doc_addr = doc;
+
+    fprintf(stderr, "[BOOT] Calling CSnakesDocument::CreateAppUiL()...\n");
+    uint32_t appui = guest_vcall(cpu, doc, 76, 0, 0, 0);
+    fprintf(stderr, "[BOOT] CSnakesAppUi = 0x%08X (vtbl=0x%08X)\n", appui, mem_r32(appui));
+    g_rt.appui_addr = appui;
+    mem_w32(g_rt.coe_env_addr + 0x18, appui);
+
+    fprintf(stderr, "[BOOT] Calling CSnakesAppUi::ConstructL()...\n");
+    guest_vcall(cpu, appui, 60, 0, 0, 0);
+    fprintf(stderr, "[BOOT] ConstructL() succeeded! Active objects registered: %d\n", g_rt.num_actives);
+
+    fprintf(stderr, "[BOOT] Calling CSnakesAppUi::HandleForegroundEventL(ETrue)...\n");
+    guest_vcall(cpu, appui, 36, 1, 0, 0);
+    return true;
+}
+
+static bool file_exists(const char *path) {
+    return access(path, R_OK) == 0;
+}
+
+static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app_sz,
+                         char *save_out, size_t save_sz) {
+    if (explicit_app_dir) {
+        snprintf(app_out, app_sz, "%s", explicit_app_dir);
+        snprintf(save_out, save_sz, "saves");
+        return;
+    }
+    char probe[600];
+    if (file_exists("apps/6r45_1/6r45_1.app")) {
+        snprintf(app_out, app_sz, "apps/6r45_1");
+        snprintf(save_out, save_sz, "saves");
+        return;
+    }
+    if (file_exists("../apps/6r45_1/6r45_1.app")) {
+        snprintf(app_out, app_sz, "../apps/6r45_1");
+        snprintf(save_out, save_sz, "../saves");
+        return;
+    }
+    char exe[512];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            snprintf(probe, sizeof(probe), "%s/apps/6r45_1/6r45_1.app", exe);
+            if (file_exists(probe)) {
+                snprintf(app_out, app_sz, "%s/apps/6r45_1", exe);
+                snprintf(save_out, save_sz, "%s/saves", exe);
+                return;
+            }
+            snprintf(probe, sizeof(probe), "%s/../apps/6r45_1/6r45_1.app", exe);
+            if (file_exists(probe)) {
+                snprintf(app_out, app_sz, "%s/../apps/6r45_1", exe);
+                snprintf(save_out, save_sz, "%s/../saves", exe);
+                return;
+            }
+        }
+    }
+    snprintf(app_out, app_sz, "apps/6r45_1");
+    snprintf(save_out, save_sz, "saves");
+}
+
+static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GLContext ctx = SDL_GL_CreateContext(win);
+    if (!ctx) {
+        fprintf(stderr, "[GL] SDL_GL_CreateContext failed: %s\n", SDL_GetError());
+        return NULL;
+    }
+    SDL_GL_MakeCurrent(win, ctx);
+    if (vsync) {
+        /* Try adaptive VSync first, fall back to standard VSync */
+        if (!SDL_GL_SetSwapInterval(-1)) {
+            SDL_GL_SetSwapInterval(1);
+        }
+    } else {
+        SDL_GL_SetSwapInterval(0);
+    }
+    return ctx;
+}
+
+int main(int argc, char **argv) {
+    const char *explicit_app_dir = NULL;
+    const char *explicit_save_dir = NULL;
+    const char *wav_path = NULL;
+    const char *script_arg = NULL;
+    int headless_steps = 0;
+    int gl_headless = 0;
+    int demo_keys = 0;
+    int trace = 0;
+    bool vsync = true;
+
+    hooks_init_defaults();
+    interp_reset();
+    audio_hq_reset();
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--headless") == 0 && i + 1 < argc) {
+            headless_steps = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--gl-headless") == 0) {
+            gl_headless = 1;
+        } else if (strcmp(argv[i], "--software") == 0) {
+            g_cfg.hd_renderer = false;
+        } else if (strcmp(argv[i], "--no-widescreen") == 0) {
+            g_cfg.widescreen = false;
+        } else if (strcmp(argv[i], "--raw-audio") == 0) {
+            g_cfg.hq_audio = false;
+        } else if (strcmp(argv[i], "--pixel-font") == 0) {
+            g_cfg.hd_font = false;
+        } else if (strcmp(argv[i], "--no-interp") == 0 || strcmp(argv[i], "--no-high-fps") == 0) {
+            g_cfg.interp_60fps = false;
+        } else if (strcmp(argv[i], "--no-fog") == 0) {
+            g_cfg.hd_fog = false;
+        } else if (strcmp(argv[i], "--no-vsync") == 0) {
+            vsync = false;
+        } else if (strcmp(argv[i], "--demo") == 0) {
+            demo_keys = 1;
+        } else if (strcmp(argv[i], "--dl-stats") == 0) {
+            g_cfg.dump_dl_stats = true;
+        } else if (strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
+            script_arg = argv[++i];
+        } else if (strcmp(argv[i], "--dump-wav") == 0 && i + 1 < argc) {
+            wav_path = argv[++i];
+        } else if (strcmp(argv[i], "--trace") == 0) {
+            trace = 1;
+        } else if (strcmp(argv[i], "--trace-all") == 0) {
+            trace = 2;
+        } else if (strcmp(argv[i], "--app-dir") == 0 && i + 1 < argc) {
+            explicit_app_dir = argv[++i];
+        } else if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) {
+            explicit_save_dir = argv[++i];
+        }
+    }
+
+    char app_dir[512], save_dir[512], app_path[600];
+    resolve_dirs(explicit_app_dir, app_dir, sizeof(app_dir), save_dir, sizeof(save_dir));
+    if (explicit_save_dir) snprintf(save_dir, sizeof(save_dir), "%s", explicit_save_dir);
+    snprintf(app_path, sizeof(app_path), "%s/6r45_1.app", app_dir);
+    if (!mem_init(app_path)) return 1;
+    hle_init(app_dir, save_dir);
+    g_rt.trace_hle = trace;
+
+    Cpu cpu;
+    if (headless_steps > 0) {
+        SDL_Window *hwin = NULL;
+        SDL_GLContext hctx = NULL;
+        if (gl_headless && g_cfg.hd_renderer) {
+            if (SDL_Init(SDL_INIT_VIDEO)) {
+                /* 1280x720 = true 16:9 widescreen capture! */
+                hwin = SDL_CreateWindow("Snakes Headless GL", 1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+                if (hwin) {
+                    hctx = create_gl_context(hwin, false);
+                    if (hctx) gl_renderer_init(1280, 720);
+                }
+            }
+        }
+        if (wav_path) {
+            wav_open(wav_path);
+            g_rt.audio.on_pcm = wav_on_pcm;
+        }
+        g_rt.use_virtual_time = true;
+        g_rt.virtual_time_us = 1000000ull;
+        boot_symbian_app(&cpu);
+
+        struct { int step; int scan; } script[64];
+        int nscript = 0;
+        if (script_arg) {
+            const char *p = script_arg;
+            while (*p && nscript < 64) {
+                int st = 0, sc = 0;
+                if (sscanf(p, "%d:%d", &st, &sc) == 2) {
+                    script[nscript].step = st;
+                    script[nscript].scan = sc;
+                    nscript++;
+                }
+                const char *c = strchr(p, ',');
+                if (!c) break;
+                p = c + 1;
+            }
+        }
+
+        for (int step = 0; step < headless_steps && !g_rt.quit_requested; step++) {
+            for (int k = 0; k < nscript; k++) {
+                if (step == script[k].step) {
+                    fprintf(stderr, "[SCRIPT] step=%d press scan=%d\n", step, script[k].scan);
+                    rt_send_key(&cpu, script[k].scan, script[k].scan, 3);
+                } else if (step == script[k].step + 2) {
+                    rt_send_key(&cpu, script[k].scan, script[k].scan, 2);
+                }
+            }
+            if (demo_keys) {
+                if (step == 950 || step == 1080 || step == 1200 || step == 1320 || step == 1440) {
+                    fprintf(stderr, "[DEMO] step=%d press SELECT (167)\n", step);
+                    rt_send_key(&cpu, 167, 0xF845, 3);
+                } else if (step == 953 || step == 1083 || step == 1203 || step == 1323 || step == 1443) {
+                    rt_send_key(&cpu, 167, 0xF845, 2);
+                } else if (step == 1560 || step == 1620) {
+                    fprintf(stderr, "[DEMO] step=%d press LEFT (14)\n", step);
+                    rt_send_key(&cpu, 14, 0xF807, 3);
+                } else if (step == 1563 || step == 1623) {
+                    rt_send_key(&cpu, 14, 0xF807, 2);
+                } else if (step == 1720) {
+                    fprintf(stderr, "[DEMO] step=%d press BOOST ('5')\n", step);
+                    rt_send_key(&cpu, '5', '5', 3);
+                } else if (step == 1735) {
+                    rt_send_key(&cpu, '5', '5', 2);
+                } else if (step == 1800) {
+                    fprintf(stderr, "[DEMO] step=%d press PAUSE (165)\n", step);
+                    rt_send_key(&cpu, 165, 0xF843, 3);
+                } else if (step == 1803) {
+                    rt_send_key(&cpu, 165, 0xF843, 2);
+                }
+            }
+            g_rt.virtual_time_us += 33333ull;
+            rt_pump_actives(&cpu);
+            if (g_rt.frame_dirty && (step >= 900 ? (step % 40 == 0) : (step % 150 == 0))) {
+                char fn[256];
+                snprintf(fn, sizeof(fn), "analysis/%s_%04d.ppm",
+                         (gl_headless && gl_renderer_is_ready()) ? "hd" : "frame", step);
+                if (gl_headless && gl_renderer_is_ready() && g_rt.gl_frame_ready) {
+                    gl_renderer_dump_ppm(fn);
+                    /* Dump true 3D interpolated sub-frames at t=0.0, 0.5, 1.0 for visual inspection */
+                    if ((step == 1640 || step == 1760) && interp_has_snapshot()) {
+                        char sfn[256];
+                        interp_render_frame(&cpu, 0.0f);
+                        snprintf(sfn, sizeof(sfn), "analysis/hd_%04d_t00.ppm", step);
+                        gl_renderer_dump_ppm(sfn);
+                        interp_render_frame(&cpu, 0.5f);
+                        snprintf(sfn, sizeof(sfn), "analysis/hd_%04d_t05.ppm", step);
+                        gl_renderer_dump_ppm(sfn);
+                        interp_render_frame(&cpu, 1.0f);
+                        snprintf(sfn, sizeof(sfn), "analysis/hd_%04d_t10.ppm", step);
+                        gl_renderer_dump_ppm(sfn);
+                    }
+                } else {
+                    rt_dump_ppm(fn);
+                }
+                fprintf(stderr, "[HEADLESS] step=%d frames=%llu pcm_bytes=%llu -> %s\n",
+                        step, (unsigned long long)g_rt.frame_count,
+                        (unsigned long long)g_rt.audio.total_pcm_bytes, fn);
+                g_rt.frame_dirty = false;
+            }
+        }
+        wav_close();
+        hooks_print_stats();
+        fprintf(stderr, "[HEADLESS] done! steps=%d total_frames=%llu total_pcm=%llu total_calls=%llu\n",
+                headless_steps, (unsigned long long)g_rt.frame_count,
+                (unsigned long long)g_rt.audio.total_pcm_bytes, (unsigned long long)cpu.calls);
+        if (gl_renderer_is_ready()) gl_renderer_shutdown();
+        if (hctx) SDL_GL_DestroyContext(hctx);
+        if (hwin) SDL_DestroyWindow(hwin);
+        if (hwin) SDL_Quit();
+        mem_shutdown();
+        return 0;
+    }
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+        fprintf(stderr, "[SDL] Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    int init_w = g_cfg.widescreen ? 1280 : (SCREEN_W * 4);
+    int init_h = g_cfg.widescreen ? 720  : (SCREEN_H * 4);
+    SDL_Window *win = SDL_CreateWindow("Snakes HD", init_w, init_h, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    if (!win) {
+        fprintf(stderr, "[SDL] CreateWindow failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_GLContext glctx = create_gl_context(win, vsync);
+    int draw_w = init_w, draw_h = init_h;
+    SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
+    if (!glctx || !gl_renderer_init(draw_w, draw_h)) {
+        fprintf(stderr, "[GL] OpenGL 3.3 init failed, falling back to software mode\n");
+        g_cfg.hd_renderer = false;
+    }
+    update_window_title(win);
+    gamepad_scan_initial();
+
+    g_rt.audio.on_pcm = sdl_on_pcm;
+    g_rt.audio.can_accept_pcm = sdl_can_accept_pcm;
+    boot_symbian_app(&cpu);
+
+    bool is_fullscreen = false;
+    while (!g_rt.quit_requested) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_EVENT_QUIT) {
+                g_rt.quit_requested = true;
+            } else if (ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+                SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
+                gl_renderer_resize(draw_w, draw_h);
+                g_rt.frame_dirty = true;
+            } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
+                gamepad_open(ev.gdevice.which);
+            } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                gamepad_close(ev.gdevice.which);
+            } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+                int sc, kc;
+                if (map_gamepad_button((SDL_GamepadButton)ev.gbutton.button, &sc, &kc)) {
+                    if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                        rt_send_key(&cpu, sc, kc, 3);
+                        rt_send_key(&cpu, sc, kc, 1);
+                    } else {
+                        rt_send_key(&cpu, sc, kc, 2);
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+                gamepad_handle_axis(&cpu, (SDL_GamepadAxis)ev.gaxis.axis, ev.gaxis.value);
+            } else if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
+                if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                    if (ev.key.scancode == SDL_SCANCODE_F5) {
+                        g_cfg.hd_renderer = !g_cfg.hd_renderer;
+                        interp_reset();
+                        update_window_title(win);
+                        continue;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F6) {
+                        g_cfg.widescreen = !g_cfg.widescreen;
+                        update_window_title(win);
+                        continue;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F7) {
+                        g_cfg.hq_audio = !g_cfg.hq_audio;
+                        audio_hq_reset();
+                        update_window_title(win);
+                        continue;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F8) {
+                        g_cfg.hd_font = !g_cfg.hd_font;
+                        update_window_title(win);
+                        continue;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F9) {
+                        g_cfg.interp_60fps = !g_cfg.interp_60fps;
+                        interp_reset();
+                        update_window_title(win);
+                        continue;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F10) {
+                        g_cfg.hd_fog = !g_cfg.hd_fog;
+                        update_window_title(win);
+                        continue;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F11 ||
+                               (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
+                        is_fullscreen = !is_fullscreen;
+                        SDL_SetWindowFullscreen(win, is_fullscreen);
+                        continue;
+                    }
+                }
+                int sc, kc;
+                if (map_sdl_key(ev.key.scancode, &sc, &kc)) {
+                    if (ev.type == SDL_EVENT_KEY_DOWN) {
+                        if (!ev.key.repeat) rt_send_key(&cpu, sc, kc, 3);
+                        rt_send_key(&cpu, sc, kc, 1);
+                    } else {
+                        rt_send_key(&cpu, sc, kc, 2);
+                    }
+                }
+            }
+        }
+
+        rt_pump_actives(&cpu);
+        rt_drain_ready_actives(&cpu);
+
+        if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_can_render()) {
+            /* True 3D engine-level high-FPS (60/120/144+ Hz VSync-paced) */
+            SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
+            gl_renderer_resize(draw_w, draw_h);
+            interp_render_frame(&cpu, interp_compute_alpha(rt_now_us()));
+            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, true);
+            SDL_GL_SwapWindow(win);
+            g_rt.frame_dirty = false;
+        } else if (g_rt.frame_dirty) {
+            SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
+            gl_renderer_resize(draw_w, draw_h);
+            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, g_rt.gl_frame_ready);
+            SDL_GL_SwapWindow(win);
+            g_rt.frame_dirty = false;
+            g_rt.gl_frame_ready = false;
+        } else {
+            SDL_Delay(2);
+        }
+    }
+
+    gamepad_shutdown();
+    if (s_audio_stream) SDL_DestroyAudioStream(s_audio_stream);
+    gl_renderer_shutdown();
+    if (glctx) SDL_GL_DestroyContext(glctx);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    mem_shutdown();
+    return 0;
+}
