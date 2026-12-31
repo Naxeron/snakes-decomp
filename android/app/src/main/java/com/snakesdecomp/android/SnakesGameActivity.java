@@ -237,6 +237,13 @@ public final class SnakesGameActivity extends SDLActivity
     @Override
     protected void onResume() {
         super.onResume();
+        applyImmersiveMode();
+        if (mLayout != null) {
+            mLayout.requestApplyInsets();
+        }
+        if (touchOverlay != null) {
+            touchOverlay.forceResyncLayout();
+        }
         startHapticPolling();
     }
 

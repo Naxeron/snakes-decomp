@@ -1684,6 +1684,21 @@ void interp_reset(void) {
     g_gl_sprite_subpx_y = 0.0f;
 }
 
+void interp_reset_timing(void) {
+    memset(&s_vis_cam, 0, sizeof(s_vis_cam));
+    s_has_prev          = false;
+    s_pending_tick_us   = 0;
+    s_pending_period_us = 46875ull;
+    s_ideal_tick_us     = 0;
+    s_period_us         = 46875ull;
+    g_interp_subframe   = false;
+    g_interp_alpha      = 1.0f;
+    g_gl_bg_spr_a       = 0u;
+    g_gl_bg_spr_b       = 0u;
+    g_gl_sprite_subpx_x = 0.0f;
+    g_gl_sprite_subpx_y = 0.0f;
+}
+
 bool interp_is_active(void) {
     return !g_rt.use_virtual_time && g_cfg.hd_renderer && g_cfg.interp_60fps && gl_renderer_is_ready();
 }

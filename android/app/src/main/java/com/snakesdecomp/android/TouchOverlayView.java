@@ -388,6 +388,19 @@ public final class TouchOverlayView extends View {
         recomputeLayout(w, h);
     }
 
+    public void forceResyncLayout() {
+        lastVpX = -1;
+        lastVpY = -1;
+        lastVpW = -1;
+        lastVpH = -1;
+        int w = getWidth();
+        int h = getHeight();
+        if (w > 0 && h > 0) {
+            recomputeLayout(w, h);
+            invalidate();
+        }
+    }
+
     private void recomputeLayout(int w, int h) {
         if (w <= 0 || h <= 0) return;
 

@@ -491,11 +491,15 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
     snprintf(save_out, save_sz, "saves");
 }
 
-static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
+static void set_gl_attributes(void) {
 #if defined(__ANDROID__) || defined(SNAKES_USE_GLES3)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
 #else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -503,15 +507,12 @@ static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
 #ifdef __APPLE__
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
 #endif
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 #endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GLContext ctx = SDL_GL_CreateContext(win);
-    if (!ctx) {
-        APP_LOG("[GL] SDL_GL_CreateContext failed: %s\n", SDL_GetError());
-        return NULL;
-    }
-    SDL_GL_MakeCurrent(win, ctx);
+}
+
+static void apply_gl_swap_interval(bool vsync) {
     if (vsync) {
         /* Try adaptive VSync first, fall back to standard VSync */
         if (!SDL_GL_SetSwapInterval(-1)) {
@@ -520,7 +521,111 @@ static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
     } else {
         SDL_GL_SetSwapInterval(0);
     }
+}
+
+static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
+    set_gl_attributes();
+    SDL_GLContext ctx = SDL_GL_CreateContext(win);
+    if (!ctx) {
+        APP_LOG("[GL] SDL_GL_CreateContext failed: %s\n", SDL_GetError());
+        return NULL;
+    }
+    SDL_GL_MakeCurrent(win, ctx);
+    apply_gl_swap_interval(vsync);
     return ctx;
+}
+
+/* Verify that the EGL/GL surface & context are bound and all GPU objects are alive.
+ * Handles Android app-switch EGLSurface recreation, EGL context loss (SDL_EVENT_RENDER_DEVICE_RESET),
+ * and SwapWindow failures without black-screening. */
+static bool ensure_gl_ready(SDL_Window *win, SDL_GLContext *p_glctx, void **p_last_surface,
+                            bool vsync, int vp_x, int vp_y, int vp_w, int vp_h,
+                            int *p_draw_w, int *p_draw_h,
+                            bool *p_need_rebind, bool *p_need_rebuild) {
+    bool context_replaced = *p_need_rebuild;
+    bool need_rebind = *p_need_rebind;
+
+#ifdef __ANDROID__
+    SDL_PropertiesID wprops = SDL_GetWindowProperties(win);
+    void *cur_native_win = SDL_GetPointerProperty(wprops, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+    void *cur_surface    = SDL_GetPointerProperty(wprops, SDL_PROP_WINDOW_ANDROID_SURFACE_POINTER, NULL);
+    if (!cur_native_win || !cur_surface) {
+        /* Android SurfaceView is currently destroyed; skip GL work until surfaceChanged recreates it */
+        *p_last_surface = NULL;
+        *p_need_rebind = true;
+        return false;
+    }
+    if (cur_surface != *p_last_surface) {
+        need_rebind = true;
+    }
+#else
+    (void)p_last_surface;
+#endif
+
+    SDL_GLContext cur_ctx = SDL_GL_GetCurrentContext();
+    SDL_Window   *cur_win = SDL_GL_GetCurrentWindow();
+
+    if (cur_ctx && cur_ctx != *p_glctx) {
+        APP_LOG("[GL] Detected replaced GL context (%p -> %p)\n", (void *)*p_glctx, (void *)cur_ctx);
+        *p_glctx = cur_ctx;
+        context_replaced = true;
+    }
+
+    if (!*p_glctx || !cur_ctx || cur_win != win) {
+        need_rebind = true;
+    }
+
+    if (need_rebind) {
+        /* Force unbind first so SDL_GL_MakeCurrent does not short-circuit if the underlying EGLSurface changed */
+        SDL_GL_MakeCurrent(win, NULL);
+        if (!*p_glctx || !SDL_GL_MakeCurrent(win, *p_glctx)) {
+            APP_LOG("[GL] MakeCurrent failed (%s); recreating GL context\n", SDL_GetError());
+            SDL_GLContext fresh = create_gl_context(win, vsync);
+            if (!fresh) {
+                APP_LOG("[GL] Failed to recreate GL context\n");
+                return false;
+            }
+            *p_glctx = fresh;
+            context_replaced = true;
+        } else {
+            apply_gl_swap_interval(vsync);
+        }
+#ifdef __ANDROID__
+        *p_last_surface = cur_surface;
+#endif
+    }
+
+    SDL_GetWindowSizeInPixels(win, p_draw_w, p_draw_h);
+    if (*p_draw_w <= 0 || *p_draw_h <= 0) {
+        return false;
+    }
+
+    int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= *p_draw_w && vp_h <= *p_draw_h) ? vp_w : *p_draw_w;
+    int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= *p_draw_w && vp_h <= *p_draw_h) ? vp_h : *p_draw_h;
+
+    if (context_replaced || ((need_rebind || !gl_renderer_is_ready()) && !gl_renderer_verify_context())) {
+        APP_LOG("[GL] Reinitializing renderer after context/surface reset (replaced=%d, fb=%dx%d, win=%dx%d)\n",
+                context_replaced ? 1 : 0, fb_w, fb_h, *p_draw_w, *p_draw_h);
+        if (context_replaced) {
+            gl_renderer_on_context_lost();
+        } else {
+            gl_renderer_shutdown();
+        }
+        if (!gl_renderer_init(fb_w, fb_h)) {
+            APP_LOG("[GL] Renderer reinit failed\n");
+            return false;
+        }
+        if (vp_w > 0 && vp_h > 0) {
+            gl_renderer_set_present_rect(vp_x, vp_y, vp_w, vp_h);
+        }
+        interp_reset_timing();
+        g_rt.frame_dirty = true;
+        g_rt.gl_frame_ready = false;
+    }
+
+    *p_need_rebind  = false;
+    *p_need_rebuild = false;
+    return true;
 }
 
 int main(int argc, char **argv) {
@@ -653,6 +758,7 @@ int main(int argc, char **argv) {
         SDL_GLContext hctx = NULL;
         if (gl_headless && g_cfg.hd_renderer) {
             if (SDL_Init(SDL_INIT_VIDEO)) {
+                set_gl_attributes();
                 /* 1280x720 = true 16:9 widescreen capture! */
                 hwin = SDL_CreateWindow("Snakes Headless GL", 1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
                 if (hwin) {
@@ -771,6 +877,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* Must set GL attributes BEFORE SDL_CreateWindow so Android's initial EGLSurface
+     * chooses the exact same EGLConfig that onNativeSurfaceChanged() picks on resume. */
+    set_gl_attributes();
+
     int init_w = g_cfg.widescreen ? 1280 : (SCREEN_W * 4);
     int init_h = g_cfg.widescreen ? 720  : (SCREEN_H * 4);
     SDL_WindowFlags win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
@@ -783,6 +893,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     SDL_GLContext glctx = create_gl_context(win, vsync);
+    void *last_egl_surface = NULL;
+#ifdef __ANDROID__
+    last_egl_surface = SDL_GetPointerProperty(
+        SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_SURFACE_POINTER, NULL);
+#endif
     int draw_w = init_w, draw_h = init_h;
     SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
 
@@ -811,6 +926,8 @@ int main(int argc, char **argv) {
     bool is_fullscreen = false;
     bool app_paused = false;
     bool prev_settings_paused = false;
+    bool need_gl_rebind = false;
+    bool need_gl_rebuild = false;
     while (!g_rt.quit_requested) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -824,25 +941,38 @@ int main(int argc, char **argv) {
                     }
                 }
                 /* Auto-pause active gameplay cleanly before backgrounding */
-                if ((android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0) {
+                if (!android_bridge_is_settings_paused() &&
+                    (android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0) {
                     rt_send_key(&cpu, 165, 0xF843, 3);
                     rt_send_key(&cpu, 165, 0xF843, 1);
                     rt_send_key(&cpu, 165, 0xF843, 2);
                 }
                 app_paused = true;
+                need_gl_rebind = true;
                 if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
+            } else if (ev.type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
+                app_paused = false;
+                need_gl_rebind = true;
             } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
                 app_paused = false;
+                need_gl_rebind = true;
                 if (s_audio_stream && !android_bridge_is_settings_paused()) {
                     SDL_ResumeAudioStreamDevice(s_audio_stream);
                 }
-                interp_reset();
+                interp_reset_timing();
                 g_rt.frame_dirty = true;
-            } else if (ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-                SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-                int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
-                int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
-                gl_renderer_resize(fb_w, fb_h);
+            } else if (ev.type == SDL_EVENT_RENDER_DEVICE_RESET || ev.type == SDL_EVENT_RENDER_TARGETS_RESET) {
+                APP_LOG("[GL] Received render reset event (type=0x%X)\n", ev.type);
+                need_gl_rebind = true;
+                need_gl_rebuild = true;
+                g_rt.frame_dirty = true;
+            } else if (ev.type == SDL_EVENT_WINDOW_RESTORED ||
+                       ev.type == SDL_EVENT_WINDOW_EXPOSED ||
+                       ev.type == SDL_EVENT_WINDOW_RESIZED ||
+                       ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+#ifdef __ANDROID__
+                need_gl_rebind = true;
+#endif
                 g_rt.frame_dirty = true;
             } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
                 gamepad_open(ev.gdevice.which);
@@ -1008,10 +1138,6 @@ int main(int argc, char **argv) {
 
         if (android_bridge_get_viewport(&vp_x, &vp_y, &vp_w, &vp_h)) {
             gl_renderer_set_present_rect(vp_x, vp_y, vp_w, vp_h);
-            SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-            int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
-            int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
-            gl_renderer_resize(fb_w, fb_h);
             g_rt.frame_dirty = true;
         }
 
@@ -1022,27 +1148,38 @@ int main(int argc, char **argv) {
                 if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
             } else {
                 if (s_audio_stream) SDL_ResumeAudioStreamDevice(s_audio_stream);
-                interp_reset();
+                interp_reset_timing();
                 g_rt.frame_dirty = true;
             }
         }
 
+        /* Ensure EGL surface & GL context/objects are valid before any GPU draw or tick */
+        if (!ensure_gl_ready(win, &glctx, &last_egl_surface, vsync,
+                             vp_x, vp_y, vp_w, vp_h, &draw_w, &draw_h,
+                             &need_gl_rebind, &need_gl_rebuild)) {
+            SDL_Delay(16);
+            continue;
+        }
+
+        int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+        int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+
         if (settings_paused) {
             /* Keep simulation & audio frozen while Android Settings overlay is open,
-               but re-render the current frozen scene if the user toggles graphics live! */
+               but re-render the current frozen scene if the user toggles graphics live or returns from background! */
             if (g_rt.frame_dirty) {
-                SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-                int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
-                int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
                 gl_renderer_resize(fb_w, fb_h);
                 if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_has_snapshot()) {
                     interp_render_frame(&cpu, 1.0f);
-                    gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, true);
-                } else {
-                    gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, g_rt.gl_frame_ready);
                 }
-                SDL_GL_SwapWindow(win);
-                g_rt.frame_dirty = false;
+                bool use_gl = g_cfg.hd_renderer && gl_renderer_is_ready() && gl_renderer_has_valid_frame();
+                gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, use_gl);
+                if (!SDL_GL_SwapWindow(win)) {
+                    APP_LOG("[GL] SwapWindow failed while settings paused: %s\n", SDL_GetError());
+                    need_gl_rebind = true;
+                } else {
+                    g_rt.frame_dirty = false;
+                }
             } else {
                 SDL_Delay(16);
             }
@@ -1061,23 +1198,30 @@ int main(int argc, char **argv) {
 
         if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_can_render()) {
             /* True 3D engine-level high-FPS (60/120/144+ Hz VSync-paced) */
-            SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-            int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
-            int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
             gl_renderer_resize(fb_w, fb_h);
             interp_render_frame_at(&cpu, frame_us);
-            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, true);
-            SDL_GL_SwapWindow(win);
-            g_rt.frame_dirty = false;
+            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, gl_renderer_has_valid_frame());
+            if (!SDL_GL_SwapWindow(win)) {
+                APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
+                need_gl_rebind = true;
+                g_rt.frame_dirty = true;
+            } else {
+                g_rt.frame_dirty = false;
+            }
         } else if (g_rt.frame_dirty) {
-            SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-            int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
-            int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
             gl_renderer_resize(fb_w, fb_h);
-            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, g_rt.gl_frame_ready);
-            SDL_GL_SwapWindow(win);
-            g_rt.frame_dirty = false;
-            g_rt.gl_frame_ready = false;
+            if (g_cfg.hd_renderer && gl_renderer_is_ready() &&
+                !gl_renderer_has_valid_frame() && interp_has_snapshot()) {
+                interp_render_frame(&cpu, 1.0f);
+            }
+            bool use_gl = g_cfg.hd_renderer && gl_renderer_is_ready() && gl_renderer_has_valid_frame();
+            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, use_gl);
+            if (!SDL_GL_SwapWindow(win)) {
+                APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
+                need_gl_rebind = true;
+            } else {
+                g_rt.frame_dirty = false;
+            }
         } else {
             SDL_Delay(2);
         }

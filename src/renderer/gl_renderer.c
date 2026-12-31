@@ -47,6 +47,7 @@
 #define p_glGetShaderInfoLog                 glGetShaderInfoLog
 #define p_glCreateProgram                    glCreateProgram
 #define p_glDeleteProgram                    glDeleteProgram
+#define p_glIsProgram                        glIsProgram
 #define p_glAttachShader                     glAttachShader
 #define p_glLinkProgram                      glLinkProgram
 #define p_glGetProgramiv                     glGetProgramiv
@@ -60,6 +61,7 @@
 #define p_glActiveTexture                    glActiveTexture
 #define p_glGenFramebuffers                  glGenFramebuffers
 #define p_glDeleteFramebuffers               glDeleteFramebuffers
+#define p_glIsFramebuffer                    glIsFramebuffer
 #define p_glBindFramebuffer                  glBindFramebuffer
 #define p_glFramebufferTexture2D             glFramebufferTexture2D
 #define p_glFramebufferRenderbuffer          glFramebufferRenderbuffer
@@ -94,6 +96,7 @@ static bool load_gl_procs(void) {
     X(PFNGLGETSHADERINFOLOGPROC,          glGetShaderInfoLog) \
     X(PFNGLCREATEPROGRAMPROC,             glCreateProgram) \
     X(PFNGLDELETEPROGRAMPROC,             glDeleteProgram) \
+    X(PFNGLISPROGRAMPROC,                 glIsProgram) \
     X(PFNGLATTACHSHADERPROC,              glAttachShader) \
     X(PFNGLLINKPROGRAMPROC,               glLinkProgram) \
     X(PFNGLGETPROGRAMIVPROC,              glGetProgramiv) \
@@ -107,6 +110,7 @@ static bool load_gl_procs(void) {
     X(PFNGLACTIVETEXTUREPROC,             glActiveTexture) \
     X(PFNGLGENFRAMEBUFFERSPROC,           glGenFramebuffers) \
     X(PFNGLDELETEFRAMEBUFFERSPROC,        glDeleteFramebuffers) \
+    X(PFNGLISFRAMEBUFFERPROC,             glIsFramebuffer) \
     X(PFNGLBINDFRAMEBUFFERPROC,           glBindFramebuffer) \
     X(PFNGLFRAMEBUFFERTEXTURE2DPROC,      glFramebufferTexture2D) \
     X(PFNGLFRAMEBUFFERRENDERBUFFERPROC,   glFramebufferRenderbuffer) \
@@ -314,6 +318,7 @@ typedef struct SprCacheEntry {
 
 static SprCacheEntry s_spr_cache[MAX_SPR_CACHE];
 static int           s_spr_cache_cnt = 0;
+static int           s_spr_cache_evict = 0;
 
 /* ================= FreeType HD Glyph Atlas ================= */
 #define ATLAS_SZ 1024
@@ -338,6 +343,8 @@ static const float FT_OVERSAMPLE = 4.0f;
 
 /* ================= Renderer State ================= */
 static bool   s_ready = false;
+static bool   s_has_valid_gl_frame = false;
+static bool   s_checked_err = false;
 static int    s_fb_w = 1280, s_fb_h = 720;
 static int    s_msaa_samples = 4;
 static int    s_requested_msaa = 4;
@@ -718,6 +725,7 @@ static bool create_fbos(int w, int h) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    s_has_valid_gl_frame = false;
     return true;
 }
 
@@ -883,9 +891,8 @@ static GLuint get_sprite_texture(uint32_t pix_addr, int w, int h, uint8_t has_ma
         slot = &s_spr_cache[s_spr_cache_cnt++];
         glGenTextures(1, &slot->tex);
     } else {
-        static int evict = 0;
-        slot = &s_spr_cache[evict];
-        evict = (evict + 1) % MAX_SPR_CACHE;
+        slot = &s_spr_cache[s_spr_cache_evict];
+        s_spr_cache_evict = (s_spr_cache_evict + 1) % MAX_SPR_CACHE;
     }
 
     uint32_t *rgba = (uint32_t *)malloc((size_t)(w * h) * 4u);
@@ -919,16 +926,94 @@ static GLuint get_sprite_texture(uint32_t pix_addr, int w, int h, uint8_t has_ma
 }
 
 /* ================= Public Lifecycle ================= */
+static void gl_renderer_cleanup_internal(bool delete_gl_objects, bool reset_present_rect) {
+    if (delete_gl_objects) {
+        for (int i = 0; i < s_spr_cache_cnt; i++) {
+            if (s_spr_cache[i].tex) glDeleteTextures(1, &s_spr_cache[i].tex);
+        }
+        destroy_bloom_fbos();
+        if (s_atlas_tex)   glDeleteTextures(1, &s_atlas_tex);
+        if (s_tex_sw)      glDeleteTextures(1, &s_tex_sw);
+        if (s_tex_resolve) glDeleteTextures(1, &s_tex_resolve);
+        if (s_rbo_color)   p_glDeleteRenderbuffers(1, &s_rbo_color);
+        if (s_rbo_depth)   p_glDeleteRenderbuffers(1, &s_rbo_depth);
+        if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) p_glDeleteFramebuffers(1, &s_fbo_resolve);
+        if (s_fbo_msaa)    p_glDeleteFramebuffers(1, &s_fbo_msaa);
+        if (s_vbo_color)   p_glDeleteBuffers(1, &s_vbo_color);
+        if (s_vao_color)   p_glDeleteVertexArrays(1, &s_vao_color);
+        if (s_vbo_tex)     p_glDeleteBuffers(1, &s_vbo_tex);
+        if (s_vao_tex)     p_glDeleteVertexArrays(1, &s_vao_tex);
+        if (s_prog_color)  p_glDeleteProgram(s_prog_color);
+        if (s_prog_tex)    p_glDeleteProgram(s_prog_tex);
+        if (s_prog_bloom_extract) p_glDeleteProgram(s_prog_bloom_extract);
+        if (s_prog_bloom_blur)    p_glDeleteProgram(s_prog_bloom_blur);
+    }
+
+    memset(s_spr_cache, 0, sizeof(s_spr_cache));
+    s_spr_cache_cnt = 0;
+    s_spr_cache_evict = 0;
+    s_bloom_fbo[0] = s_bloom_fbo[1] = 0;
+    s_bloom_tex[0] = s_bloom_tex[1] = 0;
+    s_bloom_w = 0;
+    s_bloom_h = 0;
+    s_atlas_tex = 0;
+    s_tex_sw = 0;
+    s_tex_resolve = 0;
+    s_rbo_color = 0;
+    s_rbo_depth = 0;
+    s_fbo_resolve = 0;
+    s_fbo_msaa = 0;
+    s_vbo_color = 0;
+    s_vao_color = 0;
+    s_vbo_tex = 0;
+    s_vao_tex = 0;
+    s_prog_color = 0;
+    s_prog_tex = 0;
+    s_prog_bloom_extract = 0;
+    s_prog_bloom_blur = 0;
+    s_loc_color_proj = s_loc_color_fog_col = s_loc_color_fog_params = -1;
+    s_loc_tex_proj = s_loc_tex_tint = s_loc_tex_mode = s_loc_tex_sam = -1;
+    s_loc_bext_proj = s_loc_bext_sam = -1;
+    s_loc_bblur_proj = s_loc_bblur_sam = s_loc_bblur_step = -1;
+
+    for (int i = 0; i < 3; i++) {
+        if (s_ft_faces[i]) { FT_Done_Face(s_ft_faces[i]); s_ft_faces[i] = NULL; }
+    }
+    if (s_ft_lib) { FT_Done_FreeType(s_ft_lib); s_ft_lib = NULL; }
+    s_ft_ready = false;
+    s_glyph_cache_cnt = 0;
+    s_atlas_x = 1;
+    s_atlas_y = 1;
+    s_atlas_row_h = 0;
+    if (reset_present_rect) {
+        s_present_x = s_present_y = s_present_w = s_present_h = 0;
+    }
+    s_last_gl_render_us = 0;
+    s_fps_last_ns = 0;
+    s_fps_update_ns = 0;
+    s_fps_label[0] = '\0';
+    s_clear_override = false;
+    s_batch_cnt = 0;
+    s_has_valid_gl_frame = false;
+    s_checked_err = false;
+    s_ready = false;
+}
+
 bool gl_renderer_init(int fb_w, int fb_h) {
     if (!load_gl_procs()) return false;
 
+    const char *gl_rend = (const char *)glGetString(GL_RENDERER);
+    const char *gl_ver  = (const char *)glGetString(GL_VERSION);
     GL_LOG("[GL] Renderer: %s | Version: %s\n",
-           (const char *)glGetString(GL_RENDERER),
-           (const char *)glGetString(GL_VERSION));
+           gl_rend ? gl_rend : "(null)",
+           gl_ver  ? gl_ver  : "(null)");
 
     s_prog_color = create_program(VS_COLOR, FS_COLOR);
     s_prog_tex   = create_program(VS_TEX, FS_TEX);
-    if (!s_prog_color || !s_prog_tex) return false;
+    if (!s_prog_color || !s_prog_tex) {
+        gl_renderer_cleanup_internal(true, false);
+        return false;
+    }
 
     s_prog_bloom_extract = create_program(VS_TEX, FS_BLOOM_EXTRACT);
     s_prog_bloom_blur    = create_program(VS_TEX, FS_BLOOM_BLUR);
@@ -989,8 +1074,14 @@ bool gl_renderer_init(int fb_w, int fb_h) {
     s_fps_update_ns = 0;
     s_fps_dt_ms = 16.67f;
     s_fps_label[0] = '\0';
+    s_has_valid_gl_frame = false;
+    s_checked_err = false;
+    s_spr_cache_evict = 0;
 
-    if (!create_fbos(fb_w, fb_h)) return false;
+    if (!create_fbos(fb_w, fb_h)) {
+        gl_renderer_cleanup_internal(true, false);
+        return false;
+    }
     ft_init();
 
     s_ready = true;
@@ -1015,45 +1106,28 @@ void gl_renderer_resize(int fb_w, int fb_h) {
 
 bool gl_renderer_is_ready(void) { return s_ready; }
 
+bool gl_renderer_has_valid_frame(void) { return s_ready && s_has_valid_gl_frame; }
+
+bool gl_renderer_verify_context(void) {
+    if (!s_ready) return false;
+    if (!s_prog_color  || !p_glIsProgram(s_prog_color))          return false;
+    if (!s_prog_tex    || !p_glIsProgram(s_prog_tex))            return false;
+    if (!s_fbo_msaa    || !p_glIsFramebuffer(s_fbo_msaa))        return false;
+    if (!s_fbo_resolve || !p_glIsFramebuffer(s_fbo_resolve))     return false;
+    if (!s_tex_resolve || !glIsTexture(s_tex_resolve))           return false;
+    if (!s_tex_sw      || !glIsTexture(s_tex_sw))                return false;
+    return true;
+}
+
 void gl_renderer_shutdown(void) {
-    if (!s_ready) return;
-    for (int i = 0; i < s_spr_cache_cnt; i++) glDeleteTextures(1, &s_spr_cache[i].tex);
-    memset(s_spr_cache, 0, sizeof(s_spr_cache));
-    s_spr_cache_cnt = 0;
-    destroy_bloom_fbos();
-    if (s_atlas_tex)   { glDeleteTextures(1, &s_atlas_tex); s_atlas_tex = 0; }
-    if (s_tex_sw)      { glDeleteTextures(1, &s_tex_sw); s_tex_sw = 0; }
-    if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve); s_tex_resolve = 0; }
-    if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color); s_rbo_color = 0; }
-    if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth); s_rbo_depth = 0; }
-    if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) p_glDeleteFramebuffers(1, &s_fbo_resolve);
-    s_fbo_resolve = 0;
-    if (s_fbo_msaa)    { p_glDeleteFramebuffers(1, &s_fbo_msaa); s_fbo_msaa = 0; }
-    if (s_vbo_color)   { p_glDeleteBuffers(1, &s_vbo_color); s_vbo_color = 0; }
-    if (s_vao_color)   { p_glDeleteVertexArrays(1, &s_vao_color); s_vao_color = 0; }
-    if (s_vbo_tex)     { p_glDeleteBuffers(1, &s_vbo_tex); s_vbo_tex = 0; }
-    if (s_vao_tex)     { p_glDeleteVertexArrays(1, &s_vao_tex); s_vao_tex = 0; }
-    if (s_prog_color)  { p_glDeleteProgram(s_prog_color); s_prog_color = 0; }
-    if (s_prog_tex)    { p_glDeleteProgram(s_prog_tex); s_prog_tex = 0; }
-    if (s_prog_bloom_extract) { p_glDeleteProgram(s_prog_bloom_extract); s_prog_bloom_extract = 0; }
-    if (s_prog_bloom_blur)    { p_glDeleteProgram(s_prog_bloom_blur); s_prog_bloom_blur = 0; }
-    for (int i = 0; i < 3; i++) {
-        if (s_ft_faces[i]) { FT_Done_Face(s_ft_faces[i]); s_ft_faces[i] = NULL; }
-    }
-    if (s_ft_lib) { FT_Done_FreeType(s_ft_lib); s_ft_lib = NULL; }
-    s_ft_ready = false;
-    s_glyph_cache_cnt = 0;
-    s_atlas_x = 1;
-    s_atlas_y = 1;
-    s_atlas_row_h = 0;
-    s_present_x = s_present_y = s_present_w = s_present_h = 0;
-    s_last_gl_render_us = 0;
-    s_fps_last_ns = 0;
-    s_fps_update_ns = 0;
-    s_fps_label[0] = '\0';
-    s_clear_override = false;
-    s_batch_cnt = 0;
-    s_ready = false;
+    if (!s_ready && !s_ft_lib) return;
+    gl_renderer_cleanup_internal(true, true);
+}
+
+void gl_renderer_on_context_lost(void) {
+    /* Old GL object IDs belonged to a destroyed EGLContext; drop handles without calling glDelete*
+     * so we never delete objects in a newly created context's namespace, and keep s_present_* intact. */
+    gl_renderer_cleanup_internal(false, false);
 }
 
 /* ================= Text Drawing from Snapshot ================= */
@@ -1735,13 +1809,13 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     }
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    static bool s_checked_err = false;
     if (!s_checked_err) {
         GLenum err = glGetError();
         if (err != GL_NO_ERROR) GL_LOG("[GL WARN] first frame glGetError() = 0x%X\n", err);
         s_checked_err = true;
     }
 
+    s_has_valid_gl_frame = true;
     g_rt.gl_frame_ready = true;
     s_clear_override = false;
     if (!g_interp_subframe) {

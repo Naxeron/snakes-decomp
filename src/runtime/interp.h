@@ -30,6 +30,7 @@ typedef struct InterpRenderFx {
 
 /* Lifecycle & timing API */
 void     interp_reset(void);
+void     interp_reset_timing(void);    /* Reset clocks/springs on pause/resume while keeping latest snapshot */
 bool     interp_is_active(void);       /* True in interactive high-FPS HD mode */
 bool     interp_can_render(void);      /* True when interactive high-FPS has a valid snapshot */
 bool     interp_has_snapshot(void);    /* True whenever a snapshot exists (incl. --gl-headless) */

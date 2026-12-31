@@ -6,11 +6,14 @@
 #include <SDL3/SDL.h>
 #include "../runtime/cpu.h"
 
-/* Initialize OpenGL 3.3 Core HD renderer (attached to an active SDL_GLContext) */
+/* Initialize OpenGL 3.3 Core / GLES 3.0 HD renderer (attached to an active SDL_GLContext) */
 bool gl_renderer_init(int fb_w, int fb_h);
 void gl_renderer_shutdown(void);
+void gl_renderer_on_context_lost(void);
 void gl_renderer_resize(int fb_w, int fb_h);
 bool gl_renderer_is_ready(void);
+bool gl_renderer_verify_context(void);
+bool gl_renderer_has_valid_frame(void);
 
 /* Query current horizontal virtual viewport bounds and widescreen layout metrics */
 void    gl_renderer_get_proj_x(float *out_l, float *out_r);
