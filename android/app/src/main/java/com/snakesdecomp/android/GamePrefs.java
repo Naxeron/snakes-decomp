@@ -40,10 +40,12 @@ public final class GamePrefs {
     public int     touchOpacity  = 72; // 30..100% (used for translucent landscape controls)
     public boolean haptics       = true;
 
+    private static final int PREFS_VERSION = 2;
+
     // Experimental Controls Lab settings (default to Crisp preset so improvements are immediate)
     public boolean ctrlTapLatch     = true;
     public boolean ctrlTurnQueue    = true;
-    public int     ctrlCornerGrace  = 1;   // 0=Off, 1=1 substep, 2=2 substeps
+    public int     ctrlCornerGrace  = 0;   // 0=Off (turns strictly on lit tile), 1..2=experimental rewind
     public int     ctrlSteerMode    = STEER_RELATIVE;
     public int     ctrlTurnSnap     = 65;  // 0..100%
     public int     ctrlCamStiffness = 75;  // 35..100%
@@ -67,7 +69,7 @@ public final class GamePrefs {
     public void applyPresetCrisp() {
         ctrlTapLatch     = true;
         ctrlTurnQueue    = true;
-        ctrlCornerGrace  = 1;
+        ctrlCornerGrace  = 0;
         ctrlSteerMode    = STEER_RELATIVE;
         ctrlTurnSnap     = 65;
         ctrlCamStiffness = 75;
@@ -78,7 +80,7 @@ public final class GamePrefs {
     public void applyPresetArcade() {
         ctrlTapLatch     = true;
         ctrlTurnQueue    = true;
-        ctrlCornerGrace  = 2;
+        ctrlCornerGrace  = 0;
         ctrlSteerMode    = STEER_4WAY_FIXED;
         ctrlTurnSnap     = 100;
         ctrlCamStiffness = 95;
@@ -92,12 +94,12 @@ public final class GamePrefs {
                 && ctrlCamStiffness == 35 && !ctrlLowLatency && !smartDpad) {
             return "original";
         }
-        if (ctrlTapLatch && ctrlTurnQueue && ctrlCornerGrace == 1
+        if (ctrlTapLatch && ctrlTurnQueue && ctrlCornerGrace == 0
                 && ctrlSteerMode == STEER_RELATIVE && ctrlTurnSnap == 65
                 && ctrlCamStiffness == 75 && ctrlLowLatency && smartDpad) {
             return "crisp";
         }
-        if (ctrlTapLatch && ctrlTurnQueue && ctrlCornerGrace == 2
+        if (ctrlTapLatch && ctrlTurnQueue && ctrlCornerGrace == 0
                 && ctrlSteerMode == STEER_4WAY_FIXED && ctrlTurnSnap == 100
                 && ctrlCamStiffness == 95 && ctrlLowLatency && smartDpad) {
             return "arcade";
@@ -124,8 +126,11 @@ public final class GamePrefs {
         File f = prefsFile(ctx);
         if (!f.isFile()) return p;
         Properties props = new Properties();
+        boolean needsMigrationSave = false;
         try (FileInputStream fis = new FileInputStream(f)) {
             props.load(fis);
+            int prefsVersion = parseIntClamped(props, "prefsVersion", 1, 1, 999);
+
             p.hdRenderer    = Boolean.parseBoolean(props.getProperty("hdRenderer", "true"));
             p.widescreen    = Boolean.parseBoolean(props.getProperty("widescreen", "true"));
             p.hqAudio       = Boolean.parseBoolean(props.getProperty("hqAudio", "true"));
@@ -143,11 +148,17 @@ public final class GamePrefs {
 
             p.ctrlTapLatch     = Boolean.parseBoolean(props.getProperty("ctrlTapLatch", "true"));
             p.ctrlTurnQueue    = Boolean.parseBoolean(props.getProperty("ctrlTurnQueue", "true"));
-            p.ctrlCornerGrace  = parseIntClamped(props, "ctrlCornerGrace", 1, 0, 2);
+            p.ctrlCornerGrace  = parseIntClamped(props, "ctrlCornerGrace", 0, 0, 2);
             p.ctrlSteerMode    = parseIntClamped(props, "ctrlSteerMode", STEER_RELATIVE, 0, 2);
             p.ctrlTurnSnap     = parseIntClamped(props, "ctrlTurnSnap", 65, 0, 100);
             p.ctrlCamStiffness = parseIntClamped(props, "ctrlCamStiffness", 75, 35, 100);
             p.ctrlLowLatency   = Boolean.parseBoolean(props.getProperty("ctrlLowLatency", "true"));
+
+            // Migrate v1 installs away from legacy ctrlCornerGrace=1/2 default that rewound turns onto previous tile
+            if (prefsVersion < PREFS_VERSION) {
+                p.ctrlCornerGrace = 0;
+                needsMigrationSave = true;
+            }
 
             p.touchLayout = props.getProperty("touchLayout", LAYOUT_DPAD);
             if (!LAYOUT_DPAD.equals(p.touchLayout) && !LAYOUT_SPLIT.equals(p.touchLayout) && !LAYOUT_SWIPE.equals(p.touchLayout)) {
@@ -157,11 +168,15 @@ public final class GamePrefs {
             p.extraButtons = Boolean.parseBoolean(props.getProperty("extraButtons", "true"));
         } catch (IOException ignored) {
         }
+        if (needsMigrationSave) {
+            p.save(ctx);
+        }
         return p;
     }
 
     public void save(Context ctx) {
         Properties props = new Properties();
+        props.setProperty("prefsVersion", Integer.toString(PREFS_VERSION));
         props.setProperty("hdRenderer", Boolean.toString(hdRenderer));
         props.setProperty("widescreen", Boolean.toString(widescreen));
         props.setProperty("hqAudio", Boolean.toString(hqAudio));

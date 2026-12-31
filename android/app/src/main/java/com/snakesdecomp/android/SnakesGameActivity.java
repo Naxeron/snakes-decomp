@@ -401,7 +401,7 @@ public final class SnakesGameActivity extends SDLActivity
         controlsTab.addView(SnakesUi.makeDivider(this));
 
         SnakesUi.ToggleRow swLowLatency = new SnakesUi.ToggleRow(this, "Low-Latency Pacing",
-                "Zero-lag 60/120 Hz camera lead with smooth damping", prefs.ctrlLowLatency, v -> {
+                "Visual-synced center turns & zero-lag 60/120 Hz camera", prefs.ctrlLowLatency, v -> {
             prefs.ctrlLowLatency = v;
             applyLivePrefs();
             if (syncControlsRef[0] != null) syncControlsRef[0].run();
@@ -424,7 +424,7 @@ public final class SnakesGameActivity extends SDLActivity
         controlsTab.addView(makeSegRow(btnGrace0, btnGrace1, btnGrace2));
 
         TextView graceHint = makeHintText();
-        graceHint.setText("Rewind 1–2 substeps if you tap just past a tile turn");
+        graceHint.setText("Off turns strictly on the lit tile; 1–2 rewinds late taps to the previous tile");
         controlsTab.addView(graceHint);
 
         // Feel Tuning Sliders

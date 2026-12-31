@@ -48,6 +48,8 @@ void     interp_render_frame_at(Cpu *cpu, uint64_t now_us);
 bool     interp_get_snake_head(const CSnake *s, TVector4 *out_pos, TVector4 *out_rot);
 bool     interp_get_snake_ring(const CSnake *s, int32_t ring_slot, TVector4 *out_pos, TVector4 *out_rot);
 bool     interp_get_snake_cam_target(const CSnake *s, TVector4 *out_pos);
+bool     interp_get_snake_glow_tile(const CSnake *s, TVector4 *out_grid);
+uint32_t interp_suppressed_tile_bits(int32_t side, TFixed gx, TFixed gz);
 bool     interp_get_orbit_phase(const CSnakeOrbitFX *fx, float *out_phase);
 bool     interp_get_menu_bg_scroll(uint32_t eng_va, int32_t *out_ix, int32_t *out_iy,
                                    float *out_fx, float *out_fy, uint32_t *out_flip);

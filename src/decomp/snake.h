@@ -418,4 +418,7 @@ bool decomp_snake_get_head_world_pos(Cpu *cpu);   /* 0x10089240 */
 bool decomp_snake_get_tail_world_pos(Cpu *cpu);   /* 0x100895F4 */
 bool decomp_snake_get_head_angles(Cpu *cpu);      /* 0x1008988C */
 
+/* Host-only Controls Lab query for visual-synced T0 tile highlighting */
+bool snake_is_t0_pivot_armed(const CSnake *s);
+
 #endif /* SNAKES_DECOMP_SNAKE_H */

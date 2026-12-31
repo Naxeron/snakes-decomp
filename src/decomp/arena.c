@@ -16,6 +16,7 @@
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
+#include "../runtime/interp.h"
 #include "../renderer/gl_renderer.h"
 
 #include <string.h>
@@ -1045,6 +1046,8 @@ static void arena_draw_tiles(Cpu *cpu, CArena *a, uint32_t arena_va, CRenderer3D
                     tile_idx++;
                     if (g_torus_off_x != 0 || g_torus_off_z != 0) {
                         cflags &= ~0x0F000000u; /* don't ghost snake-body floor highlight on distant wrap copies */
+                    } else if (g_interp_subframe && (cflags & 0x0F000000u)) {
+                        cflags &= ~interp_suppressed_tile_bits(a->iCurrentSide, grid_pos.x, grid_pos.z);
                     }
 
                     if (cflags & 0x400000u) continue;
@@ -1216,6 +1219,8 @@ static void arena_draw_tiles(Cpu *cpu, CArena *a, uint32_t arena_va, CRenderer3D
                     tile_idx++;
                     if (g_torus_off_x != 0 || g_torus_off_z != 0) {
                         cflags &= ~0x0F000000u; /* don't ghost snake-body floor highlight on distant wrap copies */
+                    } else if (g_interp_subframe && (cflags & 0x0F000000u)) {
+                        cflags &= ~interp_suppressed_tile_bits(a->iCurrentSide, grid_pos.x, grid_pos.z);
                     }
 
                     if (cflags & 0x400000u) continue;

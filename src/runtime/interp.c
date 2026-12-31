@@ -105,6 +105,13 @@ typedef struct SnapSnake {
 
     /* Explosion FX */
     SnapExplosion exp;
+
+    /* Visual-synced T0 target-tile hold (prevents premature next-tile highlight during T0 approach) */
+    bool     hold_target_tile;
+    uint8_t  player_idx;
+    int32_t  held_target_side;
+    TVector4 held_head_grid;
+    TVector4 held_target_grid;
 } SnapSnake;
 
 typedef struct SnapPickup {
@@ -266,6 +273,11 @@ typedef struct InterpSnakeCache {
     uint32_t orbit_va;
     bool     orbit_valid;
     float    orbit_phase;
+    bool     hold_target_tile;
+    uint8_t  player_idx;
+    int32_t  held_target_side;
+    TVector4 held_head_grid;
+    TVector4 held_target_grid;
 } InterpSnakeCache;
 
 static InterpSnakeCache s_snake_cache[MAX_SNAKES];
@@ -701,6 +713,27 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
         ss->head_rot.z = fx_mul(s->iDeltaNode.iRot.z, s->iSubFrac) + s->iHeadNode.iRot.z;
         ss->head_rot.w = FX_ONE;
         ss->target_rot_y = s->iTargetNode.iRot.y;
+        ss->player_idx   = s->iPlayerIdx;
+
+        if (snake_is_t0_pivot_armed(s) && va_valid(s->iRingBuf, sizeof(TSnakeNode) * 64u)) {
+            const TSnakeNode *ring = GUEST_PTR(const TSnakeNode, s->iRingBuf);
+            bool body_on_target = false;
+            for (int32_t seg = 0; seg < s->iLength; seg++) {
+                int32_t idx = (s->iRingHead - seg) & 0x3F;
+                if (ring[idx].iGridPos.x == s->iTargetNode.iGridPos.x &&
+                    ring[idx].iGridPos.y == s->iTargetNode.iGridPos.y &&
+                    ring[idx].iGridPos.z == s->iTargetNode.iGridPos.z) {
+                    body_on_target = true;
+                    break;
+                }
+            }
+            if (!body_on_target) {
+                ss->hold_target_tile = true;
+                ss->held_head_grid   = s->iHeadNode.iGridPos;
+                ss->held_target_grid = s->iTargetNode.iGridPos;
+                ss->held_target_side = (s->iTargetNode.iGridPos.y > 0) ? 1 : 0;
+            }
+        }
 
         if (a && s->iArena == arena_va && a->iCurveMatrices != 0) {
             eval_snake_head_world(a, arena_va, &ss->head_pos, &ss->head_rot, s->iTiltAngle, &ss->head_world);
@@ -990,6 +1023,11 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
 
         if (can_lerp_snake) {
             sc->valid = true;
+            sc->hold_target_tile = cs->hold_target_tile;
+            sc->player_idx       = cs->player_idx;
+            sc->held_target_side = cs->held_target_side;
+            sc->held_head_grid   = cs->held_head_grid;
+            sc->held_target_grid = cs->held_target_grid;
             sc->head_pos = lerp_grid_world_pos(&ps->head_pos, &cs->head_pos, t,
                                                arena_w_fp, arena_h_fp, wrap_x, wrap_z);
             sc->head_rot.x = lerp_angle_fx(ps->head_rot.x, cs->head_rot.x, t);
@@ -1067,10 +1105,11 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                 }
             }
         } else {
-            sc->valid          = false;
-            sc->head_pos       = cs->head_pos;
-            sc->head_rot       = cs->head_rot;
-            sc->cam_target_pos = cs->cam_target_pos;
+            sc->valid            = false;
+            sc->hold_target_tile = false;
+            sc->head_pos         = cs->head_pos;
+            sc->head_rot         = cs->head_rot;
+            sc->cam_target_pos   = cs->cam_target_pos;
         }
 
         /* ExplosionFX */
@@ -1790,6 +1829,29 @@ bool interp_get_snake_cam_target(const CSnake *s, TVector4 *out_pos) {
     if (!sc) return false;
     if (out_pos) *out_pos = sc->cam_target_pos;
     return true;
+}
+
+bool interp_get_snake_glow_tile(const CSnake *s, TVector4 *out_grid) {
+    if (!g_interp_subframe || !g_cfg.ctrl_low_latency) return false;
+    const InterpSnakeCache *sc = find_snake_cache(s);
+    if (!sc || !sc->hold_target_tile) return false;
+    if (out_grid) *out_grid = sc->held_head_grid;
+    return true;
+}
+
+uint32_t interp_suppressed_tile_bits(int32_t side, TFixed gx, TFixed gz) {
+    if (!g_interp_subframe || !g_cfg.ctrl_low_latency) return 0u;
+    uint32_t mask = 0u;
+    for (int i = 0; i < MAX_SNAKES; i++) {
+        const InterpSnakeCache *sc = &s_snake_cache[i];
+        if (!sc->valid || !sc->hold_target_tile) continue;
+        if (sc->held_target_side == side &&
+            sc->held_target_grid.x == gx &&
+            sc->held_target_grid.z == gz) {
+            mask |= (0x01000000u << sc->player_idx);
+        }
+    }
+    return mask;
 }
 
 bool interp_get_orbit_phase(const CSnakeOrbitFX *fx, float *out_phase) {

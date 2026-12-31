@@ -11,6 +11,7 @@
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
+#include "../runtime/interp.h"
 
 #include <string.h>
 
@@ -29,6 +30,10 @@ typedef struct SnakeCtrlExt {
     int      fourway_last;         /* most recently pressed 4-way index (0..3, -1=none) */
     uint8_t  grace_used_this_tile; /* prevent double corner-grace snap on one tile */
     uint8_t  prev_tile_had_event;  /* true if current tile entry already triggered pickup/combo/pad */
+    uint8_t  fresh_turn_press;     /* 1 if a new rising-edge manual turn arrived since last ProcessInput */
+    uint8_t  grace_eligible;       /* 1 only if a brand-new turn arrived at iSubStep 1..ctrl_corner_grace */
+    uint8_t  t0_pivot_armed;       /* 1 on the T0 tick while visual head approaches iHeadNode center */
+    uint8_t  t0_pivot_pending;     /* 1 on T1 sub=0 when a turn arrived during T0 visual-approach window */
 } SnakeCtrlExt;
 
 static SnakeCtrlExt s_ctrl_ext[4];
@@ -50,6 +55,12 @@ static inline SnakeCtrlExt *snake_ext(const CSnake *s) {
 
 static inline bool snake_is_human_active(const CSnake *s) {
     return s && !s->iIsAI && !s->iPlaybackMode && !s->iGhostMode;
+}
+
+bool snake_is_t0_pivot_armed(const CSnake *s) {
+    if (!g_cfg.ctrl_low_latency || !snake_is_human_active(s)) return false;
+    if (!s->iActive || s->iDying || s->iDead || s->iFlipping || s->iSubStep != 0) return false;
+    return snake_ext(s)->t0_pivot_armed != 0;
 }
 
 static int32_t snake_apply_relative_turn(int32_t dir, bool turn_left, bool wide) {
@@ -1686,6 +1697,7 @@ void snake_handle_4way_key(Cpu *cpu, CSnake *s, int32_t dir4, uint8_t pressed) {
         }
         int32_t cand = snake_resolve_4way_dir(s, dir4, 0, ref_dir);
         if (cand != 0 && cand != ref_dir) {
+            ext->fresh_turn_press = 1;
             if (g_cfg.ctrl_turn_queue && ext->abs_queue_len >= 2) {
                 /* Re-evaluate slot 1 against slot 0 so overwriting never creates a 180 reversal */
                 int32_t ref0 = ext->abs_queue_dir[0];
@@ -1700,14 +1712,18 @@ void snake_handle_4way_key(Cpu *cpu, CSnake *s, int32_t dir4, uint8_t pressed) {
         /* 4-Way Chase Camera: Left/Right turn relative, Up cancels pending turn, Down = smart 180 U-turn */
         uint8_t wide = s->iKeyDown[4] ? 1 : 0;
         if (dir4 == 0) {
+            ext->fresh_turn_press = 1;
             snake_rel_queue_push(ext, 0, wide, g_cfg.ctrl_turn_queue);
         } else if (dir4 == 1) {
+            ext->fresh_turn_press = 1;
             snake_rel_queue_push(ext, 1, wide, g_cfg.ctrl_turn_queue);
         } else if (dir4 == 2) {
             /* Up = stay straight / cancel any unexecuted buffered turn */
             ext->rel_queue_len = 0;
             ext->latched_press[0] = 0;
             ext->latched_press[1] = 0;
+            ext->fresh_turn_press = 0;
+            ext->grace_eligible = 0;
             s->iNextDir = s->iDir;
         } else if (dir4 == 3) {
             /* Down = smart 180-degree hairpin U-turn choosing open side away from walls */
@@ -1718,6 +1734,7 @@ void snake_handle_4way_key(Cpu *cpu, CSnake *s, int32_t dir4, uint8_t pressed) {
             bool r_safe = snake_probe_dir_safe(cpu, s, dir_r);
             uint8_t chosen_side = (!l_safe && r_safe) ? 1 : 0;
             ext->rel_queue_len = 0;
+            ext->fresh_turn_press = 1;
             snake_rel_queue_push(ext, chosen_side, wide, true);
             snake_rel_queue_push(ext, chosen_side, wide, true);
         }
@@ -1754,6 +1771,13 @@ bool decomp_snake_process_input(Cpu *cpu) {
 
     bool human = snake_is_human_active(s);
     SnakeCtrlExt *ext = snake_ext(s);
+    bool had_fresh_turn = (human && ext->fresh_turn_press != 0);
+    bool was_t0_armed   = (human && ext->t0_pivot_armed != 0);
+    int32_t prev_next_dir = s->iNextDir;
+    ext->fresh_turn_press = 0;
+    ext->grace_eligible   = 0;
+    ext->t0_pivot_armed   = 0;
+    ext->t0_pivot_pending = 0;
 
     if (human && g_cfg.ctrl_steer_mode == 1) {
         /* 4-Way Fixed Camera steering */
@@ -1820,6 +1844,25 @@ bool decomp_snake_process_input(Cpu *cpu) {
             s->iNextDir = snake_apply_relative_turn(s->iDir, true, s->iKeyDown[4] != 0);
         if (turn_right)
             s->iNextDir = snake_apply_relative_turn(s->iDir, false, s->iKeyDown[4] != 0);
+    }
+
+    /* Visual-synced T0 center pivot: if the visual head was still approaching tile center
+     * during T0 (while the current tile stayed lit) and a turn arrived before T1, redirect
+     * right at iSubStep == 0 with zero rewind and zero next-tile flicker. */
+    if (human && was_t0_armed && g_cfg.ctrl_low_latency &&
+        s->iSubStep == 0 && s->iNextDir != s->iDir) {
+        ext->t0_pivot_pending = 1;
+    }
+
+    /* Corner grace (if explicitly enabled) may only fire when a brand-new manual tap arrives
+     * after the snake has already passed tile center (iSubStep 1..ctrl_corner_grace) with no
+     * turn previously queued — never on turns pressed at iSubStep 0 or popped from turn queue. */
+    if (human && g_cfg.ctrl_corner_grace > 0 &&
+        had_fresh_turn &&
+        prev_next_dir == s->iDir &&
+        s->iNextDir != s->iDir &&
+        s->iSubStep >= 1 && s->iSubStep <= g_cfg.ctrl_corner_grace) {
+        ext->grace_eligible = 1;
     }
 
     /* Camera peek left/right (keys 6 & 7) */
@@ -1903,8 +1946,11 @@ bool decomp_snake_set_key(Cpu *cpu) {
         if (g_cfg.ctrl_tap_latch) {
             ext->latched_press[key] = 1;
         }
-        if (g_cfg.ctrl_turn_queue && g_cfg.ctrl_steer_mode == 0 && (key == 0 || key == 1) && prev == 0) {
-            snake_rel_queue_push(ext, (uint8_t)key, s->iKeyDown[4] ? 1 : 0, true);
+        if ((key == 0 || key == 1) && prev == 0) {
+            ext->fresh_turn_press = 1;
+            if (g_cfg.ctrl_turn_queue && g_cfg.ctrl_steer_mode == 0) {
+                snake_rel_queue_push(ext, (uint8_t)key, s->iKeyDown[4] ? 1 : 0, true);
+            }
         }
     }
     return true;
@@ -2278,11 +2324,13 @@ static void snake_on_enter_target_tile(Cpu *cpu, CSnake *s, uint32_t s_va, CAren
  * player does not wait a full extra 187.5 ms tile. */
 static void snake_try_corner_grace(Cpu *cpu, CSnake *s, uint32_t s_va, CArena *a, TSnakeNode *ring) {
     if (g_cfg.ctrl_corner_grace <= 0 || !snake_is_human_active(s)) return;
+    SnakeCtrlExt *ext = snake_ext(s);
+    if (!ext->grace_eligible) return;
+    ext->grace_eligible = 0;
+
     if (s->iDying || s->iDead || s->iFlipping || s->iPendingFlip || s->iPendingTeleport) return;
     if (s->iSubStep < 1 || s->iSubStep > g_cfg.ctrl_corner_grace) return;
     if (s->iNextDir == s->iDir || s->iLength <= 4) return;
-
-    SnakeCtrlExt *ext = snake_ext(s);
     if (ext->grace_used_this_tile || ext->prev_tile_had_event) return;
 
     int32_t k = s->iSubStep;
@@ -2385,6 +2433,80 @@ static void snake_try_corner_grace(Cpu *cpu, CSnake *s, uint32_t s_va, CArena *a
     ext->prev_tile_had_event = ((new_flags & 0x3D0000u) != 0) ? 1 : 0;
 }
 
+/* Visual-synced T0 center pivot: in 60/120 Hz interpolated mode, while the visual head is
+ * still approaching tile center (T0, iSubStep == 0), the current tile stays lit and the next
+ * straight tile is held provisional. If a turn arrives before T1, redirect right at the exact
+ * tile center with zero rewind, zero backward jump, and zero next-tile flicker. */
+static void snake_try_t0_pivot(Cpu *cpu, CSnake *s, uint32_t s_va, CArena *a, TSnakeNode *ring) {
+    SnakeCtrlExt *ext = snake_ext(s);
+    if (!ext->t0_pivot_pending) return;
+    ext->t0_pivot_pending = 0;
+
+    if (!g_cfg.ctrl_low_latency || !snake_is_human_active(s)) return;
+    if (s->iDying || s->iDead || s->iFlipping || s->iPendingFlip || s->iPendingTeleport) return;
+    if (s->iSubStep != 0 || s->iNextDir == s->iDir || s->iLength <= 4) return;
+    if (ext->prev_tile_had_event) return;
+    if ((ring[s->iRingHead].iFlags & 0x800u) == 0) return;
+
+    TVector4 cur_grid = s->iHeadNode.iGridPos;
+    if (arena_is_oob(a, &cur_grid)) return;
+    if (arena_get_tile_flags(a, &cur_grid) & 0x400000u) return;
+
+    TVector4 step_g, step_w;
+    arena_dir_to_step(a, &step_g, &step_w, &cur_grid, s->iNextDir);
+    if (step_g.y != 0) return;
+
+    TVector4 new_next_grid = cur_grid;
+    new_next_grid.x += step_g.x;
+    new_next_grid.y += step_g.y;
+    new_next_grid.z += step_g.z;
+
+    uint32_t tmp_sp = cpu->r[13] - 16u;
+    memcpy(mem_ptr(tmp_sp), &new_next_grid, 16);
+    call_guest_fn(cpu, 0x1003E230u, s->iArena, tmp_sp, 0, 0);
+    memcpy(&new_next_grid, mem_ptr(tmp_sp), 16);
+    if (arena_is_oob(a, &new_next_grid)) return;
+
+    uint32_t new_flags = arena_get_tile_flags(a, &new_next_grid);
+    uint32_t own_bit = (1u << s->iPlayerIdx) << 24;
+    if ((new_flags & 0x00020200u) == 0x00020200u ||
+        (new_flags & 0x00020100u) == 0x00020100u ||
+        (new_flags & own_bit) != 0) {
+        return; /* Never pivot into a wall or self; continue straight to normal tile turn */
+    }
+
+    /* Clear provisional straight-ahead target tile occupancy if no body segment sits on it */
+    bool body_on_old = false;
+    for (int32_t bi = 0; bi < s->iLength; bi++) {
+        int32_t ridx = (s->iRingHead - bi) & 0x3F;
+        if (vec3_eq(&ring[ridx].iGridPos, &s->iTargetNode.iGridPos)) {
+            body_on_old = true;
+            break;
+        }
+    }
+    if (!body_on_old) {
+        call_guest_fn(cpu, 0x10043660u, s->iArena, s->iPlayerIdx, s_va + 0x14u, 0u);
+    }
+
+    /* Redirect cleanly at tile center (k = 0: zero rewind, zero ring mutation) */
+    s->iHeadNode.iFlags = 0;
+    s->iTargetNode = s->iHeadNode;
+    s->iTargetNode.iFlags = 0;
+    s->iTargetNode.iGridPos = new_next_grid;
+    arena_grid_to_world(a, &s->iTargetNode.iWorldPos, &new_next_grid);
+
+    s->iDeltaNode.iGridPos = step_g;
+    s->iDeltaNode.iWorldPos = step_w;
+
+    call_guest_fn(cpu, 0x10043660u, s->iArena, s->iPlayerIdx, s_va + 0x6Cu, 1u);
+    call_guest_fn(cpu, 0x10043660u, s->iArena, s->iPlayerIdx, s_va + 0x14u, 1u);
+
+    snake_build_turn_spline(s);
+    snake_on_enter_target_tile(cpu, s, s_va, a, new_flags);
+    ext->grace_used_this_tile = 1;
+    ext->prev_tile_had_event = ((new_flags & 0x3D0000u) != 0) ? 1 : 0;
+}
+
 /* 0x10083140: CSnake::StepMovement */
 bool decomp_snake_step_movement(Cpu *cpu) {
     uint32_t s_va = cpu->r[0];
@@ -2394,13 +2516,15 @@ bool decomp_snake_step_movement(Cpu *cpu) {
     CArena *a = GUEST_PTR(CArena, s->iArena);
     TSnakeNode *ring = snake_ring(s);
 
-    /* Apply late-turn corner grace if a turn arrived just after crossing a tile center */
+    /* Apply visual-synced T0 center pivot (zero rewind) or opt-in late-turn corner grace */
+    snake_try_t0_pivot(cpu, s, s_va, a, ring);
     snake_try_corner_grace(cpu, s, s_va, a, ring);
 
     s->iMoveAccum += (s->iSpeed >> 2);
 
     while ((s->iMoveAccum - (s->iSubStep << 12)) >= FX_ONE) {
         s->iSubStep++;
+        snake_ext(s)->t0_pivot_armed = 0;
         if (s->iDying) return true;
 
         s->iHeadNode.iWorldPos.x += s->iDeltaNode.iWorldPos.x;
@@ -2470,6 +2594,7 @@ bool decomp_snake_step_movement(Cpu *cpu) {
         SnakeCtrlExt *ext = snake_ext(s);
         ext->grace_used_this_tile = 0;
         ext->prev_tile_had_event = 0;
+        ext->grace_eligible = 0;
 
         s->iBouncedThisTile = 0;
         for (int i = 0; i < 4; i++) {
@@ -2619,10 +2744,21 @@ bool decomp_snake_step_movement(Cpu *cpu) {
 
         snake_build_turn_spline(s);
 
-        ext->prev_tile_had_event = (bounced_wall != 0 || (cur_flags & 0x400000u) != 0 ||
-                                    (next_flags & 0x3D0000u) != 0) ? 1 : 0;
+        bool was_in_combo = (s->iInCombo != 0);
+        bool tile_event = (bounced_wall != 0 || (cur_flags & 0x400000u) != 0 ||
+                           (next_flags & 0x3D0000u) != 0 || was_in_combo);
+        ext->prev_tile_had_event = tile_event ? 1 : 0;
 
         snake_on_enter_target_tile(cpu, s, s_va, a, next_flags);
+
+        ext->t0_pivot_armed = (interp_is_active() &&
+                               g_cfg.ctrl_low_latency &&
+                               snake_is_human_active(s) &&
+                               !s->iDying && !s->iDead &&
+                               !s->iFlipping && !s->iPendingFlip && !s->iPendingTeleport &&
+                               !tile_event &&
+                               s->iLength > 4 &&
+                               s->iSubStep == 0) ? 1 : 0;
     }
 
     /* Post-substep interpolation & camera target update */

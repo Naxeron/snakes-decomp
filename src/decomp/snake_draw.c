@@ -683,6 +683,9 @@ static void snake_draw_tile_glows(CSnake *s, CRenderer3D *r) {
     const TSnakeNode *ring = GUEST_PTR(const TSnakeNode, s->iRingBuf);
 
     TVector4 tile_grid = s->iTargetNode.iGridPos;
+    if (g_interp_subframe) {
+        interp_get_snake_glow_tile(s, &tile_grid);
+    }
     TVector4 tile_world;
     vec4_set(&tile_world, 0, 0, 0);
 
