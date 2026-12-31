@@ -9,7 +9,7 @@ All original game logic, 3D math, camera/frustum pipeline, display-list builder,
 - **OS**: Linux (x86_64)
 - **Build tools**: CMake >= 3.19, C11 compiler (`gcc` / `clang`), `pkg-config`, Ninja or Make
 - **Libraries**: `SDL3`, `FreeType 2`, `OpenGL`, `zlib`
-- **Game files (not included)**: Your own copy of the original N-Gage **Snakes** (`6r45_1`) directory placed at `apps/6r45_1/` (containing `6r45_1.app`, `6r45-zz01.pak`..`6r45-zz05.pak`, `.r01`..`.r05`, `.cfg`, etc.)
+- **Game files (not included)**: Your own copy of **Snakes** game assets placed in `apps/6r45_1/` — either the N-Gage `6r45_1` files (`6r45-zz01.pak`..`6r45-zz05.pak`, `.r01`..`.r05`; `6r45_1.app` optional), Symbian S60 2nd Edition (e.g. Nokia N70) extracted files, or Symbian S60 3rd Edition extracted `.sis`/`.sisx` assets (`6r45-zz01.pakc`..`6r45-zz05.pakc`, `6r45_1b.r01`..`.r05`)
 
 ## Building
 
@@ -90,7 +90,7 @@ python3 tools/verify_parity.py
 
 The `android/` directory contains a native Android Gradle/NDK port using SDL3, OpenGL ES 3.0 MSAA, FreeType HD fonts, and both portrait & landscape layouts:
 
-- **User-supplied game files**: On first launch, import your own N-Gage `6R45_1` `.zip` archive (any nesting depth/casing) or `6R45_1` folder via Android's file picker. (Symbian S60 3rd Edition `.sis` builds are not compatible with this N-Gage `6r45_1.app` decompilation.)
+- **User-supplied game files**: On first launch, import your own **Snakes** package via Android's file picker — supports N-Gage `6R45_1` `.zip` archives, Symbian S60 3rd Edition `.sis`/`.sisx` installers (standalone or inside a `.zip`, with automatic Blowfish `.pakc` decryption and compressed Unicode `.rXX` decoding), Symbian S60 2nd Edition (e.g. Nokia N70) `.sis` installers, or an extracted game folder. No `6r45_1.app` binary is required.
 - **Both orientations**: Portrait renders the HD 4:5 viewport above an unobstructed Nokia-style touch control deck; rotating to Landscape switches live to widescreen 3D with translucent floating controls. Bluetooth/USB gamepads are supported automatically.
 - **Live HD toggles**: Tap `SET` in-game (or configure in the launcher) to toggle the HD OpenGL ES 3.0 renderer, widescreen, 44.1 kHz stereo audio, HD fonts, high-FPS 3D interpolation, GPU horizon fog, skip intro logos, touch opacity, and haptics.
 

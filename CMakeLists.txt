@@ -7,6 +7,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(SNAKES_SOURCES
     src/main.c
     src/runtime/mem.c
+    src/runtime/rodata_synth.c
+    src/runtime/s60_assets.c
     src/runtime/hle.c
     src/runtime/hle_euser.c
     src/runtime/hle_fs.c

@@ -452,6 +452,10 @@ bool decomp_sprite_create_des_l(Cpu *cpu) {
     uint32_t type = w0 >> 28;
     int32_t  len  = (int32_t)(w0 & DES_LEN_MASK);
     uint32_t ptr  = (type == DES_PTRC) ? w1 : (type == DES_PTR) ? w2 : (type == DES_BUFC_PTR) ? (w2 + 4u) : w2;
+    if (ptr == 0 || len <= 0) {
+        cpu->r[0] = 0;
+        return true;
+    }
 
     CBitStream bs;
     bitstream_init(&bs, 0);
@@ -541,16 +545,18 @@ static void sprite_blit_impl(CSprite *dst_spr, int32_t x, int32_t y, const CSpri
 }
 
 bool decomp_sprite_blit_pt(Cpu *cpu) {
+    if (cpu->r[0] == 0 || cpu->r[3] == 0) return true;
     uint32_t pt_va = cpu->r[1];
     int32_t x = (int32_t)mem_r32(pt_va + 4u);
     int32_t y = (int32_t)mem_r32(pt_va + 8u);
-    const CSprite *src = cpu->r[3] ? GUEST_PTR(const CSprite, cpu->r[3]) : NULL;
+    const CSprite *src = GUEST_PTR(const CSprite, cpu->r[3]);
     sprite_blit_impl(GUEST_PTR(CSprite, cpu->r[0]), x, y, src);
     return true;
 }
 
 bool decomp_sprite_blit(Cpu *cpu) {
-    const CSprite *src = cpu->r[3] ? GUEST_PTR(const CSprite, cpu->r[3]) : NULL;
+    if (cpu->r[0] == 0 || cpu->r[3] == 0) return true;
+    const CSprite *src = GUEST_PTR(const CSprite, cpu->r[3]);
     sprite_blit_impl(GUEST_PTR(CSprite, cpu->r[0]), (int32_t)cpu->r[1], (int32_t)cpu->r[2], src);
     return true;
 }
@@ -574,6 +580,7 @@ bool decomp_sprite_decompress_frame(Cpu *cpu) {
 }
 
 bool decomp_sprite_fill(Cpu *cpu) {
+    if (cpu->r[0] == 0) return true;
     CSprite *s = GUEST_PTR(CSprite, cpu->r[0]);
     uint16_t col = (uint16_t)(cpu->r[1] & 0xFFFFu);
     if ((col & 0xF000u) == 0) s->iHasAlpha = 1;
@@ -587,6 +594,7 @@ bool decomp_sprite_dump_all(Cpu *cpu)   { (void)cpu; return true; }
 bool decomp_sprite_dump_frame(Cpu *cpu) { (void)cpu; return true; }
 
 bool decomp_sprite_draw_to_rend(Cpu *cpu) {
+    if (cpu->r[0] == 0) return true;
     const CSprite        *s    = GUEST_PTR(const CSprite, cpu->r[0]);
     uint32_t              rend = cpu->r[1];
     const TSpriteDrawCmd *cmd  = GUEST_PTR(const TSpriteDrawCmd, cpu->r[2]);

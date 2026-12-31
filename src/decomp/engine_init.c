@@ -83,10 +83,23 @@ static inline void make_tptr8_words(uint32_t data_va, uint32_t sz, uint32_t out[
 
 static uint32_t load_sprite_from_pak(Cpu *cpu, uint32_t eng_va, const char *name) {
     uint32_t data_va = 0, data_sz = 0;
-    pak_find_entry(eng_va, name, &data_va, &data_sz);
+    if (!pak_find_entry(eng_va, name, &data_va, &data_sz) || data_va == 0 || data_sz == 0) {
+        return 0u;
+    }
     uint32_t tptr[3];
     make_tptr8_words(data_va, data_sz, tptr);
     return call_guest_fn(cpu, 0x1008BA5Cu, tptr[0], tptr[1], tptr[2], 0);
+}
+
+static uint32_t load_sprite_from_pak_or_blank(Cpu *cpu, uint32_t eng_va, const char *name) {
+    uint32_t sp = load_sprite_from_pak(cpu, eng_va, name);
+    if (sp != 0) return sp;
+    sp = call_guest_fn(cpu, 0x1008BAF8u, 1u, 1u, 0, 0);
+    if (sp != 0) {
+        call_guest_fn(cpu, 0x1008CC80u, sp, 0x0000u, 0, 0);
+        mem_w8(sp + 0x2Eu, 0); /* iVisible = 0 */
+    }
+    return sp;
 }
 
 static uint32_t load_mesh_from_pak(Cpu *cpu, uint32_t eng_va, uint32_t mesh_mgr,
@@ -370,7 +383,7 @@ bool decomp_engine_load_fonts_menus(Cpu *cpu) {
         fset = call_guest_fn(cpu, 0x10052F3Cu, fset, 0, 0, 0);
     mem_w32(eng_va + ENG_OFF_FONT_SET, fset);
 
-    uint32_t life_sp = load_sprite_from_pak(cpu, eng_va, "life.spt");
+    uint32_t life_sp = load_sprite_from_pak_or_blank(cpu, eng_va, "life.spt");
     mem_w32(eng_va + ENG_OFF_LIFE_SPRITE, life_sp);
     uint32_t life_copy = call_guest_fn(cpu, 0x1008BAF8u,
                                        mem_r32(life_sp + 0x1Cu), mem_r32(life_sp + 0x20u), 0, 0);
@@ -378,10 +391,10 @@ bool decomp_engine_load_fonts_menus(Cpu *cpu) {
     mem_w32(life_copy + 4u, mem_r32(life_sp + 4u));
     mem_w32(life_copy + 8u, mem_r32(life_sp + 8u));
 
-    mem_w32(fset + 0x04u, load_sprite_from_pak(cpu, eng_va, "123.spt"));
-    mem_w32(fset + 0x08u, load_sprite_from_pak(cpu, eng_va, "low_abc.spt"));
-    mem_w32(fset + 0x0Cu, load_sprite_from_pak(cpu, eng_va, "upper_abc.spt"));
-    mem_w32(fset + 0x10u, load_sprite_from_pak(cpu, eng_va, "autocomplete_abc.spt"));
+    mem_w32(fset + 0x04u, load_sprite_from_pak_or_blank(cpu, eng_va, "123.spt"));
+    mem_w32(fset + 0x08u, load_sprite_from_pak_or_blank(cpu, eng_va, "low_abc.spt"));
+    mem_w32(fset + 0x0Cu, load_sprite_from_pak_or_blank(cpu, eng_va, "upper_abc.spt"));
+    mem_w32(fset + 0x10u, load_sprite_from_pak_or_blank(cpu, eng_va, "autocomplete_abc.spt"));
 
     uint32_t menu_mgr = call_guest_fn(cpu, 0x10092DECu, 0x2A0u, 0, 0, 0);
     if (menu_mgr != 0) {
@@ -434,9 +447,9 @@ bool decomp_engine_load_game_sprites(Cpu *cpu) {
     /* 3 powerup HUD icon sprites */
     uint32_t pwr_arr = guest_alloc(12u);
     mem_w32(eng_va + ENG_OFF_POWERUP_SPRITES, pwr_arr);
-    mem_w32(pwr_arr + 0u, load_sprite_from_pak(cpu, eng_va, "shield.spt"));
-    mem_w32(pwr_arr + 4u, load_sprite_from_pak(cpu, eng_va, "tele.spt"));
-    mem_w32(pwr_arr + 8u, load_sprite_from_pak(cpu, eng_va, "tunnel.spt"));
+    mem_w32(pwr_arr + 0u, load_sprite_from_pak_or_blank(cpu, eng_va, "shield.spt"));
+    mem_w32(pwr_arr + 4u, load_sprite_from_pak_or_blank(cpu, eng_va, "tele.spt"));
+    mem_w32(pwr_arr + 8u, load_sprite_from_pak_or_blank(cpu, eng_va, "tunnel.spt"));
     for (uint32_t i = 0; i < 3; i++) {
         uint32_t sp = mem_r32(pwr_arr + i * 4u);
         if (sp != 0) {
@@ -445,10 +458,12 @@ bool decomp_engine_load_game_sprites(Cpu *cpu) {
         }
     }
 
-    uint32_t win_sp = load_sprite_from_pak(cpu, eng_va, "window.spt");
+    uint32_t win_sp = load_sprite_from_pak_or_blank(cpu, eng_va, "window.spt");
     mem_w32(eng_va + ENG_OFF_WINDOW_SPRITE, win_sp);
-    mem_w8(win_sp + 0x25u, 1);
-    mem_w8(win_sp + 0x2Cu, 1);
+    if (win_sp != 0) {
+        mem_w8(win_sp + 0x25u, 1);
+        mem_w8(win_sp + 0x2Cu, 1);
+    }
 
     /* 5 languages x 11 tutorial slide sprites (EN, FR, DE, ES, IT) */
     static const struct { uint32_t off; const char *pfx; } kTutLangs[5] = {
@@ -464,7 +479,7 @@ bool decomp_engine_load_game_sprites(Cpu *cpu) {
         for (int i = 0; i <= 10; i++) {
             char name[16];
             snprintf(name, sizeof(name), "%si%d.spt", kTutLangs[l].pfx, i);
-            mem_w32(arr + (uint32_t)(i * 4), load_sprite_from_pak(cpu, eng_va, name));
+            mem_w32(arr + (uint32_t)(i * 4), load_sprite_from_pak_or_blank(cpu, eng_va, name));
         }
     }
 
@@ -512,18 +527,22 @@ bool decomp_engine_load_game_sprites(Cpu *cpu) {
     }
     mem_w32(eng_va + ENG_OFF_COUNTDOWN_TIMER, ctimer);
 
-    mem_w32(eng_va + ENG_OFF_FATNUMBERS, load_sprite_from_pak(cpu, eng_va, "fatnumbers.spt"));
-    mem_w32(eng_va + ENG_OFF_BIGFATNUMBERS, load_sprite_from_pak(cpu, eng_va, "bigfatnumbers.spt"));
+    mem_w32(eng_va + ENG_OFF_FATNUMBERS, load_sprite_from_pak_or_blank(cpu, eng_va, "fatnumbers.spt"));
+    mem_w32(eng_va + ENG_OFF_BIGFATNUMBERS, load_sprite_from_pak_or_blank(cpu, eng_va, "bigfatnumbers.spt"));
 
-    uint32_t ev_empty = load_sprite_from_pak(cpu, eng_va, "evolver_bar-empty.spt");
+    uint32_t ev_empty = load_sprite_from_pak_or_blank(cpu, eng_va, "evolver_bar-empty.spt");
     mem_w32(eng_va + ENG_OFF_EVOLVER_EMPTY, ev_empty);
-    mem_w32(ev_empty + 4u, 0u);
-    mem_w32(ev_empty + 8u, 0u);
+    if (ev_empty != 0) {
+        mem_w32(ev_empty + 4u, 0u);
+        mem_w32(ev_empty + 8u, 0u);
+    }
 
-    uint32_t ev_full = load_sprite_from_pak(cpu, eng_va, "evolver_bar-full.spt");
+    uint32_t ev_full = load_sprite_from_pak_or_blank(cpu, eng_va, "evolver_bar-full.spt");
     mem_w32(eng_va + ENG_OFF_EVOLVER_FULL, ev_full);
-    mem_w32(ev_full + 4u, 0u);
-    mem_w32(ev_full + 8u, 0u);
+    if (ev_full != 0) {
+        mem_w32(ev_full + 4u, 0u);
+        mem_w32(ev_full + 8u, 0u);
+    }
 
     pak_unload_u16_lit(cpu, eng_va, 0x100975D8u); /* "6R45-ZZ01.PAK" */
     return true;

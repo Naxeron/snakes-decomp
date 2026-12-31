@@ -1,4 +1,5 @@
 #include "mem.h"
+#include "rodata_synth.h"
 
 uint8_t *g_code_mem = NULL;
 uint32_t g_code_size = 0;
@@ -22,47 +23,61 @@ bool mem_init(const char *app_path) {
     s_static_ptr = GUEST_STATIC_BASE + 0x100;
     s_heap_head = 0;
 
-    FILE *f = fopen(app_path, "rb");
-    if (!f) {
-        SNAKES_FATAL("[MEM] cannot open %s\n", app_path);
-        return false;
-    }
-    fseek(f, 0, SEEK_END);
-    long fsize = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *raw = (uint8_t *)malloc((size_t)fsize);
-    if (!raw || fread(raw, 1, (size_t)fsize, f) != (size_t)fsize) {
-        fclose(f);
-        free(raw);
-        return false;
-    }
-    fclose(f);
+    bool loaded_native_app = false;
+    if (app_path && app_path[0]) {
+        FILE *f = fopen(app_path, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long fsize = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (fsize > 0x80) {
+                uint8_t *raw = (uint8_t *)malloc((size_t)fsize);
+                if (raw && fread(raw, 1, (size_t)fsize, f) == (size_t)fsize) {
+                    /* Parse E32ImageHeader: code_size at 0x30, text_size at 0x60, code_offset at 0x64 */
+                    uint32_t code_size = 0, text_size = 0, code_off = 0, comp_type = 0;
+                    memcpy(&comp_type, raw + 0x1C, 4);
+                    memcpy(&code_size, raw + 0x30, 4);
+                    memcpy(&text_size, raw + 0x60, 4);
+                    memcpy(&code_off,  raw + 0x64, 4);
 
-    /* Parse E32ImageHeader: code_size at 0x30, text_size at 0x60, code_offset at 0x64 */
-    uint32_t code_size, text_size, code_off;
-    memcpy(&code_size, raw + 0x30, 4);
-    memcpy(&text_size, raw + 0x60, 4);
-    memcpy(&code_off,  raw + 0x64, 4);
-
-    g_code_size = code_size;
-    g_code_mem = (uint8_t *)calloc(1, code_size + 4096);
-    memcpy(g_code_mem, raw + code_off, code_size);
-    free(raw);
-
-    /* Patch IAT at text_size: entry i -> HLE_THUNK_BASE + i * 4 */
-    uint32_t iat_pos = text_size;
-    int idx = 0;
-    while (iat_pos + 4 <= code_size) {
-        uint32_t ord;
-        memcpy(&ord, g_code_mem + iat_pos, 4);
-        if (ord == 0) break;
-        uint32_t thunk = HLE_THUNK_BASE + (uint32_t)(idx * 4);
-        memcpy(g_code_mem + iat_pos, &thunk, 4);
-        iat_pos += 4;
-        idx++;
+                    if (comp_type == 0 && code_size == SYNTH_CODE_SIZE &&
+                        text_size == SYNTH_TEXT_SIZE &&
+                        (uint64_t)code_off + (uint64_t)code_size <= (uint64_t)fsize) {
+                        g_code_size = code_size;
+                        g_code_mem = (uint8_t *)calloc(1, code_size + 4096);
+                        if (g_code_mem) {
+                            memcpy(g_code_mem, raw + code_off, code_size);
+                            /* Patch IAT at text_size: entry i -> HLE_THUNK_BASE + i * 4 */
+                            uint32_t iat_pos = text_size;
+                            int idx = 0;
+                            while (iat_pos + 4 <= code_size) {
+                                uint32_t ord;
+                                memcpy(&ord, g_code_mem + iat_pos, 4);
+                                if (ord == 0) break;
+                                uint32_t thunk = HLE_THUNK_BASE + (uint32_t)(idx * 4);
+                                memcpy(g_code_mem + iat_pos, &thunk, 4);
+                                iat_pos += 4;
+                                idx++;
+                            }
+                            fprintf(stderr, "[MEM] loaded %s: code_size=0x%X, patched %d IAT entries\n",
+                                    app_path, code_size, idx);
+                            loaded_native_app = true;
+                        }
+                    }
+                }
+                free(raw);
+            }
+            fclose(f);
+        }
     }
-    fprintf(stderr, "[MEM] loaded %s: code_size=0x%X, patched %d IAT entries\n",
-            app_path, code_size, idx);
+
+    if (!loaded_native_app) {
+        g_code_size = SYNTH_CODE_SIZE;
+        g_code_mem = (uint8_t *)calloc(1, g_code_size + 4096);
+        if (!g_code_mem) return false;
+        rodata_synth_populate(g_code_mem, g_code_size);
+        fprintf(stderr, "[MEM] initialized synthetic rodata/vtable table (no 6r45_1.app required)\n");
+    }
 
     g_ram_mem = (uint8_t *)calloc(1, GUEST_RAM_SIZE);
     if (!g_ram_mem) return false;

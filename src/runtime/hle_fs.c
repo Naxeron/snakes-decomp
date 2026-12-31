@@ -1,5 +1,6 @@
 #include "hle.h"
 #include "symbian.h"
+#include "s60_assets.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <strings.h>
@@ -55,6 +56,30 @@ static bool map_symbian_path(const char *sym_path, char *host_out, size_t out_sz
     }
     /* Read-only game assets from app_dir (apps/6r45_1) */
     if (find_file_ci(g_rt.app_dir, base, host_out, out_sz)) return true;
+
+    /* S60 3rd Edition fallback: *.pak -> *.pakc */
+    size_t blen = strlen(base);
+    if (blen > 4 && strcasecmp(base + blen - 4, ".pak") == 0) {
+        char pakc[280];
+        snprintf(pakc, sizeof(pakc), "%sc", base);
+        if (find_file_ci(g_rt.app_dir, pakc, host_out, out_sz)) return true;
+    }
+
+    /* S60 3rd / 2nd Edition fallback: 6r45_1.rXX -> 6r45_1b.rXX / 6r45_1.rsc / 6r45_1b.rsc */
+    if (strncasecmp(base, "6r45_1.", 7) == 0 && (base[7] == 'r' || base[7] == 'R')) {
+        char s60r[280];
+        snprintf(s60r, sizeof(s60r), "6r45_1b.%s", base + 7);
+        if (find_file_ci(g_rt.app_dir, s60r, host_out, out_sz)) return true;
+        if (strcasecmp(base + 7, "r01") == 0) {
+            static const char *kRscFallbacks[] = {
+                "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
+            };
+            for (size_t k = 0; k < sizeof(kRscFallbacks) / sizeof(kRscFallbacks[0]); k++) {
+                if (find_file_ci(g_rt.app_dir, kRscFallbacks[k], host_out, out_sz)) return true;
+            }
+        }
+    }
+
     /* Fallback: also check apps/6r45 */
     char alt[512];
     snprintf(alt, sizeof(alt), "%s/../6r45", g_rt.app_dir);
@@ -66,39 +91,130 @@ static bool map_symbian_path(const char *sym_path, char *host_out, size_t out_sz
 
 /* ================= SYMBIAN .R01 BINARY RESOURCE READER ================= */
 typedef struct RscData {
-    uint8_t *buf;
-    size_t   size;
-    uint16_t index_off;
-    int      count;
+    uint8_t  *buf;
+    size_t    size;
+    uint16_t  index_off;
+    int       count;
+    bool      is_s60v3;
+    uint8_t **decoded;
+    size_t   *decoded_len;
 } RscData;
 
 #define MAX_RSC_FILES 8
 static RscData s_rsc[MAX_RSC_FILES];
 static RscData s_default_rsc;
+static uint8_t s_fallback_ltext[516];
+
+static void rsc_free(RscData *r) {
+    if (!r) return;
+    if (r->decoded) {
+        for (int i = 0; i < r->count; i++) {
+            free(r->decoded[i]);
+        }
+        free(r->decoded);
+    }
+    free(r->decoded_len);
+    free(r->buf);
+    memset(r, 0, sizeof(*r));
+}
 
 static bool rsc_load_host(RscData *r, const char *path) {
+    rsc_free(r);
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz < 8) { fclose(f); return false; }
+    if (sz < 24) { fclose(f); return false; }
     uint8_t *b = (uint8_t *)malloc((size_t)sz);
-    if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); fclose(f); return false; }
+    if (!b || fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); fclose(f); return false; }
     fclose(f);
-    uint16_t idx_off;
+
+    uint32_t magic = 0;
+    memcpy(&magic, b, 4);
+    if (magic == 0x101F4A6Bu) {
+        /* Symbian v3 Compressed Unicode RSS (e.g. S60 3rd Edition 6r45_1b.r01..r161) */
+        uint16_t idx_off = 0;
+        memcpy(&idx_off, b + sz - 2, 2);
+        if (idx_off < 20u || (size_t)idx_off >= (size_t)sz) { free(b); return false; }
+        int cnt = ((int)sz - (int)idx_off) / 2 - 1;
+        size_t mask_bytes = (size_t)((cnt + 7) / 8);
+        if (cnt <= 0 || 19u + mask_bytes > (size_t)idx_off) { free(b); return false; }
+
+        r->buf = b;
+        r->size = (size_t)sz;
+        r->index_off = idx_off;
+        r->count = cnt;
+        r->is_s60v3 = true;
+        r->decoded = (uint8_t **)calloc((size_t)cnt, sizeof(uint8_t *));
+        r->decoded_len = (size_t *)calloc((size_t)cnt, sizeof(size_t));
+        if (!r->decoded || !r->decoded_len) { rsc_free(r); return false; }
+
+        const uint8_t *bitmask = b + 19;
+        for (int i = 0; i < cnt; i++) {
+            uint16_t s0 = 0, s1 = 0;
+            memcpy(&s0, b + idx_off + i * 2, 2);
+            memcpy(&s1, b + idx_off + (i + 1) * 2, 2);
+            if (s1 < s0 || s1 > (size_t)sz) continue;
+            bool is_c = ((bitmask[i >> 3] >> (i & 7)) & 1u) != 0;
+            s60_rsc_decode_entry(b + s0, (size_t)(s1 - s0), is_c,
+                                 &r->decoded[i], &r->decoded_len[i]);
+        }
+        return true;
+    }
+
+    uint16_t idx_off = 0;
     memcpy(&idx_off, b, 2);
     if (idx_off >= (size_t)sz) { free(b); return false; }
     r->buf = b;
     r->size = (size_t)sz;
     r->index_off = idx_off;
     r->count = ((int)sz - (int)idx_off) / 2 - 1;
+    r->is_s60v3 = false;
+    return true;
+}
+
+static bool rsc_build_fallback_ltext(const char *ascii, const uint8_t **out_ptr, size_t *out_len) {
+    if (!ascii) ascii = "";
+    size_t n = strlen(ascii);
+    if (n > 250u) n = 250u;
+    s_fallback_ltext[0] = (uint8_t)n;
+    for (size_t i = 0; i < n; i++) {
+        uint16_t ch = (uint16_t)(unsigned char)ascii[i];
+        memcpy(s_fallback_ltext + 1u + i * 2u, &ch, 2);
+    }
+    *out_ptr = s_fallback_ltext;
+    *out_len = 1u + n * 2u;
     return true;
 }
 
 static bool rsc_get_entry(const RscData *r, int res_id, const uint8_t **out_ptr, size_t *out_len) {
-    if (!r->buf) return false;
-    int idx = (res_id & 0xFFF) - 1;
+    if (!r || !r->buf) return false;
+    uint32_t uid_hi = ((uint32_t)res_id) >> 12;
+    int raw_idx = (res_id & 0xFFF);
+
+    if (r->is_s60v3) {
+        int s60_idx = 0;
+        if (uid_hi == 0x5DCB7u) {
+            /* Native S60v3 resource ID (e.g. from .lsc level script) */
+            s60_idx = raw_idx;
+        } else {
+            /* N-Gage 0x5DED8xxx resource ID -> remap to S60v3 index */
+            s60_idx = (int)s60_map_ngage_res_id((uint16_t)raw_idx);
+            if (s60_idx == 0) {
+                return rsc_build_fallback_ltext(s60_fallback_label((uint16_t)raw_idx), out_ptr, out_len);
+            }
+        }
+        int idx = s60_idx - 1;
+        if (idx < 0 || idx >= r->count || !r->decoded || !r->decoded[idx]) {
+            return rsc_build_fallback_ltext("", out_ptr, out_len);
+        }
+        *out_ptr = r->decoded[idx];
+        *out_len = r->decoded_len[idx];
+        return true;
+    }
+
+    int idx = raw_idx - 1;
     if (idx < 0 || idx >= r->count) return false;
     uint16_t s0, s1;
     memcpy(&s0, r->buf + r->index_off + idx * 2, 2);
@@ -118,20 +234,24 @@ void hle_fs_init(void) {
         if (s_files[i]) { fclose(s_files[i]); s_files[i] = NULL; }
     }
     for (int i = 0; i < MAX_RSC_FILES; i++) {
-        free(s_rsc[i].buf);
-        s_rsc[i].buf = NULL;
+        rsc_free(&s_rsc[i]);
     }
-    free(s_default_rsc.buf);
-    memset(s_rsc, 0, sizeof(s_rsc));
-    memset(&s_default_rsc, 0, sizeof(s_default_rsc));
+    rsc_free(&s_default_rsc);
     s_tmembuf_vtbl = 0;
     s_cdir_vtbl = 0;
     s_cdesc16_vtbl = 0;
     s_fman_vtbl = 0;
     char rpath[512];
-    if (find_file_ci(g_rt.app_dir, "6r45_1.r01", rpath, sizeof(rpath))) {
-        if (rsc_load_host(&s_default_rsc, rpath)) {
-            fprintf(stderr, "[FS] loaded default resource file %s (%d entries)\n", rpath, s_default_rsc.count);
+    static const char *kDefaultRsc[] = {
+        "6r45_1.r01", "6r45_1b.r01", "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
+    };
+    for (size_t k = 0; k < sizeof(kDefaultRsc) / sizeof(kDefaultRsc[0]); k++) {
+        if (find_file_ci(g_rt.app_dir, kDefaultRsc[k], rpath, sizeof(rpath))) {
+            if (rsc_load_host(&s_default_rsc, rpath)) {
+                fprintf(stderr, "[FS] loaded default resource file %s (%d entries%s)\n",
+                        rpath, s_default_rsc.count, s_default_rsc.is_s60v3 ? ", S60v3 compressed" : "");
+                break;
+            }
         }
     }
 }
@@ -145,6 +265,40 @@ uint32_t hle_rsc_read_des16(int resource_id) {
     /* Symbian AllocReadResourceAsDes16LC reads raw UTF-16LE bytes (len/2 chars) */
     uint32_t nchars = (uint32_t)(len / 2);
     return hbufc16_new_u16((const uint16_t *)p, nchars);
+}
+
+bool hle_rsc_read_u16_str(uint32_t res_id, uint16_t *out, uint32_t cap, uint32_t *out_len) {
+    if (!out || cap == 0) return false;
+    const RscData *rd = &s_default_rsc;
+    for (int i = MAX_RSC_FILES - 1; i >= 1; i--) {
+        if (s_rsc[i].buf) { rd = &s_rsc[i]; break; }
+    }
+    const uint8_t *p = NULL;
+    size_t len = 0;
+    if (!rsc_get_entry(rd, (int)res_id, &p, &len) || !p || len == 0) {
+        out[0] = 0;
+        if (out_len) *out_len = 0;
+        return false;
+    }
+    /* Decode Symbian LTEXT16 ([nchars][optional 0xAB pad][UTF-16LE]) or raw UTF-16LE */
+    const uint8_t *chars = p;
+    uint32_t nchars = 0;
+    uint8_t b0 = p[0];
+    if (len == (size_t)b0 * 2u + 1u) {
+        nchars = b0;
+        chars = p + 1;
+    } else if (len == (size_t)b0 * 2u + 2u && p[1] == 0xABu) {
+        nchars = b0;
+        chars = p + 2;
+    } else {
+        nchars = (uint32_t)(len / 2u);
+        chars = p;
+    }
+    if (nchars >= cap) nchars = cap - 1u;
+    if (nchars > 0) memcpy(out, chars, (size_t)nchars * 2u);
+    out[nchars] = 0;
+    if (out_len) *out_len = nchars;
+    return true;
 }
 
 /* ================= TParse helpers ================= */
@@ -498,6 +652,42 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                         n++;
                     }
                 }
+                if (n == 0 && strcasecmp(wild, "*.pak") == 0) {
+                    rewinddir(dp);
+                    while ((de = readdir(dp)) != NULL && n < 128) {
+                        if (de->d_name[0] == '.') continue;
+                        if (wildcard_ci(de->d_name, "*.pakc")) {
+                            size_t dl = strlen(de->d_name);
+                            if (dl > 5 && dl < sizeof(matches[n])) {
+                                /* Expose virtual name without trailing 'c' so pak_unload("6R45-ZZ01.PAK") matches */
+                                memcpy(matches[n], de->d_name, dl - 1);
+                                matches[n][dl - 1] = '\0';
+                                char full[512];
+                                snprintf(full, sizeof(full), "%s/%s", g_rt.app_dir, de->d_name);
+                                struct stat st;
+                                sizes[n] = (stat(full, &st) == 0) ? (uint32_t)st.st_size : 0;
+                                n++;
+                            }
+                        }
+                    }
+                } else if (n == 0 && strcasecmp(wild, "6r45_1.r??") == 0) {
+                    rewinddir(dp);
+                    while ((de = readdir(dp)) != NULL && n < 128) {
+                        if (de->d_name[0] == '.') continue;
+                        if (strncasecmp(de->d_name, "6r45_1b.r", 9) == 0 &&
+                            strlen(de->d_name) == 11 &&
+                            de->d_name[9] == '0' &&
+                            de->d_name[10] >= '1' && de->d_name[10] <= '5') {
+                            snprintf(matches[n], sizeof(matches[n]), "6r45_1.r%c%c",
+                                     de->d_name[9], de->d_name[10]);
+                            char full[512];
+                            snprintf(full, sizeof(full), "%s/%s", g_rt.app_dir, de->d_name);
+                            struct stat st;
+                            sizes[n] = (stat(full, &st) == 0) ? (uint32_t)st.st_size : 0;
+                            n++;
+                        }
+                    }
+                }
                 closedir(dp);
                 /* Deterministic alphabetical order across Linux/Android filesystems (matches Symbian ESortByName) */
                 for (int i = 0; i < n - 1; i++) {
@@ -817,9 +1007,8 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
             }
             case 12: { /* RResourceFile::Close() */
                 int slot = (int)mem_r32(r[0]);
-                if (slot > 0 && slot < MAX_RSC_FILES && s_rsc[slot].buf) {
-                    free(s_rsc[slot].buf);
-                    s_rsc[slot].buf = NULL;
+                if (slot > 0 && slot < MAX_RSC_FILES) {
+                    rsc_free(&s_rsc[slot]);
                 }
                 mem_w32(r[0], 0);
                 return true;
@@ -848,23 +1037,34 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
             }
             case 100: { /* TResourceReader::ReadHBufC16L() -> LTEXT16 in Symbian RSC */
                 uint32_t cur = mem_r32(r[0] + 0), end = mem_r32(r[0] + 4);
-                if (cur >= end) { r[0] = 0; return true; }
-                uint8_t nchars = mem_r8(cur++);
-                if (nchars == 0) {
-                    mem_w32(r[0] + 0, cur);
-                    r[0] = 0;
+                if (cur >= end) {
+                    uint32_t hb = guest_alloc_zero(8);
+                    mem_w32(hb, (DES_BUFC << 28) | 0u);
+                    r[0] = hb;
                     return true;
                 }
-                /* Symbian LTEXT16 pads with 0xAB if odd byte before UTF-16LE chars? Check!
-                   Wait: in Symbian RCOMP, LTEXT has 1-byte length, followed immediately by UTF-16LE if 2-byte aligned or 0xAB pad byte! */
-                if ((cur & 1) && cur < end && mem_r8(cur) == 0xAB) {
-                    cur++;
+                uint32_t nchars = mem_r8(cur++);
+                if (nchars == 0) {
+                    mem_w32(r[0] + 0, cur);
+                    uint32_t hb = guest_alloc_zero(8);
+                    mem_w32(hb, (DES_BUFC << 28) | 0u);
+                    r[0] = hb;
+                    return true;
                 }
-                uint32_t hb = guest_alloc_zero(4 + nchars * 2 + 4);
+                /* Symbian LTEXT16: uncompressed RCOMP inserts a 0xAB pad byte when UTF-16LE starts
+                 * on an odd byte; S60v3 compressed RSS entries omit padding. Match exact remaining size
+                 * so unpadded strings starting with U+00AB ('«') are never corrupted. */
+                uint32_t rem = (uint32_t)(end - cur);
+                if (rem == nchars * 2u + 1u && mem_r8(cur) == 0xABu) {
+                    cur++;
+                    rem--;
+                }
+                if (nchars * 2u > rem) nchars = rem / 2u;
+                uint32_t hb = guest_alloc_zero(4 + nchars * 2u + 4);
                 mem_w32(hb, (DES_BUFC << 28) | nchars);
-                if (cur + nchars * 2 <= end) {
-                    memcpy(mem_ptr(hb + 4), mem_ptr(cur), nchars * 2);
-                    cur += nchars * 2;
+                if (nchars > 0) {
+                    memcpy(mem_ptr(hb + 4), mem_ptr(cur), nchars * 2u);
+                    cur += nchars * 2u;
                 }
                 mem_w32(r[0] + 0, cur);
                 r[0] = hb;

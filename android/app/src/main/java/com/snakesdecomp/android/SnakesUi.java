@@ -310,7 +310,7 @@ public final class SnakesUi {
             subPaint.setTextSize(10.5f * density);
             subPaint.setLetterSpacing(0.20f);
             subPaint.setColor(TEXT_PERIWINKLE);
-            canvas.drawText("NOKIA N-GAGE  //  6R45_1 PORT", cx, h - 10f * density, subPaint);
+            canvas.drawText("NOKIA N-GAGE & SYMBIAN S60  //  HD PORT", cx, h - 10f * density, subPaint);
         }
     }
 

@@ -774,14 +774,14 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
     int32_t total_h = 0;
     for (uint32_t i = 0; i <= 10; i++) {
         uint32_t sp = mem_r32(tut_arr + i * 4u);
-        if (mem_r8(sp + 0x2Cu) != 0 && mem_r8(sp + 0x2Du) == 0)
+        if (sp != 0 && mem_r32(sp + 0x1Cu) > 1u && mem_r8(sp + 0x2Cu) != 0 && mem_r8(sp + 0x2Du) == 0)
             total_h += 1 + (int32_t)mem_r32(mem_r32(tut_arr) + 0x20u);
     }
 
     int32_t y_cur = 0x3F - (total_h >> 1);
     for (uint32_t i = 0; i <= 10; i++) {
         uint32_t sp = mem_r32(tut_arr + i * 4u);
-        if (mem_r8(sp + 0x2Cu) != 0) {
+        if (sp != 0 && mem_r32(sp + 0x1Cu) > 1u && mem_r8(sp + 0x2Cu) != 0) {
             uint32_t stk[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 12u };
             call_guest_fn_stack(cpu, 0x10038B98u, rend_va, 0x58u, (uint32_t)y_cur, sp, stk, 3);
             y_cur += 1 + (int32_t)mem_r32(sp + 0x20u);

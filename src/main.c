@@ -332,7 +332,23 @@ static bool find_app_file(const char *dir, char *out, size_t out_sz) {
         }
         closedir(dp);
     }
-    snprintf(out, out_sz, "%s/6r45_1.app", dir);
+    if (out_sz > 0) out[0] = '\0';
+    return false;
+}
+
+static bool dir_has_game_assets(const char *dir) {
+    DIR *dp = opendir(dir);
+    if (!dp) return false;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        if (strcasecmp(de->d_name, "6r45_1.app") == 0 ||
+            strcasecmp(de->d_name, "6r45-zz01.pak") == 0 ||
+            strcasecmp(de->d_name, "6r45-zz01.pakc") == 0) {
+            closedir(dp);
+            return true;
+        }
+    }
+    closedir(dp);
     return false;
 }
 
@@ -360,13 +376,12 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
         }
     }
 #endif
-    char probe[600];
-    if (find_app_file("apps/6r45_1", probe, sizeof(probe))) {
+    if (dir_has_game_assets("apps/6r45_1")) {
         snprintf(app_out, app_sz, "apps/6r45_1");
         snprintf(save_out, save_sz, "saves");
         return;
     }
-    if (find_app_file("../apps/6r45_1", probe, sizeof(probe))) {
+    if (dir_has_game_assets("../apps/6r45_1")) {
         snprintf(app_out, app_sz, "../apps/6r45_1");
         snprintf(save_out, save_sz, "../saves");
         return;
@@ -380,13 +395,13 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
             *slash = '\0';
             char dir_probe[560];
             snprintf(dir_probe, sizeof(dir_probe), "%s/apps/6r45_1", exe);
-            if (find_app_file(dir_probe, probe, sizeof(probe))) {
+            if (dir_has_game_assets(dir_probe)) {
                 snprintf(app_out, app_sz, "%s/apps/6r45_1", exe);
                 snprintf(save_out, save_sz, "%s/saves", exe);
                 return;
             }
             snprintf(dir_probe, sizeof(dir_probe), "%s/../apps/6r45_1", exe);
-            if (find_app_file(dir_probe, probe, sizeof(probe))) {
+            if (dir_has_game_assets(dir_probe)) {
                 snprintf(app_out, app_sz, "%s/../apps/6r45_1", exe);
                 snprintf(save_out, save_sz, "%s/../saves", exe);
                 return;

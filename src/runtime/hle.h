@@ -101,6 +101,7 @@ void hle_audio_net_reset(void);
 void hle_gfx_init(void);
 void hle_fs_init(void);
 uint32_t hle_rsc_read_des16(int resource_id);
+bool hle_rsc_read_u16_str(uint32_t res_id, uint16_t *out, uint32_t cap, uint32_t *out_len);
 void hle_active_add(uint32_t cactive_addr);
 ActiveObj *hle_active_find_or_add(uint32_t cactive_addr);
 

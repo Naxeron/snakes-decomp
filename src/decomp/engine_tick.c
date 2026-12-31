@@ -236,11 +236,21 @@ static void tick_state_boot_splash(Cpu *cpu, uint32_t eng_va) {
 
         switch (step) {
         case 0: {
+            uint32_t ng_logo = mem_r32(eng_va + 0x8364u);
+            if (ng_logo == 0) {
+                call_guest_fn(cpu, 0x10010C8Cu, eng_va, 0, 0, 0);
+                call_guest_fn(cpu, 0x10010D6Cu, eng_va, 0, 0, 0);
+                mem_w32(eng_va + 0x18E8u, 6u);
+                mem_w32(eng_va + 0x18E4u, 0u);
+                return;
+            }
             call_guest_fn(cpu, 0x1008CC80u, canvas, 0xF000u, 0, 0);
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x57u, 0x40u, mem_r32(eng_va + 0x8364u));
+            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x57u, 0x40u, ng_logo);
             uint32_t sub_spr = mem_r32(eng_va + 0x8374u);
-            int32_t y = 0xCE - ((int32_t)mem_r32(sub_spr + 0x20u) >> 1);
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, (uint32_t)y, sub_spr);
+            if (sub_spr != 0) {
+                int32_t y = 0xCE - ((int32_t)mem_r32(sub_spr + 0x20u) >> 1);
+                call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, (uint32_t)y, sub_spr);
+            }
             rend_start_fade(rend_va, 4u);
             break;
         }
@@ -248,38 +258,73 @@ static void tick_state_boot_splash(Cpu *cpu, uint32_t eng_va) {
             call_guest_fn(cpu, 0x10010C8Cu, eng_va, 0, 0, 0);
             call_guest_fn(cpu, 0x10010D6Cu, eng_va, 0, 0, 0);
             break;
-        case 6:
+        case 6: {
+            uint32_t nokia_logo = mem_r32(eng_va + 0x836Cu);
+            if (nokia_logo == 0) {
+                call_guest_fn(cpu, 0x10012AACu, eng_va, eng_va + ENG_OFF_RFS, 0, 0);
+                mem_w32(eng_va + 0x18E8u, 12u);
+                mem_w32(eng_va + 0x18E4u, 0u);
+                return;
+            }
             call_guest_fn(cpu, 0x1008CC80u, canvas, 0xF000u, 0, 0);
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, mem_r32(eng_va + 0x836Cu));
+            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, nokia_logo);
             rend_start_fade(rend_va, 2u);
             break;
+        }
         case 7:
             call_guest_fn(cpu, 0x10012AACu, eng_va, eng_va + ENG_OFF_RFS, 0, 0);
             break;
-        case 12:
+        case 12: {
+            uint32_t iomo_logo = mem_r32(eng_va + 0x8368u);
+            if (iomo_logo == 0) {
+                call_guest_fn(cpu, 0x10012968u, eng_va, 0, 0, 0);
+                mem_w32(eng_va + 0x18E8u, 18u);
+                mem_w32(eng_va + 0x18E4u, 0u);
+                return;
+            }
             call_guest_fn(cpu, 0x1008CC80u, canvas, 0xF05Cu, 0, 0);
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, mem_r32(eng_va + 0x8368u));
+            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, iomo_logo);
             rend_start_fade(rend_va, 2u);
             break;
+        }
         case 13:
             call_guest_fn(cpu, 0x10012968u, eng_va, 0, 0, 0);
             break;
-        case 18:
+        case 18: {
+            uint32_t arena_logo = mem_r32(eng_va + 0x8360u);
+            if (arena_logo == 0) {
+                call_guest_fn(cpu, 0x100112A0u, eng_va, 0, 0, 0);
+                call_guest_fn(cpu, 0x100120E8u, eng_va, 0, 0, 0);
+                mem_w32(eng_va + 0x18E8u, 24u);
+                mem_w32(eng_va + 0x18E4u, 0u);
+                return;
+            }
             call_guest_fn(cpu, 0x1008CC80u, canvas, 0xF000u, 0, 0);
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, mem_r32(eng_va + 0x8360u));
+            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, arena_logo);
             rend_start_fade(rend_va, 2u);
             break;
+        }
         case 19:
             call_guest_fn(cpu, 0x100112A0u, eng_va, 0, 0, 0);
             call_guest_fn(cpu, 0x100120E8u, eng_va, 0, 0, 0);
             break;
         case 24: {
+            uint32_t main_logo = mem_r32(eng_va + 0x8354u);
+            if (main_logo == 0) {
+                call_guest_fn(cpu, 0x1000AAACu, eng_va, 0, 0, 0);
+                call_guest_fn(cpu, 0x1000B408u, eng_va, 0, 0, 0);
+                mem_w32(eng_va + 0x18E8u, 30u);
+                mem_w32(eng_va + 0x18E4u, 0u);
+                return;
+            }
             call_guest_fn(cpu, 0x1008CC80u, canvas, 0xF000u, 0, 0);
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, mem_r32(eng_va + 0x8354u));
+            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, 0x67u, main_logo);
             uint32_t corner = mem_r32(eng_va + 0x8370u);
-            int32_t x = 0xB0 - ((int32_t)mem_r32(corner + 0x1Cu) >> 1);
-            int32_t y = (int32_t)mem_r32(corner + 0x20u) >> 1;
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, (uint32_t)x, (uint32_t)y, corner);
+            if (corner != 0) {
+                int32_t x = 0xB0 - ((int32_t)mem_r32(corner + 0x1Cu) >> 1);
+                int32_t y = (int32_t)mem_r32(corner + 0x20u) >> 1;
+                call_guest_fn(cpu, 0x1008BBCCu, canvas, (uint32_t)x, (uint32_t)y, corner);
+            }
             rend_start_fade(rend_va, 2u);
             break;
         }

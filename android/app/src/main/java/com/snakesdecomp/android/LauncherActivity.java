@@ -173,7 +173,7 @@ public final class LauncherActivity extends AppCompatActivity {
         dataCard.addView(badgeRow);
 
         TextView dataTitle = new TextView(this);
-        dataTitle.setText("N-Gage Package (6R45_1)");
+        dataTitle.setText("Snakes Package (N-Gage / Symbian S60)");
         dataTitle.setTextColor(SnakesUi.TEXT_WHITE);
         dataTitle.setTextSize(14.5f);
         dataTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -210,20 +210,17 @@ public final class LauncherActivity extends AppCompatActivity {
         dataCard.addView(feedbackView, fbLp);
 
         btnImportZip = new SnakesUi.HexBarButton(
-                this, "Import N-Gage .ZIP Archive", SnakesUi.HexBarButton.Style.SECONDARY);
+                this, "Import .ZIP / .SIS / .SISX", SnakesUi.HexBarButton.Style.SECONDARY);
         btnImportZip.setBarHeightDp(42f);
         btnImportZip.setShowRails(true);
         btnImportZip.setOnClickListener(v ->
                 zipPicker.launch(new String[] {
-                        "application/zip",
-                        "application/x-zip-compressed",
-                        "application/octet-stream",
                         "*/*"
                 }));
         dataCard.addView(btnImportZip, fullWidthLp(dp(6)));
 
         btnImportFolder = new SnakesUi.HexBarButton(
-                this, "Import 6R45_1 Folder", SnakesUi.HexBarButton.Style.CYAN);
+                this, "Import Game Folder", SnakesUi.HexBarButton.Style.CYAN);
         btnImportFolder.setBarHeightDp(42f);
         btnImportFolder.setShowRails(true);
         btnImportFolder.setOnClickListener(v -> folderPicker.launch(null));
@@ -395,7 +392,7 @@ public final class LauncherActivity extends AppCompatActivity {
         setImporting(true);
         feedbackView.setVisibility(View.GONE);
         ioExec.execute(() -> {
-            GameDataManager.ImportResult res = GameDataManager.importZip(this, uri);
+            GameDataManager.ImportResult res = GameDataManager.importPackage(this, uri);
             runOnUiThread(() -> {
                 setImporting(false);
                 showFeedback(res.ok, res.message);
@@ -441,7 +438,7 @@ public final class LauncherActivity extends AppCompatActivity {
         box.addView(title);
 
         TextView msg = new TextView(this);
-        msg.setText("This removes the imported 6R45_1 game assets so you can import another copy. Your save data (high scores & progress) will be kept.");
+        msg.setText("This removes the imported Snakes game assets so you can import another N-Gage or Symbian S60 copy. Your save data (high scores & progress) will be kept.");
         msg.setTextColor(SnakesUi.TEXT_PERIWINKLE);
         msg.setTextSize(13f);
         msg.setLineSpacing(dp(2.5f), 1f);

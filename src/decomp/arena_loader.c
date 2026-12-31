@@ -515,14 +515,19 @@ static void arena_load_level_l(Cpu *cpu, CArena *a, uint32_t arena_va,
             if (sc) call_vfunc(cpu, sc, 0x0Cu, 0x10u, arena_va, 0, 0);
         }
 
-        /* Parse optional level script (<stem>.txt) */
+        /* Parse optional level script (<stem>.txt or S60v3 <stem>.lsc) */
         memset(a->iTailBuf, 0, sizeof(a->iTailBuf));
         char txt_name[264];
         replace_ext_ascii(filename, ".txt", txt_name, (int)sizeof(txt_name));
         uint32_t txt_va = 0, txt_sz = 0;
         bool auto_activate = true;
+        bool found_script = pak_find_entry(a->iEngine, txt_name, &txt_va, &txt_sz) && txt_va != 0;
+        if (!found_script) {
+            replace_ext_ascii(filename, ".lsc", txt_name, (int)sizeof(txt_name));
+            found_script = pak_find_entry(a->iEngine, txt_name, &txt_va, &txt_sz) && txt_va != 0;
+        }
 
-        if (pak_find_entry(a->iEngine, txt_name, &txt_va, &txt_sz) && txt_va != 0) {
+        if (found_script) {
             auto_activate = false;
             const uint8_t *txt_bytes = mem_ptr(txt_va);
             uint8_t line[516];
@@ -549,22 +554,51 @@ static void arena_load_level_l(Cpu *cpu, CArena *a, uint32_t arena_va,
                         if (counting) continue;
                         p = skip_past_char(p, ':');
                         p = skip_ws_ctrl(p);
-                        for (int lang = 1; lang <= 5; lang++) {
-                            uint32_t dst_va = arena_va + 0xF3F8u + (uint32_t)lang * 0x100u;
-                            memset(mem_ptr(dst_va), 0, 0x100u);
-                            while (*p != 0 && *p != '"') p++;
-                            uint32_t out_va = dst_va;
-                            mem_w16(out_va, *p);
-                            out_va += 2u;
-                            if (*p != 0) p++;
-                            while (*p != 0) {
-                                uint8_t ch = *p++;
-                                mem_w16(out_va, ch);
-                                if (ch == '"') break;
-                                if (mem_r16(out_va) <= 0x1Fu) mem_w16(out_va, 0x20u);
-                                out_va += 2u;
+                        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+                            uint32_t res_id = 0;
+                            p += 2;
+                            while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')) {
+                                uint32_t nib = (*p <= '9') ? (uint32_t)(*p - '0')
+                                             : (*p <= 'F') ? (uint32_t)(*p - 'A' + 10)
+                                             : (uint32_t)(*p - 'a' + 10);
+                                res_id = (res_id << 4) | nib;
+                                p++;
                             }
-                            mem_w16(out_va + 2u, 0u);
+                            uint16_t tmp_u16[124];
+                            uint32_t nlen = 0;
+                            if (hle_rsc_read_u16_str(res_id, tmp_u16, 120, &nlen) && nlen > 0) {
+                                for (int lang = 1; lang <= 5; lang++) {
+                                    uint32_t dst_va = arena_va + 0xF3F8u + (uint32_t)lang * 0x100u;
+                                    memset(mem_ptr(dst_va), 0, 0x100u);
+                                    uint32_t out_va = dst_va;
+                                    mem_w16(out_va, '"'); out_va += 2u;
+                                    for (uint32_t j = 0; j < nlen; j++) {
+                                        uint16_t ch = tmp_u16[j];
+                                        if (ch <= 0x1Fu) ch = 0x20u;
+                                        mem_w16(out_va, ch); out_va += 2u;
+                                    }
+                                    mem_w16(out_va, '"'); out_va += 2u;
+                                    mem_w16(out_va, 0u);
+                                }
+                            }
+                        } else {
+                            for (int lang = 1; lang <= 5; lang++) {
+                                uint32_t dst_va = arena_va + 0xF3F8u + (uint32_t)lang * 0x100u;
+                                memset(mem_ptr(dst_va), 0, 0x100u);
+                                while (*p != 0 && *p != '"') p++;
+                                uint32_t out_va = dst_va;
+                                mem_w16(out_va, *p);
+                                out_va += 2u;
+                                if (*p != 0) p++;
+                                while (*p != 0) {
+                                    uint8_t ch = *p++;
+                                    mem_w16(out_va, ch);
+                                    if (ch == '"') break;
+                                    if (mem_r16(out_va) <= 0x1Fu) mem_w16(out_va, 0x20u);
+                                    out_va += 2u;
+                                }
+                                mem_w16(out_va + 2u, 0u);
+                            }
                         }
                     } else if (c0 == 't' || c0 == 'T') {
                         if (counting) continue;
@@ -572,28 +606,55 @@ static void arena_load_level_l(Cpu *cpu, CArena *a, uint32_t arena_va,
                         int32_t tidx = parse_decimal_int(p) - 1;
                         if (tidx < 0 || tidx > 8) continue;
                         p = skip_past_char(p, ':');
+                        p = skip_ws_ctrl(p);
                         uint32_t base_off = 0xF9F8u + (uint32_t)tidx * 0x600u;
-                        for (int lang = 1; lang <= 5; lang++) {
-                            p = skip_past_char(p, '"');
-                            p = skip_ws_ctrl(p);
-                            const uint8_t *end = p;
-                            while (*end != '"' && *end != '\n' && *end != '\r' && *end != 0) {
-                                end++;
+                        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+                            uint32_t res_id = 0;
+                            p += 2;
+                            while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F')) {
+                                uint32_t nib = (*p <= '9') ? (uint32_t)(*p - '0')
+                                             : (*p <= 'F') ? (uint32_t)(*p - 'A' + 10)
+                                             : (uint32_t)(*p - 'a' + 10);
+                                res_id = (res_id << 4) | nib;
+                                p++;
                             }
-                            while (end > line && (*end == '"' || *end <= 0x20u)) end--;
-                            while (end > line && *end == '"') end--;
-                            if ((intptr_t)(end - (p - 2)) > 0x80) {
-                                end = p + 0x7E;
+                            uint16_t tmp_u16[124];
+                            uint32_t nlen = 0;
+                            if (hle_rsc_read_u16_str(res_id, tmp_u16, 120, &nlen) && nlen > 0) {
+                                for (int lang = 1; lang <= 5; lang++) {
+                                    uint32_t out_va = arena_va + base_off + (uint32_t)lang * 0x100u;
+                                    memset(mem_ptr(out_va), 0, 0x100u);
+                                    for (uint32_t j = 0; j < nlen; j++) {
+                                        uint16_t ch = tmp_u16[j];
+                                        if (ch <= 0x1Fu) ch = 0x20u;
+                                        mem_w16(out_va, ch); out_va += 2u;
+                                    }
+                                    mem_w16(out_va, 0u);
+                                }
                             }
-                            uint32_t out_va = arena_va + base_off + (uint32_t)lang * 0x100u;
-                            while (p <= end) {
-                                uint8_t ch = *p++;
-                                mem_w16(out_va, ch);
-                                if (ch == 0) break;
-                                if (mem_r16(out_va) <= 0x1Fu) mem_w16(out_va, 0x20u);
-                                out_va += 2u;
+                        } else if (*p == '"') {
+                            for (int lang = 1; lang <= 5; lang++) {
+                                p = skip_past_char(p, '"');
+                                p = skip_ws_ctrl(p);
+                                const uint8_t *end = p;
+                                while (*end != '"' && *end != '\n' && *end != '\r' && *end != 0) {
+                                    end++;
+                                }
+                                while (end > line && (*end == '"' || *end <= 0x20u)) end--;
+                                while (end > line && *end == '"') end--;
+                                if ((intptr_t)(end - (p - 2)) > 0x80) {
+                                    end = p + 0x7E;
+                                }
+                                uint32_t out_va = arena_va + base_off + (uint32_t)lang * 0x100u;
+                                while (p <= end) {
+                                    uint8_t ch = *p++;
+                                    mem_w16(out_va, ch);
+                                    if (ch == 0) break;
+                                    if (mem_r16(out_va) <= 0x1Fu) mem_w16(out_va, 0x20u);
+                                    out_va += 2u;
+                                }
+                                p = skip_past_char(p, '"');
                             }
-                            p = skip_past_char(p, '"');
                         }
                     } else if (c0 == 'p' || c0 == 'P') {
                         if (counting || a->iFieldF3D4 == 0) continue;

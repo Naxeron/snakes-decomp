@@ -6,6 +6,7 @@ import android.net.Uri;
 import androidx.documentfile.provider.DocumentFile;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -13,25 +14,29 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Validates and imports user-supplied N-Gage Snakes (6R45_1) game files
- * from either a .ZIP archive or a folder selected via Android's Storage Access Framework.
+ * Validates and imports user-supplied Snakes game files from:
+ *   - N-Gage 6R45_1 .ZIP archives or extracted folders
+ *   - Symbian S60 3rd Edition .SIS / .SISX installers (or .ZIPs containing them)
+ *   - Symbian S60 1st & 2nd Edition (e.g. Nokia N70) .SIS installers (or .ZIPs containing them)
  */
 public final class GameDataManager {
 
-    private static final String[] REQUIRED_FILES = {
-            "6r45_1.app",
-            "6r45-zz01.pak",
-            "6r45-zz02.pak",
-            "6r45-zz03.pak",
-            "6r45-zz04.pak",
-            "6r45-zz05.pak",
-            "6r45_1.r01"
+    private static final int MAX_SIS_BYTES = 64 * 1024 * 1024;
+
+    private static final String[] RESOURCE_CANDIDATES = {
+            "6r45_1.r01",
+            "6r45_1b.r01",
+            "6r45_1.rsc",
+            "6r45_1b.rsc",
+            "6r45.r01",
+            "6r45.rsc"
     };
 
     public static final class DataStatus {
@@ -60,6 +65,35 @@ public final class GameDataManager {
         }
     }
 
+    private static final class Validation {
+        final boolean ready;
+        final int totalFiles;
+        final List<String> missing;
+        final String editionLabel;
+
+        Validation(boolean ready, int totalFiles, List<String> missing, String editionLabel) {
+            this.ready = ready;
+            this.totalFiles = totalFiles;
+            this.missing = missing;
+            this.editionLabel = editionLabel;
+        }
+    }
+
+    private static final class SisZipCandidate implements Comparable<SisZipCandidate> {
+        final String entryName;
+        final long size;
+
+        SisZipCandidate(String entryName, long size) {
+            this.entryName = entryName;
+            this.size = size;
+        }
+
+        @Override
+        public int compareTo(SisZipCandidate other) {
+            return Long.compare(other.size, this.size); // Largest first
+        }
+    }
+
     private GameDataManager() {}
 
     public static File getAppsRoot(Context ctx) {
@@ -80,44 +114,23 @@ public final class GameDataManager {
 
     public static DataStatus getStatus(Context ctx) {
         File appDir = getAppDir(ctx);
-        List<String> missing = new ArrayList<>();
         if (!appDir.isDirectory()) {
-            for (String req : REQUIRED_FILES) missing.add(req);
-            return new DataStatus(false, 0, missing,
-                    "No game files imported yet.\nImport your N-Gage Snakes .zip archive or 6R45_1 folder.");
+            return new DataStatus(false, 0, Collections.emptyList(),
+                    "No game files imported yet.\nImport a Snakes .ZIP archive, a Symbian .SIS / .SISX installer (N-Gage, S60 2nd / N70, or S60 3rd), or an extracted folder.");
         }
 
-        File[] files = appDir.listFiles();
-        int count = 0;
-        if (files != null) {
-            for (File f : files) {
-                if (f.isFile()) count++;
-            }
-        }
-
-        for (String req : REQUIRED_FILES) {
-            File found = findFileCaseInsensitive(appDir, req);
-            if (found == null || !found.isFile() || found.length() == 0) {
-                missing.add(req);
-            }
-        }
-
-        if (missing.isEmpty()) {
-            File appBin = findFileCaseInsensitive(appDir, "6r45_1.app");
-            if (!isValidE32App(appBin)) {
-                return new DataStatus(false, count, missing,
-                        "6r45_1.app is present but does not appear to be a valid N-Gage Symbian E32 binary.");
-            }
-            return new DataStatus(true, count, missing,
-                    "Verified N-Gage Snakes data (" + count + " files ready).");
+        Validation v = validateDirectory(appDir);
+        if (v.ready) {
+            return new DataStatus(true, v.totalFiles, v.missing,
+                    "Verified " + v.editionLabel + " data (" + v.totalFiles + " files ready).");
         }
 
         StringBuilder sb = new StringBuilder("Missing required files: ");
-        for (int i = 0; i < missing.size(); i++) {
+        for (int i = 0; i < v.missing.size(); i++) {
             if (i > 0) sb.append(", ");
-            sb.append(missing.get(i));
+            sb.append(v.missing.get(i));
         }
-        return new DataStatus(false, count, missing, sb.toString());
+        return new DataStatus(false, v.totalFiles, v.missing, sb.toString());
     }
 
     public static String getSaveSummary(Context ctx) {
@@ -137,14 +150,81 @@ public final class GameDataManager {
     }
 
     /**
-     * Import game files from any .zip archive containing 6r45_1.app (any nesting depth & casing).
+     * Backward-compatible entry point; accepts .ZIP archives as well as .SIS / .SISX installers.
      */
-    public static ImportResult importZip(Context ctx, Uri zipUri) {
+    public static ImportResult importZip(Context ctx, Uri uri) {
+        return importPackage(ctx, uri);
+    }
+
+    /**
+     * Import game files from any selected .ZIP archive or Symbian .SIS / .SISX installer.
+     */
+    public static ImportResult importPackage(Context ctx, Uri uri) {
+        byte[] hdr = new byte[16];
+        int hdrLen = 0;
+        try (InputStream raw = ctx.getContentResolver().openInputStream(uri)) {
+            if (raw == null) {
+                return new ImportResult(false, "Unable to open the selected file.", 0);
+            }
+            while (hdrLen < hdr.length) {
+                int n = raw.read(hdr, hdrLen, hdr.length - hdrLen);
+                if (n <= 0) break;
+                hdrLen += n;
+            }
+        } catch (IOException e) {
+            return new ImportResult(false, "Failed to read selected file: " + e.getMessage(), 0);
+        }
+
+        if (hdrLen >= 4 && hdr[0] == 'P' && hdr[1] == 'K'
+                && (hdr[2] == 3 || hdr[2] == 5 || hdr[2] == 7)) {
+            return importZipInternal(ctx, uri);
+        }
+
+        if (hdrLen >= 12 && SymbianSisExtractor.detectFormat(hdr) != SymbianSisExtractor.Format.UNKNOWN) {
+            return importSisUri(ctx, uri);
+        }
+
+        return new ImportResult(false,
+                "Unsupported file format.\n\n"
+                        + "Please choose a Snakes .ZIP archive or a Symbian .SIS / .SISX installer (N-Gage, S60 2nd Edition / N70, or S60 3rd Edition).",
+                0);
+    }
+
+    private static ImportResult importSisUri(Context ctx, Uri sisUri) {
+        byte[] sisBytes;
+        try (InputStream raw = ctx.getContentResolver().openInputStream(sisUri)) {
+            if (raw == null) {
+                return new ImportResult(false, "Unable to open the selected SIS/SISX file.", 0);
+            }
+            sisBytes = readAllBytesCapped(raw, MAX_SIS_BYTES);
+        } catch (IOException e) {
+            return new ImportResult(false, "Failed to read SIS/SISX file: " + e.getMessage(), 0);
+        }
+        return extractSisBytesAndInstall(ctx, sisBytes);
+    }
+
+    private static ImportResult extractSisBytesAndInstall(Context ctx, byte[] sisBytes) {
+        File stageRoot = new File(ctx.getCacheDir(), "import_stage_" + System.currentTimeMillis());
+        File stageMain = new File(stageRoot, "6r45_1");
+        File stageAlt  = new File(stageRoot, "6r45");
+        stageMain.mkdirs();
+
+        int extracted;
+        try {
+            extracted = SymbianSisExtractor.extract(sisBytes, stageMain);
+        } catch (IOException e) {
+            deleteRecursive(stageRoot);
+            return new ImportResult(false, "Failed to unpack Symbian SIS/SISX installer: " + e.getMessage(), 0);
+        }
+        return finalizeStagedImport(ctx, stageRoot, stageMain, stageAlt, extracted);
+    }
+
+    private static ImportResult importZipInternal(Context ctx, Uri zipUri) {
         String mainPrefix = null;
         String siblingPrefix = null;
-        boolean sawSis = false;
+        List<SisZipCandidate> sisCandidates = new ArrayList<>();
 
-        // Pass 1: locate 6r45_1.app inside the archive
+        // Pass 1: locate extracted Snakes assets (6r45-zz01.pak/.pakc or 6r45_1.app) or embedded .sis/.sisx
         try (InputStream raw = ctx.getContentResolver().openInputStream(zipUri)) {
             if (raw == null) {
                 return new ImportResult(false, "Unable to open the selected archive.", 0);
@@ -156,12 +236,13 @@ public final class GameDataManager {
                     String norm = normalizeZipPath(entry.getName());
                     if (norm == null) continue;
                     String lower = norm.toLowerCase(Locale.ROOT);
-                    if (lower.endsWith(".sis") || lower.endsWith(".sisx")) {
-                        sawSis = true;
-                    }
                     String base = basename(lower);
-                    if ("6r45_1.app".equals(base)) {
+                    if ("6r45-zz01.pak".equals(base) || "6r45-zz01.pakc".equals(base)) {
                         mainPrefix = parentPrefix(lower);
+                    } else if ("6r45_1.app".equals(base) && mainPrefix == null) {
+                        mainPrefix = parentPrefix(lower);
+                    } else if (lower.endsWith(".sis") || lower.endsWith(".sisx")) {
+                        sisCandidates.add(new SisZipCandidate(entry.getName(), entry.getSize()));
                     }
                 }
             }
@@ -169,16 +250,27 @@ public final class GameDataManager {
             return new ImportResult(false, "Failed to read ZIP archive: " + e.getMessage(), 0);
         }
 
+        // If no extracted PAKs were found directly, check for a Symbian .SIS / .SISX inside the ZIP
         if (mainPrefix == null) {
-            if (sawSis) {
+            if (!sisCandidates.isEmpty()) {
+                Collections.sort(sisCandidates);
+                String lastErr = null;
+                for (SisZipCandidate cand : sisCandidates) {
+                    byte[] sisBytes = readZipEntryBytes(ctx, zipUri, cand.entryName);
+                    if (sisBytes == null || SymbianSisExtractor.detectFormat(sisBytes) == SymbianSisExtractor.Format.UNKNOWN) {
+                        continue;
+                    }
+                    ImportResult res = extractSisBytesAndInstall(ctx, sisBytes);
+                    if (res.ok) return res;
+                    lastErr = res.message;
+                }
                 return new ImportResult(false,
-                        "This archive contains a Symbian .SIS installer (such as the S60 3rd Edition build), not extracted N-Gage files.\n\n"
-                                + "Please select an N-Gage Snakes .ZIP containing System/Apps/6R45_1/ (with 6r45_1.app, 6r45-zz01.pak..05.pak, and 6r45_1.r01).",
+                        lastErr != null ? lastErr
+                                : "The .SIS/.SISX file inside this ZIP does not contain Snakes game assets (6r45-zz01..05.pak/.pakc).",
                         0);
             }
             return new ImportResult(false,
-                    "Could not find 6r45_1.app inside this ZIP archive.\n\n"
-                            + "Please choose an N-Gage Snakes archive containing the 6R45_1 directory.",
+                    "Could not find Snakes game files (6r45-zz01.pak/.pakc or a Snakes .SIS/.SISX) inside this ZIP archive.",
                     0);
         }
 
@@ -234,7 +326,7 @@ public final class GameDataManager {
 
     /**
      * Import game files from a folder selected with ACTION_OPEN_DOCUMENT_TREE.
-     * Supports selecting 6R45_1 directly or a parent folder (e.g. Snakes / System / Apps).
+     * Supports N-Gage 6R45_1 folders, extracted Symbian S60 folders, or a folder containing a .SIS/.SISX file.
      */
     public static ImportResult importFolder(Context ctx, Uri treeUri) {
         DocumentFile root = DocumentFile.fromTreeUri(ctx, treeUri);
@@ -242,18 +334,14 @@ public final class GameDataManager {
             return new ImportResult(false, "Could not access the selected folder.", 0);
         }
 
-        boolean[] sawSis = new boolean[] { false };
-        DocumentFile mainDir = findDirContainingApp(root, 0, sawSis);
+        DocumentFile[] bestSis = new DocumentFile[] { null };
+        DocumentFile mainDir = findDirContainingGameAssets(root, 0, bestSis);
         if (mainDir == null) {
-            if (sawSis[0]) {
-                return new ImportResult(false,
-                        "This folder contains a Symbian .SIS installer rather than extracted N-Gage files.\n\n"
-                                + "Please select the N-Gage 6R45_1 folder (containing 6r45_1.app and 6r45-zz01.pak..05.pak).",
-                        0);
+            if (bestSis[0] != null) {
+                return importSisUri(ctx, bestSis[0].getUri());
             }
             return new ImportResult(false,
-                    "Could not find 6r45_1.app in the selected folder (or its subfolders).\n\n"
-                            + "Please select the N-Gage 6R45_1 directory or a parent folder containing it.",
+                    "Could not find Snakes game files (6r45-zz01.pak/.pakc or a .SIS/.SISX installer) in the selected folder.",
                     0);
         }
 
@@ -289,23 +377,62 @@ public final class GameDataManager {
         return finalizeStagedImport(ctx, stageRoot, stageMain, stageAlt, copied);
     }
 
+    private static Validation validateDirectory(File dir) {
+        File[] files = dir.listFiles();
+        int count = 0;
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && f.length() > 0) count++;
+            }
+        }
+
+        List<String> missing = new ArrayList<>();
+        boolean hasPakc = false;
+        for (int i = 1; i <= 5; i++) {
+            String pakName  = "6r45-zz0" + i + ".pak";
+            String pakcName = "6r45-zz0" + i + ".pakc";
+            File pak  = findFileCaseInsensitive(dir, pakName);
+            File pakc = findFileCaseInsensitive(dir, pakcName);
+            boolean okPak  = pak  != null && pak.isFile()  && pak.length()  > 0;
+            boolean okPakc = pakc != null && pakc.isFile() && pakc.length() > 0;
+            if (okPakc) hasPakc = true;
+            if (!okPak && !okPakc) {
+                missing.add(pakName + " (or .pakc)");
+            }
+        }
+
+        boolean hasResource = false;
+        for (String cand : RESOURCE_CANDIDATES) {
+            File rf = findFileCaseInsensitive(dir, cand);
+            if (rf != null && rf.isFile() && rf.length() > 0) {
+                hasResource = true;
+                break;
+            }
+        }
+        if (!hasResource) {
+            missing.add("6r45_1.r01 (or 6r45_1b.r01)");
+        }
+
+        File appBin = findFileCaseInsensitive(dir, "6r45_1.app");
+        String edition;
+        if (hasPakc) {
+            edition = "Symbian S60 3rd Edition Snakes";
+        } else if (appBin != null && isValidE32App(appBin)) {
+            edition = "N-Gage / Symbian S60 Snakes";
+        } else {
+            edition = "Symbian S60 Snakes";
+        }
+
+        return new Validation(missing.isEmpty(), count, missing, edition);
+    }
+
     private static ImportResult finalizeStagedImport(
             Context ctx, File stageRoot, File stageMain, File stageAlt, int count) {
-        List<String> missing = new ArrayList<>();
-        for (String req : REQUIRED_FILES) {
-            File f = new File(stageMain, req);
-            if (!f.isFile() || f.length() == 0) missing.add(req);
-        }
-        if (!missing.isEmpty()) {
+        Validation v = validateDirectory(stageMain);
+        if (!v.ready) {
             deleteRecursive(stageRoot);
             return new ImportResult(false,
-                    "Incomplete N-Gage Snakes files. Missing: " + String.join(", ", missing), 0);
-        }
-        File appBin = new File(stageMain, "6r45_1.app");
-        if (!isValidE32App(appBin)) {
-            deleteRecursive(stageRoot);
-            return new ImportResult(false,
-                    "6r45_1.app does not have a valid N-Gage Symbian E32 header.", 0);
+                    "Incomplete Snakes game files. Missing: " + String.join(", ", v.missing), 0);
         }
 
         File appsRoot = getAppsRoot(ctx);
@@ -324,10 +451,12 @@ public final class GameDataManager {
         }
 
         deleteRecursive(stageRoot);
-        return new ImportResult(true, "Imported " + count + " N-Gage game files successfully!", count);
+        return new ImportResult(true,
+                "Imported " + v.editionLabel + " (" + count + " files) successfully!", count);
     }
 
-    private static DocumentFile findDirContainingApp(DocumentFile dir, int depth, boolean[] sawSis) {
+    private static DocumentFile findDirContainingGameAssets(
+            DocumentFile dir, int depth, DocumentFile[] bestSis) {
         if (depth > 5) return null;
         DocumentFile[] children = dir.listFiles();
         List<DocumentFile> subdirs = new ArrayList<>();
@@ -336,21 +465,54 @@ public final class GameDataManager {
             if (name == null) continue;
             if (child.isFile()) {
                 String lower = name.toLowerCase(Locale.ROOT);
-                if ("6r45_1.app".equals(lower)) {
+                if ("6r45-zz01.pak".equals(lower) || "6r45-zz01.pakc".equals(lower)) {
                     return dir;
                 }
                 if (lower.endsWith(".sis") || lower.endsWith(".sisx")) {
-                    sawSis[0] = true;
+                    if (bestSis[0] == null || child.length() > bestSis[0].length()) {
+                        bestSis[0] = child;
+                    }
                 }
             } else if (child.isDirectory()) {
                 subdirs.add(child);
             }
         }
         for (DocumentFile sub : subdirs) {
-            DocumentFile found = findDirContainingApp(sub, depth + 1, sawSis);
+            DocumentFile found = findDirContainingGameAssets(sub, depth + 1, bestSis);
             if (found != null) return found;
         }
         return null;
+    }
+
+    private static byte[] readZipEntryBytes(Context ctx, Uri zipUri, String targetEntryName) {
+        try (InputStream raw = ctx.getContentResolver().openInputStream(zipUri)) {
+            if (raw == null) return null;
+            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw))) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (!entry.isDirectory() && targetEntryName.equals(entry.getName())) {
+                        return readAllBytesCapped(zis, MAX_SIS_BYTES);
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
+    }
+
+    private static byte[] readAllBytesCapped(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(65536);
+        byte[] buf = new byte[16384];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) {
+                throw new IOException("Selected package exceeds maximum supported size.");
+            }
+            baos.write(buf, 0, n);
+        }
+        return baos.toByteArray();
     }
 
     private static int copyDocDirFlat(Context ctx, DocumentFile srcDir, File dstDir) throws IOException {

@@ -4,7 +4,9 @@
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 #include "../runtime/symbian.h"
+#include "../runtime/s60_assets.h"
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -1142,8 +1144,92 @@ static void pak_load_file_l(Cpu *cpu, uint32_t ret_des, uint32_t eng_addr,
 
     const uint8_t *h = mem_ptr(hdr_buf);
     if (h[0] != 0xF7 || h[1] != 0xD3 || h[2] != 0x1F || h[3] != 0x10) {
+        /* Try Symbian S60 3rd Edition Blowfish-ECB encrypted .pakc format */
+        uint32_t fsz_box = guest_alloc(4);
+        guest_call(cpu, 0x10093D3Cu, rfile, fsz_box, 0, 0);
+        uint32_t fsize = mem_r32(fsz_box);
+        guest_free(fsz_box);
+
+        uint32_t seek_box = guest_alloc(4);
+        mem_w32(seek_box, 0u);
+        guest_call(cpu, 0x10093D5Cu, rfile, 1u, seek_box, 0); /* ESeekStart = 1 */
+        guest_free(seek_box);
+
+        uint8_t *dec_buf = NULL;
+        size_t   dec_len = 0;
+        bool     dec_ok  = false;
+        if (fsize >= 16u && fsize <= 32u * 1024u * 1024u) {
+            uint32_t enc_buf = guest_alloc(fsize);
+            mem_w32(tmp_des + 0, DES_PTR << 28);
+            mem_w32(tmp_des + 4, fsize);
+            mem_w32(tmp_des + 8, enc_buf);
+            err = (int32_t)guest_call(cpu, 0x10093C0Cu, rfile, tmp_des, 0, 0);
+            uint32_t got = des_len(tmp_des);
+            if (err == 0 && got >= 16u) {
+                dec_ok = s60_decrypt_pakc(mem_ptr(enc_buf), (size_t)got, &dec_buf, &dec_len);
+            }
+            guest_free(enc_buf);
+        }
+
         guest_call(cpu, 0x10093D1Cu, rfile, 0, 0, 0);
         guest_free(tmp_des); guest_free(hdr_buf); guest_free(rfile);
+
+        if (!dec_ok || !dec_buf || dec_len < 24u ||
+            dec_buf[0] != 0xF7 || dec_buf[1] != 0xD3 || dec_buf[2] != 0x1F || dec_buf[3] != 0x10) {
+            free(dec_buf);
+            return;
+        }
+
+        size_t skip = (size_t)dec_buf[9] * 2u;
+        size_t pos  = 10u + skip;
+        if (pos + 13u > dec_len) {
+            free(dec_buf);
+            return;
+        }
+        uint32_t pak_id = (uint32_t)dec_buf[pos + 0]
+                        | ((uint32_t)dec_buf[pos + 1] << 8)
+                        | ((uint32_t)dec_buf[pos + 2] << 16)
+                        | ((uint32_t)dec_buf[pos + 3] << 24);
+        mem_w32(out_pak_id, pak_id);
+        pos += 9u;
+
+        /* Deduplicate by pak_id */
+        uint32_t arr = mem_r32(eng_addr + 0x17F70u);
+        int32_t  cnt = (int32_t)mem_r32(arr + 4u);
+        for (int32_t i = 0; i < cnt; i++) {
+            uint32_t slot  = guest_call(cpu, 0x100930ACu, arr, (uint32_t)i, 0, 0);
+            uint32_t entry = mem_r32(slot);
+            if (mem_r32(entry + 0x14u) == pak_id) {
+                free(dec_buf);
+                return;
+            }
+        }
+
+        uint32_t uncomp_len = (uint32_t)dec_buf[pos + 0]
+                            | ((uint32_t)dec_buf[pos + 1] << 8)
+                            | ((uint32_t)dec_buf[pos + 2] << 16)
+                            | ((uint32_t)dec_buf[pos + 3] << 24);
+        pos += 4u;
+        if (uncomp_len == 0 || uncomp_len > 32u * 1024u * 1024u || pos >= dec_len) {
+            free(dec_buf);
+            return;
+        }
+
+        uint32_t out_buf = guest_alloc(uncomp_len);
+        mem_w32(out_raw_ptr, out_buf);
+        uLongf dst_len = (uLongf)uncomp_len;
+        int zret = uncompress(mem_ptr(out_buf), &dst_len, dec_buf + pos, (uLong)(dec_len - pos));
+        free(dec_buf);
+        if (zret != Z_OK) {
+            fprintf(stderr, "[PAK] S60 .pakc uncompress failed (id=%u, zret=%d)\n", pak_id, zret);
+            guest_free(out_buf);
+            mem_w32(out_raw_ptr, 0);
+            return;
+        }
+
+        mem_w32(ret_des + 0, (DES_PTR << 28) | ((uint32_t)dst_len & DES_LEN_MASK));
+        mem_w32(ret_des + 4, uncomp_len);
+        mem_w32(ret_des + 8, out_buf);
         return;
     }
     int32_t skip = (int32_t)h[9] * 2;
