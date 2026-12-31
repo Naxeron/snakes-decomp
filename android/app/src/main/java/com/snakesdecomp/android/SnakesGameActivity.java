@@ -268,30 +268,25 @@ public final class SnakesGameActivity extends SDLActivity
         LinearLayout frame = new LinearLayout(this);
         frame.setOrientation(LinearLayout.VERTICAL);
         frame.setBackground(new SnakesUi.ChamferedPanelDrawable(
-                this, Color.argb(244, 6, 6, 26), SnakesUi.HEX_GLOW, SnakesUi.HEX_GLOW_BRIGHT, 14f));
-        frame.setPadding(dp(16), dp(14), dp(16), dp(14));
+                this, Color.argb(246, 6, 7, 22), SnakesUi.PANEL_BORDER, 10f));
+        frame.setPadding(dp(18), dp(16), dp(18), dp(16));
 
         TextView header = new TextView(this);
-        header.setText("SNAKES HD  //  OPTIONS");
+        header.setText("Options");
         header.setGravity(Gravity.CENTER);
         header.setTextColor(SnakesUi.TEXT_WHITE);
-        header.setTextSize(15f);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setLetterSpacing(0.10f);
-        header.setPadding(0, 0, 0, dp(8));
+        header.setTextSize(18f);
+        header.setTypeface(SnakesUi.boldTypeface());
+        header.setPadding(0, 0, 0, dp(10));
         frame.addView(header);
 
-        View topRail = new View(this);
-        topRail.setBackgroundColor(SnakesUi.HEX_STROKE);
-        LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1.5f));
-        railLp.bottomMargin = dp(8);
-        frame.addView(topRail, railLp);
+        frame.addView(SnakesUi.makeDivider(this));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        scrollLp.topMargin = dp(4);
         frame.addView(scroll, scrollLp);
 
         LinearLayout root = new LinearLayout(this);
@@ -305,31 +300,31 @@ public final class SnakesGameActivity extends SDLActivity
         }));
         root.addView(SnakesUi.makeDivider(this));
 
-        root.addView(new SnakesUi.ToggleRow(this, "HD OpenGL ES 3.0 Renderer", null, prefs.hdRenderer, v -> {
+        root.addView(new SnakesUi.ToggleRow(this, "HD OpenGL Renderer", null, prefs.hdRenderer, v -> {
             prefs.hdRenderer = v;
             applyLivePrefs();
         }));
         root.addView(SnakesUi.makeDivider(this));
 
-        root.addView(new SnakesUi.ToggleRow(this, "Widescreen in Landscape", null, prefs.widescreen, v -> {
+        root.addView(new SnakesUi.ToggleRow(this, "Widescreen Landscape", null, prefs.widescreen, v -> {
             prefs.widescreen = v;
             applyLivePrefs();
         }));
         root.addView(SnakesUi.makeDivider(this));
 
-        root.addView(new SnakesUi.ToggleRow(this, "High-FPS 3D Interpolation", null, prefs.highFps, v -> {
+        root.addView(new SnakesUi.ToggleRow(this, "High-FPS Interpolation", null, prefs.highFps, v -> {
             prefs.highFps = v;
             applyLivePrefs();
         }));
         root.addView(SnakesUi.makeDivider(this));
 
-        root.addView(new SnakesUi.ToggleRow(this, "GPU Horizon Fog & Wrap", null, prefs.hdFog, v -> {
+        root.addView(new SnakesUi.ToggleRow(this, "Horizon Fog & Wrap", null, prefs.hdFog, v -> {
             prefs.hdFog = v;
             applyLivePrefs();
         }));
         root.addView(SnakesUi.makeDivider(this));
 
-        root.addView(new SnakesUi.ToggleRow(this, "HD FreeType Fonts", null, prefs.hdFont, v -> {
+        root.addView(new SnakesUi.ToggleRow(this, "HD Vector Fonts", null, prefs.hdFont, v -> {
             prefs.hdFont = v;
             applyLivePrefs();
         }));
@@ -347,30 +342,29 @@ public final class SnakesGameActivity extends SDLActivity
         }));
         root.addView(SnakesUi.makeDivider(this));
 
-        root.addView(new SnakesUi.ToggleRow(this, "Touch Haptic Feedback", null, prefs.haptics, v -> {
+        root.addView(new SnakesUi.ToggleRow(this, "Touch Haptics", null, prefs.haptics, v -> {
             prefs.haptics = v;
             prefs.save(this);
             syncTouchOverlay();
         }));
 
-        // On-Screen Controls Mode Selector (3 Snakes hex buttons)
+        // On-Screen Controls Mode Selector
         TextView touchHdr = new TextView(this);
-        touchHdr.setText("ON-SCREEN CONTROLS");
+        touchHdr.setText("On-Screen Controls");
         touchHdr.setTextColor(SnakesUi.TEXT_PERIWINKLE);
-        touchHdr.setTextSize(11.5f);
-        touchHdr.setTypeface(Typeface.DEFAULT_BOLD);
-        touchHdr.setLetterSpacing(0.10f);
-        touchHdr.setPadding(dp(4), dp(12), 0, dp(6));
+        touchHdr.setTextSize(12.5f);
+        touchHdr.setTypeface(SnakesUi.mediumTypeface());
+        touchHdr.setPadding(dp(4), dp(14), 0, dp(8));
         root.addView(touchHdr);
 
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        SnakesUi.HexBarButton btnAuto = new SnakesUi.HexBarButton(this, "AUTO", SnakesUi.HexBarButton.Style.SECONDARY);
-        SnakesUi.HexBarButton btnAlways = new SnakesUi.HexBarButton(this, "ALWAYS", SnakesUi.HexBarButton.Style.SECONDARY);
-        SnakesUi.HexBarButton btnHide = new SnakesUi.HexBarButton(this, "HIDE", SnakesUi.HexBarButton.Style.SECONDARY);
-        btnAuto.setShowRails(false);   btnAuto.setBarHeightDp(34f);
-        btnAlways.setShowRails(false); btnAlways.setBarHeightDp(34f);
-        btnHide.setShowRails(false);   btnHide.setBarHeightDp(34f);
+        SnakesUi.HexBarButton btnAuto = new SnakesUi.HexBarButton(this, "Auto", SnakesUi.HexBarButton.Style.SECONDARY);
+        SnakesUi.HexBarButton btnAlways = new SnakesUi.HexBarButton(this, "Always", SnakesUi.HexBarButton.Style.SECONDARY);
+        SnakesUi.HexBarButton btnHide = new SnakesUi.HexBarButton(this, "Hide", SnakesUi.HexBarButton.Style.SECONDARY);
+        btnAuto.setShowRails(false);   btnAuto.setBarHeightDp(36f);
+        btnAlways.setShowRails(false); btnAlways.setBarHeightDp(36f);
+        btnHide.setShowRails(false);   btnHide.setBarHeightDp(36f);
 
         Runnable refreshModes = () -> {
             btnAuto.setStyle(GamePrefs.TOUCH_AUTO.equals(prefs.touchMode)
@@ -402,29 +396,28 @@ public final class SnakesGameActivity extends SDLActivity
         });
 
         LinearLayout.LayoutParams segLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        segLp1.setMarginEnd(dp(4));
+        segLp1.setMarginEnd(dp(6));
         LinearLayout.LayoutParams segLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        segLp2.setMarginEnd(dp(4));
+        segLp2.setMarginEnd(dp(6));
         LinearLayout.LayoutParams segLp3 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         modeRow.addView(btnAuto, segLp1);
         modeRow.addView(btnAlways, segLp2);
         modeRow.addView(btnHide, segLp3);
         root.addView(modeRow);
 
-        // Landscape Opacity Evolver Slider
+        // Landscape Opacity Slider
         TextView opLabel = new TextView(this);
-        opLabel.setText("LANDSCAPE OPACITY: " + prefs.touchOpacity + "%");
+        opLabel.setText("Landscape Opacity: " + prefs.touchOpacity + "%");
         opLabel.setTextColor(SnakesUi.TEXT_PERIWINKLE);
-        opLabel.setTextSize(11.5f);
-        opLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        opLabel.setLetterSpacing(0.10f);
-        opLabel.setPadding(dp(4), dp(12), 0, dp(2));
+        opLabel.setTextSize(12.5f);
+        opLabel.setTypeface(SnakesUi.mediumTypeface());
+        opLabel.setPadding(dp(4), dp(14), 0, dp(2));
         root.addView(opLabel);
 
         SnakesUi.EvolverSlider slider = new SnakesUi.EvolverSlider(
                 this, 30, 100, prefs.touchOpacity, (val, finalCommit) -> {
             prefs.touchOpacity = val;
-            opLabel.setText("LANDSCAPE OPACITY: " + val + "%");
+            opLabel.setText("Landscape Opacity: " + val + "%");
             syncTouchOverlay();
             if (finalCommit) {
                 prefs.save(SnakesGameActivity.this);
@@ -432,15 +425,15 @@ public final class SnakesGameActivity extends SDLActivity
         });
         root.addView(slider);
 
-        // Footer Hex-Rail Action Buttons
+        // Footer Action Buttons
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setPadding(0, dp(12), 0, 0);
+        actions.setPadding(0, dp(14), 0, 0);
 
         SnakesUi.HexBarButton btnSetup = new SnakesUi.HexBarButton(
-                this, "Manage Files", SnakesUi.HexBarButton.Style.CYAN);
+                this, "Game Files", SnakesUi.HexBarButton.Style.SECONDARY);
         btnSetup.setShowRails(false);
-        btnSetup.setBarHeightDp(40f);
+        btnSetup.setBarHeightDp(42f);
         btnSetup.setOnClickListener(v -> {
             dlg.dismiss();
             returnToLauncherSetup();
@@ -452,7 +445,7 @@ public final class SnakesGameActivity extends SDLActivity
         SnakesUi.HexBarButton btnResume = new SnakesUi.HexBarButton(
                 this, "Resume", SnakesUi.HexBarButton.Style.PRIMARY);
         btnResume.setShowRails(false);
-        btnResume.setBarHeightDp(40f);
+        btnResume.setBarHeightDp(42f);
         btnResume.setOnClickListener(v -> dlg.dismiss());
         LinearLayout.LayoutParams lpRes = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         actions.addView(btnResume, lpRes);
@@ -466,8 +459,8 @@ public final class SnakesGameActivity extends SDLActivity
         if (dlg.getWindow() != null) {
             int screenW = getResources().getDisplayMetrics().widthPixels;
             int screenH = getResources().getDisplayMetrics().heightPixels;
-            int dlgW = Math.min(screenW - dp(32), dp(460));
-            int dlgH = Math.min(screenH - dp(36), dp(580));
+            int dlgW = Math.min(screenW - dp(32), dp(440));
+            int dlgH = Math.min(screenH - dp(40), dp(580));
             dlg.getWindow().setLayout(dlgW, dlgH);
         }
     }
@@ -481,6 +474,7 @@ public final class SnakesGameActivity extends SDLActivity
         SnakesNative.nativeRequestQuit();
         Intent i = new Intent(this, LauncherActivity.class);
         i.putExtra(LauncherActivity.EXTRA_STAY_IN_SETUP, true);
+        i.putExtra(LauncherActivity.EXTRA_INITIAL_PAGE, "files");
         i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(i);
         finish();

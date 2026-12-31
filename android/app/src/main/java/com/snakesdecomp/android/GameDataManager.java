@@ -44,12 +44,14 @@ public final class GameDataManager {
         public final int totalFiles;
         public final List<String> missingFiles;
         public final String summary;
+        public final String shortLabel;
 
-        public DataStatus(boolean ready, int totalFiles, List<String> missingFiles, String summary) {
+        public DataStatus(boolean ready, int totalFiles, List<String> missingFiles, String summary, String shortLabel) {
             this.ready = ready;
             this.totalFiles = totalFiles;
             this.missingFiles = missingFiles;
             this.summary = summary;
+            this.shortLabel = shortLabel;
         }
     }
 
@@ -116,13 +118,15 @@ public final class GameDataManager {
         File appDir = getAppDir(ctx);
         if (!appDir.isDirectory()) {
             return new DataStatus(false, 0, Collections.emptyList(),
-                    "No game files imported yet.\nImport a Snakes .ZIP archive, a Symbian .SIS / .SISX installer (N-Gage, S60 2nd / N70, or S60 3rd), or an extracted folder.");
+                    "No game files imported yet.\nImport a Snakes .ZIP archive, a Symbian .SIS / .SISX installer (N-Gage, S60 2nd / N70, or S60 3rd), or an extracted folder.",
+                    "No game files imported");
         }
 
         Validation v = validateDirectory(appDir);
         if (v.ready) {
             return new DataStatus(true, v.totalFiles, v.missing,
-                    "Verified " + v.editionLabel + " data (" + v.totalFiles + " files ready).");
+                    v.editionLabel + " (" + v.totalFiles + " files ready)",
+                    v.editionLabel + "  \u2022  Ready");
         }
 
         StringBuilder sb = new StringBuilder("Missing required files: ");
@@ -130,7 +134,7 @@ public final class GameDataManager {
             if (i > 0) sb.append(", ");
             sb.append(v.missing.get(i));
         }
-        return new DataStatus(false, v.totalFiles, v.missing, sb.toString());
+        return new DataStatus(false, v.totalFiles, v.missing, sb.toString(), "Incomplete game files");
     }
 
     public static String getSaveSummary(Context ctx) {

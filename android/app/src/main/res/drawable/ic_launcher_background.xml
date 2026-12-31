@@ -1,40 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Pitch-black N-Gage Snakes void -->
+    <!-- Deep obsidian-to-midnight-cobalt radial backdrop -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="50"
+                android:gradientRadius="62"
+                android:startColor="#171264"
+                android:centerColor="#090726"
+                android:endColor="#020208" />
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle low-contrast 3D perspective arena grid hint -->
     <path
-        android:fillColor="#000000"
-        android:pathData="M0,0h108v108h-108z" />
-    <!-- Subtle midnight cobalt glow behind emblem -->
-    <path
-        android:fillColor="#0B0938"
-        android:pathData="M54,10 A44,44 0 1,0 54,98 A44,44 0 1,0 54,10 Z" />
-    <path
-        android:fillColor="#110E58"
-        android:pathData="M54,22 A32,32 0 1,0 54,86 A32,32 0 1,0 54,22 Z" />
-    <!-- 3D perspective wireframe floor grid -->
-    <path
-        android:strokeColor="#21267A"
-        android:strokeWidth="1.0"
         android:fillColor="#00000000"
-        android:pathData="M0,58 L108,58 M0,67 L108,67 M0,78 L108,78 M0,92 L108,92" />
-    <path
-        android:strokeColor="#21267A"
-        android:strokeWidth="1.0"
-        android:fillColor="#00000000"
-        android:pathData="M54,52 L54,108 M44,52 L24,108 M64,52 L84,108 M34,52 L0,96 M74,52 L108,96 M24,52 L0,72 M84,52 L108,72" />
-    <!-- Full-bleed Snakes horizontal side-wing rails -->
-    <path
-        android:strokeColor="#3A42B5"
-        android:strokeWidth="2.4"
-        android:fillColor="#00000000"
-        android:pathData="M0,54 L108,54" />
-    <path
-        android:strokeColor="#8E96FF"
+        android:strokeColor="#22287A"
+        android:strokeAlpha="0.42"
         android:strokeWidth="0.9"
+        android:pathData="M0,62 L108,62 M0,73 L108,73 M0,86 L108,86 M0,101 L108,101" />
+    <path
         android:fillColor="#00000000"
-        android:pathData="M0,54 L108,54" />
+        android:strokeColor="#22287A"
+        android:strokeAlpha="0.42"
+        android:strokeWidth="0.9"
+        android:pathData="M54,54 L54,108 M40,54 L16,108 M68,54 L92,108 M26,54 L0,92 M82,54 L108,92" />
 </vector>
