@@ -486,6 +486,20 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                     }
                 }
                 closedir(dp);
+                /* Deterministic alphabetical order across Linux/Android filesystems (matches Symbian ESortByName) */
+                for (int i = 0; i < n - 1; i++) {
+                    for (int j = i + 1; j < n; j++) {
+                        if (strcasecmp(matches[i], matches[j]) > 0) {
+                            char tmp_name[256];
+                            memcpy(tmp_name, matches[i], sizeof(tmp_name));
+                            memcpy(matches[i], matches[j], sizeof(matches[i]));
+                            memcpy(matches[j], tmp_name, sizeof(matches[j]));
+                            uint32_t tmp_sz = sizes[i];
+                            sizes[i] = sizes[j];
+                            sizes[j] = tmp_sz;
+                        }
+                    }
+                }
                 if (n == 0) {
                     mem_w32(r[3], 0);
                     r[0] = (uint32_t)KErrNotFound;

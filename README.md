@@ -84,3 +84,23 @@ Software mode (`--software --raw-audio`) maintains bit-exact frame and PCM audio
 ```bash
 python3 tools/verify_parity.py
 ```
+
+## Android Port
+
+The `android/` directory contains a native Android Gradle/NDK port using SDL3, OpenGL ES 3.0 MSAA, FreeType HD fonts, and both portrait & landscape layouts:
+
+- **User-supplied game files**: On first launch, import your own N-Gage `6R45_1` `.zip` archive (any nesting depth/casing) or `6R45_1` folder via Android's file picker. (Symbian S60 3rd Edition `.sis` builds are not compatible with this N-Gage `6r45_1.app` decompilation.)
+- **Both orientations**: Portrait renders the HD 4:5 viewport above an unobstructed Nokia-style touch control deck; rotating to Landscape switches live to widescreen 3D with translucent floating controls. Bluetooth/USB gamepads are supported automatically.
+- **Live HD toggles**: Tap `SET` in-game to toggle the HD OpenGL ES 3.0 renderer, widescreen, 44.1 kHz stereo audio, HD fonts, high-FPS 3D interpolation, GPU horizon fog, touch opacity, and haptics.
+
+### Building the APK
+
+Requires Android SDK (API 35), NDK `27.3.13750724`, CMake `3.31.6`, and JDK 17+. The Gradle build automatically fetches the official SDL3 Android Prefab AAR and builds FreeType via CMake `FetchContent`:
+
+```bash
+cd android
+./gradlew assembleDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+

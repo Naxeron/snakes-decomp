@@ -21,6 +21,10 @@ void    gl_renderer_set_clear_override(bool enable, float r, float g, float b);
 /* Capture and render an entire Snakes display list (`sub_1006F980`) natively on the GPU */
 bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend_addr);
 
+/* Optional presentation viewport rectangle inside the window (top-left pixel origin).
+ * Pass w <= 0 or h <= 0 to fill the entire window (default desktop & landscape behavior). */
+void gl_renderer_set_present_rect(int x, int y, int w, int h);
+
 /* Present either the HD MSAA FBO or the fallback 176x208 software screen_rgba to the default framebuffer */
 void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use_gl_frame);
 

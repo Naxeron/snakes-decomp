@@ -4,13 +4,7 @@ project(snakes_recomp C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL3 REQUIRED sdl3)
-pkg_check_modules(FREETYPE REQUIRED freetype2)
-find_package(OpenGL REQUIRED)
-find_package(ZLIB REQUIRED)
-
-add_executable(snakes_recomp
+set(SNAKES_SOURCES
     src/main.c
     src/runtime/mem.c
     src/runtime/hle.c
@@ -57,22 +51,90 @@ add_executable(snakes_recomp
     src/decomp/decomp_dispatch.c
 )
 
-target_include_directories(snakes_recomp PRIVATE
-    src
-    ${SDL3_INCLUDE_DIRS}
-    ${FREETYPE_INCLUDE_DIRS}
-)
+if(ANDROID)
+    include(FetchContent)
 
-target_link_libraries(snakes_recomp PRIVATE
-    ${SDL3_LIBRARIES}
-    ${FREETYPE_LIBRARIES}
-    OpenGL::GL
-    ZLIB::ZLIB
-    m
-)
+    find_package(SDL3 REQUIRED CONFIG)
 
-target_compile_options(snakes_recomp PRIVATE
-    -O2
-    -Wno-unused-label
-    -Wno-unused-variable
-)
+    # Build minimal static FreeType for crisp HD TTF rendering on Android
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+    set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        freetype
+        URL https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(freetype)
+
+    add_library(main SHARED
+        ${SNAKES_SOURCES}
+        src/platform/android_bridge.c
+    )
+
+    target_compile_definitions(main PRIVATE SNAKES_USE_GLES3=1)
+
+    target_include_directories(main PRIVATE
+        src
+    )
+
+    target_link_libraries(main PRIVATE
+        SDL3::SDL3
+        freetype
+        GLESv3
+        EGL
+        z
+        m
+        log
+        android
+    )
+
+    target_compile_options(main PRIVATE
+        -O2
+        -Wno-unused-label
+        -Wno-unused-variable
+    )
+
+    # 16 KB page-size alignment for Android 15+ devices
+    target_link_options(main PRIVATE
+        -Wl,-z,max-page-size=16384
+    )
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SDL3 REQUIRED sdl3)
+    pkg_check_modules(FREETYPE REQUIRED freetype2)
+    find_package(OpenGL REQUIRED)
+    find_package(ZLIB REQUIRED)
+
+    add_executable(snakes_recomp ${SNAKES_SOURCES})
+
+    target_include_directories(snakes_recomp PRIVATE
+        src
+        ${SDL3_INCLUDE_DIRS}
+        ${FREETYPE_INCLUDE_DIRS}
+    )
+
+    target_link_directories(snakes_recomp PRIVATE
+        ${SDL3_LIBRARY_DIRS}
+        ${FREETYPE_LIBRARY_DIRS}
+    )
+
+    target_link_libraries(snakes_recomp PRIVATE
+        ${SDL3_LIBRARIES}
+        ${FREETYPE_LIBRARIES}
+        OpenGL::GL
+        ZLIB::ZLIB
+        m
+    )
+
+    target_compile_options(snakes_recomp PRIVATE
+        -O2
+        -Wno-unused-label
+        -Wno-unused-variable
+    )
+endif()

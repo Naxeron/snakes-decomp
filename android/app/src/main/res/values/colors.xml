@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="snakes_bg">#0A0E16</color>
+    <color name="snakes_surface">#121926</color>
+    <color name="snakes_surface_alt">#1A2436</color>
+    <color name="snakes_accent">#2EE86C</color>
+    <color name="snakes_accent_dark">#159C43</color>
+    <color name="snakes_cyan">#38D4FF</color>
+    <color name="snakes_amber">#FFB74D</color>
+    <color name="snakes_error">#FF5C72</color>
+    <color name="snakes_text">#F0F5FA</color>
+    <color name="snakes_text_muted">#93A4BC</color>
+</resources>

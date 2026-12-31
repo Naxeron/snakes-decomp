@@ -1,0 +1,54 @@
+package com.snakesdecomp.android;
+
+/**
+ * JNI bridge to native Snakes runtime (src/platform/android_bridge.c).
+ */
+public final class SnakesNative {
+    // Symbian S60 / N-Gage scan codes & key codes (matching src/main.c)
+    public static final int SCAN_LEFT      = 14;
+    public static final int KEY_LEFT       = 0xF807;
+
+    public static final int SCAN_RIGHT     = 15;
+    public static final int KEY_RIGHT      = 0xF808;
+
+    public static final int SCAN_UP        = 16;
+    public static final int KEY_UP         = 0xF809;
+
+    public static final int SCAN_DOWN      = 17;
+    public static final int KEY_DOWN       = 0xF80A;
+
+    public static final int SCAN_SELECT    = 167;
+    public static final int KEY_SELECT     = 0xF845;
+
+    public static final int SCAN_SOFT_L    = 164;
+    public static final int KEY_SOFT_L     = 0xF842;
+
+    public static final int SCAN_SOFT_R    = 165;
+    public static final int KEY_SOFT_R     = 0xF843;
+
+    public static final int SCAN_BOOST     = '5';
+    public static final int KEY_BOOST      = '5';
+
+    public static final int SCAN_SECONDARY = '7';
+    public static final int KEY_SECONDARY  = '7';
+
+    public static final int SCAN_BACKSPACE = 1;
+    public static final int KEY_BACKSPACE  = 8;
+
+    private SnakesNative() {}
+
+    public static native void nativeSendKey(int scanCode, int keyCode, boolean pressed);
+    public static native void nativeReleaseAllKeys();
+    public static native void nativeSetConfig(
+            boolean hdRenderer,
+            boolean widescreen,
+            boolean hqAudio,
+            boolean hdFont,
+            boolean highFps,
+            boolean hdFog,
+            boolean smoothSprites
+    );
+    public static native void nativeSetViewportRect(int x, int y, int w, int h);
+    public static native void nativeRequestQuit();
+    public static native int  nativeGetGamepadCount();
+}

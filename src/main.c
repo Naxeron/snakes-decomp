@@ -1,7 +1,10 @@
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include "runtime/cpu.h"
 #include "runtime/mem.h"
@@ -11,6 +14,14 @@
 #include "runtime/interp.h"
 #include "renderer/gl_renderer.h"
 #include "audio/audio_hq.h"
+#include "platform/android_bridge.h"
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define APP_LOG(...) __android_log_print(ANDROID_LOG_INFO, "Snakes", __VA_ARGS__)
+#else
+#define APP_LOG(...) fprintf(stderr, __VA_ARGS__)
+#endif
 
 /* Key entry points discovered in 6r45_1.app */
 #define VMA_NEW_APPLICATION 0x1008A1E8u
@@ -29,6 +40,14 @@ static SDL_Gamepad *s_gamepads[MAX_GAMEPADS];
 static bool s_stick_dir[4] = { false, false, false, false }; /* Left, Right, Up, Down */
 static bool s_trig_state[2] = { false, false };              /* LT, RT */
 
+static void gamepad_sync_count(void) {
+    int count = 0;
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (s_gamepads[i]) count++;
+    }
+    android_bridge_set_gamepad_count(count);
+}
+
 static void gamepad_open(SDL_JoystickID jid) {
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (s_gamepads[i] && SDL_GetGamepadID(s_gamepads[i]) == jid) return;
@@ -37,7 +56,8 @@ static void gamepad_open(SDL_JoystickID jid) {
         if (!s_gamepads[i]) {
             s_gamepads[i] = SDL_OpenGamepad(jid);
             if (s_gamepads[i]) {
-                fprintf(stderr, "[INPUT] Gamepad connected: %s\n", SDL_GetGamepadName(s_gamepads[i]));
+                APP_LOG("[INPUT] Gamepad connected: %s\n", SDL_GetGamepadName(s_gamepads[i]));
+                gamepad_sync_count();
             }
             return;
         }
@@ -47,9 +67,10 @@ static void gamepad_open(SDL_JoystickID jid) {
 static void gamepad_close(SDL_JoystickID jid) {
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (s_gamepads[i] && SDL_GetGamepadID(s_gamepads[i]) == jid) {
-            fprintf(stderr, "[INPUT] Gamepad disconnected: %s\n", SDL_GetGamepadName(s_gamepads[i]));
+            APP_LOG("[INPUT] Gamepad disconnected: %s\n", SDL_GetGamepadName(s_gamepads[i]));
             SDL_CloseGamepad(s_gamepads[i]);
             s_gamepads[i] = NULL;
+            gamepad_sync_count();
             return;
         }
     }
@@ -62,12 +83,14 @@ static void gamepad_scan_initial(void) {
         for (int i = 0; i < count; i++) gamepad_open(ids[i]);
         SDL_free(ids);
     }
+    gamepad_sync_count();
 }
 
 static void gamepad_shutdown(void) {
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (s_gamepads[i]) { SDL_CloseGamepad(s_gamepads[i]); s_gamepads[i] = NULL; }
     }
+    gamepad_sync_count();
 }
 
 static bool map_gamepad_button(SDL_GamepadButton btn, int *out_scan, int *out_key) {
@@ -229,15 +252,19 @@ static bool map_sdl_key(SDL_Scancode sc, int *out_scan, int *out_key) {
         case SDL_SCANCODE_RIGHT:
         case SDL_SCANCODE_D:      *out_scan = 15;  *out_key = 0xF808; return true;
         case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER:
+        case SDL_SCANCODE_SELECT:
         case SDL_SCANCODE_SPACE:  *out_scan = 167; *out_key = 0xF845; return true;
         case SDL_SCANCODE_Z:
         case SDL_SCANCODE_5:      *out_scan = '5'; *out_key = '5';    return true;
         case SDL_SCANCODE_X:
         case SDL_SCANCODE_7:      *out_scan = '7'; *out_key = '7';    return true;
         case SDL_SCANCODE_Q:
+        case SDL_SCANCODE_MENU:
         case SDL_SCANCODE_F1:     *out_scan = 164; *out_key = 0xF842; return true;
         case SDL_SCANCODE_E:
         case SDL_SCANCODE_ESCAPE:
+        case SDL_SCANCODE_AC_BACK:
         case SDL_SCANCODE_F2:     *out_scan = 165; *out_key = 0xF843; return true;
         case SDL_SCANCODE_BACKSPACE: *out_scan = 1; *out_key = 8;     return true;
         case SDL_SCANCODE_MINUS:  *out_scan = 42;  *out_key = '*';    return true;
@@ -258,27 +285,27 @@ static bool boot_symbian_app(Cpu *cpu) {
     memset(cpu, 0, sizeof(*cpu));
     cpu->r[13] = GUEST_STACK_TOP;
 
-    fprintf(stderr, "[BOOT] Calling NewApplication() @ 0x%08X...\n", VMA_NEW_APPLICATION);
+    APP_LOG("[BOOT] Calling NewApplication() @ 0x%08X...\n", VMA_NEW_APPLICATION);
     uint32_t app = guest_call(cpu, VMA_NEW_APPLICATION, 0, 0, 0, 0);
-    fprintf(stderr, "[BOOT] CSnakesApplication = 0x%08X (vtbl=0x%08X)\n", app, mem_r32(app));
+    APP_LOG("[BOOT] CSnakesApplication = 0x%08X (vtbl=0x%08X)\n", app, mem_r32(app));
     g_rt.app_addr = app;
 
-    fprintf(stderr, "[BOOT] Calling CSnakesApplication::CreateDocumentL()...\n");
+    APP_LOG("[BOOT] Calling CSnakesApplication::CreateDocumentL()...\n");
     uint32_t doc = guest_vcall(cpu, app, 56, 0, 0, 0);
-    fprintf(stderr, "[BOOT] CSnakesDocument = 0x%08X (vtbl=0x%08X)\n", doc, mem_r32(doc));
+    APP_LOG("[BOOT] CSnakesDocument = 0x%08X (vtbl=0x%08X)\n", doc, mem_r32(doc));
     g_rt.doc_addr = doc;
 
-    fprintf(stderr, "[BOOT] Calling CSnakesDocument::CreateAppUiL()...\n");
+    APP_LOG("[BOOT] Calling CSnakesDocument::CreateAppUiL()...\n");
     uint32_t appui = guest_vcall(cpu, doc, 76, 0, 0, 0);
-    fprintf(stderr, "[BOOT] CSnakesAppUi = 0x%08X (vtbl=0x%08X)\n", appui, mem_r32(appui));
+    APP_LOG("[BOOT] CSnakesAppUi = 0x%08X (vtbl=0x%08X)\n", appui, mem_r32(appui));
     g_rt.appui_addr = appui;
     mem_w32(g_rt.coe_env_addr + 0x18, appui);
 
-    fprintf(stderr, "[BOOT] Calling CSnakesAppUi::ConstructL()...\n");
+    APP_LOG("[BOOT] Calling CSnakesAppUi::ConstructL()...\n");
     guest_vcall(cpu, appui, 60, 0, 0, 0);
-    fprintf(stderr, "[BOOT] ConstructL() succeeded! Active objects registered: %d\n", g_rt.num_actives);
+    APP_LOG("[BOOT] ConstructL() succeeded! Active objects registered: %d\n", g_rt.num_actives);
 
-    fprintf(stderr, "[BOOT] Calling CSnakesAppUi::HandleForegroundEventL(ETrue)...\n");
+    APP_LOG("[BOOT] Calling CSnakesAppUi::HandleForegroundEventL(ETrue)...\n");
     guest_vcall(cpu, appui, 36, 1, 0, 0);
     return true;
 }
@@ -287,20 +314,59 @@ static bool file_exists(const char *path) {
     return access(path, R_OK) == 0;
 }
 
+static bool find_app_file(const char *dir, char *out, size_t out_sz) {
+    snprintf(out, out_sz, "%s/6r45_1.app", dir);
+    if (file_exists(out)) return true;
+    snprintf(out, out_sz, "%s/6R45_1.APP", dir);
+    if (file_exists(out)) return true;
+
+    DIR *dp = opendir(dir);
+    if (dp) {
+        struct dirent *de;
+        while ((de = readdir(dp)) != NULL) {
+            if (strcasecmp(de->d_name, "6r45_1.app") == 0) {
+                snprintf(out, out_sz, "%s/%s", dir, de->d_name);
+                closedir(dp);
+                return true;
+            }
+        }
+        closedir(dp);
+    }
+    snprintf(out, out_sz, "%s/6r45_1.app", dir);
+    return false;
+}
+
 static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app_sz,
                          char *save_out, size_t save_sz) {
     if (explicit_app_dir) {
         snprintf(app_out, app_sz, "%s", explicit_app_dir);
+#ifdef __ANDROID__
+        const char *internal = SDL_GetAndroidInternalStoragePath();
+        if (internal && internal[0]) {
+            snprintf(save_out, save_sz, "%s/saves", internal);
+            return;
+        }
+#endif
         snprintf(save_out, save_sz, "saves");
         return;
     }
+#ifdef __ANDROID__
+    {
+        const char *internal = SDL_GetAndroidInternalStoragePath();
+        if (internal && internal[0]) {
+            snprintf(app_out, app_sz, "%s/apps/6r45_1", internal);
+            snprintf(save_out, save_sz, "%s/saves", internal);
+            return;
+        }
+    }
+#endif
     char probe[600];
-    if (file_exists("apps/6r45_1/6r45_1.app")) {
+    if (find_app_file("apps/6r45_1", probe, sizeof(probe))) {
         snprintf(app_out, app_sz, "apps/6r45_1");
         snprintf(save_out, save_sz, "saves");
         return;
     }
-    if (file_exists("../apps/6r45_1/6r45_1.app")) {
+    if (find_app_file("../apps/6r45_1", probe, sizeof(probe))) {
         snprintf(app_out, app_sz, "../apps/6r45_1");
         snprintf(save_out, save_sz, "../saves");
         return;
@@ -312,14 +378,15 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
         char *slash = strrchr(exe, '/');
         if (slash) {
             *slash = '\0';
-            snprintf(probe, sizeof(probe), "%s/apps/6r45_1/6r45_1.app", exe);
-            if (file_exists(probe)) {
+            char dir_probe[560];
+            snprintf(dir_probe, sizeof(dir_probe), "%s/apps/6r45_1", exe);
+            if (find_app_file(dir_probe, probe, sizeof(probe))) {
                 snprintf(app_out, app_sz, "%s/apps/6r45_1", exe);
                 snprintf(save_out, save_sz, "%s/saves", exe);
                 return;
             }
-            snprintf(probe, sizeof(probe), "%s/../apps/6r45_1/6r45_1.app", exe);
-            if (file_exists(probe)) {
+            snprintf(dir_probe, sizeof(dir_probe), "%s/../apps/6r45_1", exe);
+            if (find_app_file(dir_probe, probe, sizeof(probe))) {
                 snprintf(app_out, app_sz, "%s/../apps/6r45_1", exe);
                 snprintf(save_out, save_sz, "%s/../saves", exe);
                 return;
@@ -331,14 +398,20 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
 }
 
 static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
+#if defined(__ANDROID__) || defined(SNAKES_USE_GLES3)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GLContext ctx = SDL_GL_CreateContext(win);
     if (!ctx) {
-        fprintf(stderr, "[GL] SDL_GL_CreateContext failed: %s\n", SDL_GetError());
+        APP_LOG("[GL] SDL_GL_CreateContext failed: %s\n", SDL_GetError());
         return NULL;
     }
     SDL_GL_MakeCurrent(win, ctx);
@@ -364,6 +437,7 @@ int main(int argc, char **argv) {
     int trace = 0;
     bool vsync = true;
 
+    android_bridge_init();
     hooks_init_defaults();
     interp_reset();
     audio_hq_reset();
@@ -385,6 +459,8 @@ int main(int argc, char **argv) {
             g_cfg.interp_60fps = false;
         } else if (strcmp(argv[i], "--no-fog") == 0) {
             g_cfg.hd_fog = false;
+        } else if (strcmp(argv[i], "--smooth-sprites") == 0) {
+            g_cfg.smooth_sprites = true;
         } else if (strcmp(argv[i], "--no-vsync") == 0) {
             vsync = false;
         } else if (strcmp(argv[i], "--demo") == 0) {
@@ -409,7 +485,8 @@ int main(int argc, char **argv) {
     char app_dir[512], save_dir[512], app_path[600];
     resolve_dirs(explicit_app_dir, app_dir, sizeof(app_dir), save_dir, sizeof(save_dir));
     if (explicit_save_dir) snprintf(save_dir, sizeof(save_dir), "%s", explicit_save_dir);
-    snprintf(app_path, sizeof(app_path), "%s/6r45_1.app", app_dir);
+    find_app_file(app_dir, app_path, sizeof(app_path));
+    APP_LOG("[BOOT] app_dir=%s save_dir=%s app_path=%s\n", app_dir, save_dir, app_path);
     if (!mem_init(app_path)) return 1;
     hle_init(app_dir, save_dir);
     g_rt.trace_hle = trace;
@@ -528,41 +605,79 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown");
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "1");
+#endif
+
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
-        fprintf(stderr, "[SDL] Init failed: %s\n", SDL_GetError());
+        APP_LOG("[SDL] Init failed: %s\n", SDL_GetError());
         return 1;
     }
 
     int init_w = g_cfg.widescreen ? 1280 : (SCREEN_W * 4);
     int init_h = g_cfg.widescreen ? 720  : (SCREEN_H * 4);
-    SDL_Window *win = SDL_CreateWindow("Snakes HD", init_w, init_h, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    SDL_WindowFlags win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+#ifdef __ANDROID__
+    win_flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
+    SDL_Window *win = SDL_CreateWindow("Snakes HD", init_w, init_h, win_flags);
     if (!win) {
-        fprintf(stderr, "[SDL] CreateWindow failed: %s\n", SDL_GetError());
+        APP_LOG("[SDL] CreateWindow failed: %s\n", SDL_GetError());
         return 1;
     }
     SDL_GLContext glctx = create_gl_context(win, vsync);
     int draw_w = init_w, draw_h = init_h;
     SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-    if (!glctx || !gl_renderer_init(draw_w, draw_h)) {
-        fprintf(stderr, "[GL] OpenGL 3.3 init failed, falling back to software mode\n");
+
+    int vp_x = 0, vp_y = 0, vp_w = 0, vp_h = 0;
+    android_bridge_get_viewport(&vp_x, &vp_y, &vp_w, &vp_h);
+    int init_fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+    int init_fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+    if (!glctx || !gl_renderer_init(init_fb_w, init_fb_h)) {
+        APP_LOG("[GL] OpenGL init failed, falling back to software mode\n");
         g_cfg.hd_renderer = false;
+    } else if (vp_w > 0 && vp_h > 0) {
+        gl_renderer_set_present_rect(vp_x, vp_y, vp_w, vp_h);
     }
+#ifndef __ANDROID__
     update_window_title(win);
+#endif
     gamepad_scan_initial();
 
     g_rt.audio.on_pcm = sdl_on_pcm;
     g_rt.audio.can_accept_pcm = sdl_can_accept_pcm;
     boot_symbian_app(&cpu);
 
+    struct { int scan; int key; bool held; } held_vkeys[32];
+    memset(held_vkeys, 0, sizeof(held_vkeys));
+
     bool is_fullscreen = false;
+    bool app_paused = false;
     while (!g_rt.quit_requested) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_EVENT_QUIT) {
+            if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_TERMINATING) {
                 g_rt.quit_requested = true;
+            } else if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+                app_paused = true;
+                if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
+                for (int i = 0; i < 32; i++) {
+                    if (held_vkeys[i].held) {
+                        rt_send_key(&cpu, held_vkeys[i].scan, held_vkeys[i].key, 2);
+                        held_vkeys[i].held = false;
+                    }
+                }
+            } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+                app_paused = false;
+                if (s_audio_stream) SDL_ResumeAudioStreamDevice(s_audio_stream);
+                interp_reset();
+                g_rt.frame_dirty = true;
             } else if (ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-                gl_renderer_resize(draw_w, draw_h);
+                int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+                int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+                gl_renderer_resize(fb_w, fb_h);
                 g_rt.frame_dirty = true;
             } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
                 gamepad_open(ev.gdevice.which);
@@ -628,20 +743,101 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (android_bridge_quit_requested()) {
+            g_rt.quit_requested = true;
+            break;
+        }
+
+        if (app_paused) {
+            SDL_Delay(20);
+            continue;
+        }
+
+        /* Drain Android JNI bridge updates (touch keys, live HD toggles, viewport rect) */
+        AndroidKeyEvent akev;
+        while (android_bridge_poll_key(&akev)) {
+            if (akev.release_all) {
+                for (int i = 0; i < 32; i++) {
+                    if (held_vkeys[i].held) {
+                        rt_send_key(&cpu, held_vkeys[i].scan, held_vkeys[i].key, 2);
+                        held_vkeys[i].held = false;
+                    }
+                }
+            } else if (akev.pressed) {
+                bool already = false;
+                for (int i = 0; i < 32; i++) {
+                    if (held_vkeys[i].held && held_vkeys[i].scan == akev.scan_code) {
+                        already = true;
+                        break;
+                    }
+                }
+                if (!already) {
+                    for (int i = 0; i < 32; i++) {
+                        if (!held_vkeys[i].held) {
+                            held_vkeys[i].scan = akev.scan_code;
+                            held_vkeys[i].key = akev.key_code;
+                            held_vkeys[i].held = true;
+                            break;
+                        }
+                    }
+                    rt_send_key(&cpu, akev.scan_code, akev.key_code, 3);
+                    rt_send_key(&cpu, akev.scan_code, akev.key_code, 1);
+                }
+            } else {
+                for (int i = 0; i < 32; i++) {
+                    if (held_vkeys[i].held && held_vkeys[i].scan == akev.scan_code) {
+                        held_vkeys[i].held = false;
+                        break;
+                    }
+                }
+                rt_send_key(&cpu, akev.scan_code, akev.key_code, 2);
+            }
+        }
+
+        AndroidConfigUpdate acfg;
+        if (android_bridge_poll_config(&acfg)) {
+            bool need_interp_reset = (g_cfg.hd_renderer != acfg.hd_renderer ||
+                                      g_cfg.interp_60fps != acfg.interp_60fps);
+            bool need_audio_reset  = (g_cfg.hq_audio != acfg.hq_audio);
+            g_cfg.hd_renderer    = acfg.hd_renderer;
+            g_cfg.widescreen     = acfg.widescreen;
+            g_cfg.hq_audio       = acfg.hq_audio;
+            g_cfg.hd_font        = acfg.hd_font;
+            g_cfg.interp_60fps   = acfg.interp_60fps;
+            g_cfg.hd_fog         = acfg.hd_fog;
+            g_cfg.smooth_sprites = acfg.smooth_sprites;
+            if (need_interp_reset) interp_reset();
+            if (need_audio_reset)  audio_hq_reset();
+            g_rt.frame_dirty = true;
+        }
+
+        if (android_bridge_get_viewport(&vp_x, &vp_y, &vp_w, &vp_h)) {
+            gl_renderer_set_present_rect(vp_x, vp_y, vp_w, vp_h);
+            SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
+            int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+            int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+            gl_renderer_resize(fb_w, fb_h);
+            g_rt.frame_dirty = true;
+        }
+
         rt_pump_actives(&cpu);
         rt_drain_ready_actives(&cpu);
 
         if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_can_render()) {
             /* True 3D engine-level high-FPS (60/120/144+ Hz VSync-paced) */
             SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-            gl_renderer_resize(draw_w, draw_h);
+            int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+            int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+            gl_renderer_resize(fb_w, fb_h);
             interp_render_frame(&cpu, interp_compute_alpha(rt_now_us()));
             gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, true);
             SDL_GL_SwapWindow(win);
             g_rt.frame_dirty = false;
         } else if (g_rt.frame_dirty) {
             SDL_GetWindowSizeInPixels(win, &draw_w, &draw_h);
-            gl_renderer_resize(draw_w, draw_h);
+            int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+            int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+            gl_renderer_resize(fb_w, fb_h);
             gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, g_rt.gl_frame_ready);
             SDL_GL_SwapWindow(win);
             g_rt.frame_dirty = false;
@@ -652,6 +848,7 @@ int main(int argc, char **argv) {
     }
 
     gamepad_shutdown();
+    android_bridge_shutdown();
     if (s_audio_stream) SDL_DestroyAudioStream(s_audio_stream);
     gl_renderer_shutdown();
     if (glctx) SDL_GL_DestroyContext(glctx);
