@@ -137,8 +137,10 @@ void hle_active_add(uint32_t cactive_addr) {
 }
 
 void rt_pump_actives(Cpu *cpu) {
-    uint64_t now = rt_now_us();
+    rt_pump_actives_at(cpu, rt_now_us());
+}
 
+void rt_pump_actives_at(Cpu *cpu, uint64_t now) {
     /* Fire pending audio callbacks first */
     if (g_rt.audio.pending_open_cb && g_rt.audio.callback_obj) {
         g_rt.audio.pending_open_cb = false;

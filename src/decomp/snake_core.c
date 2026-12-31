@@ -881,7 +881,7 @@ static void snake_build_turn_spline(CSnake *s) {
 
     if (apply_snap && turning_flat) {
         TFixed snap_fx = (TFixed)((g_cfg.ctrl_turn_snap * FX_ONE) / 100);
-        TFixed lead_y = fx_mul(s->iDeltaNode.iRot.y, fx_mul(snap_fx, 0x0C00));
+        TFixed lead_y = fx_mul(s->iDeltaNode.iRot.y, fx_mul(snap_fx, 0x0800));
         s->iHeadNode.iRot.y += lead_y;
         snake_angle_delta_vec(&s->iDeltaNode.iRot, &s->iTargetNode.iRot, &s->iHeadNode.iRot);
     }

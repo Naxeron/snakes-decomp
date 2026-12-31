@@ -71,6 +71,7 @@ typedef struct SnapSnake {
 
     TVector4   head_pos;
     TVector4   head_rot;
+    TFixed     target_rot_y;     /* Clean logical heading yaw for smooth camera target */
     TVector4   head_world;       /* Projected onto curved arena surface */
     TVector4   cam_target_pos;
     TFixed     tilt_angle;
@@ -193,6 +194,8 @@ typedef struct SceneSnapshot {
     uint32_t       arena_va;
     uint32_t       state;
     uint32_t       view_snake_idx;
+    uint32_t       cam_mode;
+    uint32_t       play_substate;
 
     /* Camera */
     SnapCamera     cam;
@@ -285,6 +288,25 @@ static uint64_t s_period_us         = 46875ull;
 static TMatrix4x4 s_saved_curve_mats[256];
 static int32_t    s_saved_curve_count = 0;
 
+/* Continuous-time 60/120/144 Hz critically-damped visual camera state (gameplay HD mode) */
+typedef struct VisCamState {
+    bool     valid;
+    uint32_t eng_va;
+    uint32_t arena_va;
+    uint32_t view_snake_idx;
+    uint64_t last_us;
+
+    double   rot_x, vel_rot_x;
+    double   rot_y, vel_rot_y;
+    double   rot_z, vel_rot_z;
+
+    double   pos_x, vel_pos_x;
+    double   pos_y, vel_pos_y;
+    double   pos_z, vel_pos_z;
+} VisCamState;
+
+static VisCamState s_vis_cam;
+
 /* ================= Math Helpers ================= */
 
 static inline bool va_valid(uint32_t va, uint32_t sz) {
@@ -293,6 +315,63 @@ static inline bool va_valid(uint32_t va, uint32_t sz) {
 
 static inline float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline double clampd(double v, double lo, double hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline double wrap_angle_4096(double a) {
+    a = fmod(a + 2048.0, 4096.0);
+    if (a < 0.0) a += 4096.0;
+    return a - 2048.0;
+}
+
+/* Exact analytical critically-damped 2nd-order spring on cyclic 4096-turn angles (C1 smooth, zero overshoot) */
+static inline void smooth_damp_angle(double *cur, double *vel, double target, double tau, double dt) {
+    if (tau <= 1e-4) {
+        *cur = wrap_angle_4096(target);
+        *vel = 0.0;
+        return;
+    }
+    double w  = 2.0 / tau;
+    double e0 = wrap_angle_4096(*cur - target);
+    double v0 = *vel;
+    double ex = exp(-w * dt);
+    double c2 = v0 + w * e0;
+    double e1 = (e0 + c2 * dt) * ex;
+    double v1 = (v0 - w * c2 * dt) * ex;
+    *cur = wrap_angle_4096(target + e1);
+    *vel = v1;
+}
+
+/* Exact analytical critically-damped 2nd-order spring on grid coords with optional toroidal wrap */
+static inline void smooth_damp_wrapped(double *cur, double *vel, double target,
+                                       double period, bool wrap, double tau, double dt) {
+    double e0 = *cur - target;
+    if (wrap && period > 0.0) {
+        double half = period * 0.5;
+        if (e0 >  half) e0 -= period;
+        else if (e0 < -half) e0 += period;
+    }
+    if (fabs(e0) > 16384.0 || tau <= 1e-4) {
+        *cur = target;
+        *vel = 0.0;
+        return;
+    }
+    double w  = 2.0 / tau;
+    double v0 = *vel;
+    double ex = exp(-w * dt);
+    double c2 = v0 + w * e0;
+    double e1 = (e0 + c2 * dt) * ex;
+    double v1 = (v0 - w * c2 * dt) * ex;
+    double res = target + e1;
+    if (wrap && period > 0.0) {
+        res = fmod(res, period);
+        if (res < 0.0) res += period;
+    }
+    *cur = res;
+    *vel = v1;
 }
 
 static inline float lerpf(float a, float b, float t) {
@@ -541,6 +620,8 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
     snap->state          = mem_r32(eng_va + ENG_OFF_STATE);
     snap->view_snake_idx = mem_r32(eng_va + 0x17A8u);
     if (snap->view_snake_idx >= MAX_SNAKES) snap->view_snake_idx = 0;
+    snap->cam_mode       = mem_r32(eng_va + ENG_OFF_PAUSE_STATE);
+    snap->play_substate  = mem_r32(eng_va + ENG_OFF_PLAY_SUBSTATE);
 
     /* 1. Camera / CRenderer3D */
     const CRenderer3D *r = GUEST_PTR(const CRenderer3D, rend_va);
@@ -619,6 +700,7 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
         ss->head_rot.y = fx_mul(s->iDeltaNode.iRot.y, s->iSubFrac) + s->iHeadNode.iRot.y;
         ss->head_rot.z = fx_mul(s->iDeltaNode.iRot.z, s->iSubFrac) + s->iHeadNode.iRot.z;
         ss->head_rot.w = FX_ONE;
+        ss->target_rot_y = s->iTargetNode.iRot.y;
 
         if (a && s->iArena == arena_va && a->iCurveMatrices != 0) {
             eval_snake_head_world(a, arena_va, &ss->head_pos, &ss->head_rot, s->iTiltAngle, &ss->head_world);
@@ -833,12 +915,11 @@ static bool snapshots_compatible(const SceneSnapshot *p, const SceneSnapshot *c)
     return true;
 }
 
-static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnapshot *curr, float alpha) {
-    bool low_lat = (g_cfg.ctrl_low_latency && curr->state == 2u);
-    bool use_prev = (prev != NULL && snapshots_compatible(prev, curr) && (low_lat || alpha < 0.9999f));
+static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnapshot *curr,
+                                     float alpha, uint64_t render_now_us) {
+    bool use_prev = (prev != NULL && snapshots_compatible(prev, curr) &&
+                     (render_now_us > 0 || alpha < 0.9999f));
     float t = use_prev ? clampf(alpha, 0.0f, 1.0f) : 1.0f;
-    float t_world = (use_prev && low_lat) ? (0.5f + t) : t;
-    float t_rot   = (use_prev && low_lat) ? clampf(0.5f + t, 0.5f, 1.0f) : t;
 
     memset(s_snake_cache, 0, sizeof(s_snake_cache));
     s_saved_curve_count = 0;
@@ -851,24 +932,15 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
 
     TFixed arena_w_fp = curr->has_arena ? (curr->arena_width  << 12) : 0;
     TFixed arena_h_fp = curr->has_arena ? (curr->arena_height << 12) : 0;
+    if (curr->has_arena && a && a->iGridType == 3) {
+        arena_h_fp = fx_mul(arena_h_fp, 0x0DDB);
+    }
     bool   wrap_x     = curr->has_arena && shape_wraps_x(curr->arena_shape);
     bool   wrap_z     = curr->has_arena && shape_wraps_z(curr->arena_shape);
 
-    /* Determine whether the local view snake is about to pivot so arena & head stay locked */
-    float t_view_pos = t_world;
-    if (use_prev && low_lat && curr->view_snake_idx < MAX_SNAKES) {
-        uint32_t vs_va = curr->snakes[curr->view_snake_idx].va;
-        if (vs_va && va_valid(vs_va, sizeof(CSnake))) {
-            const CSnake *vs = GUEST_PTR(const CSnake, vs_va);
-            if (vs->iFlipping != 0 || (vs->iSubStep >= 3 && vs->iNextDir != vs->iDir)) {
-                t_view_pos = clampf(t_world, 0.5f, 1.0f);
-            }
-        }
-    }
-
     /* ---- 1. Arena (center, morph curves, pulse) ---- */
     if (a && use_prev) {
-        a->iCenterPos = lerp_grid_world_pos(&prev->arena_center, &curr->arena_center, t_view_pos,
+        a->iCenterPos = lerp_grid_world_pos(&prev->arena_center, &curr->arena_center, t,
                                             arena_w_fp, arena_h_fp, wrap_x, wrap_z);
 
         bool need_curve_rebuild = false;
@@ -917,27 +989,24 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                                ps->dying == cs->dying && ps->dead == cs->dead);
 
         if (can_lerp_snake) {
-            bool near_turn = (s->iFlipping != 0 || (s->iSubStep >= 3 && s->iNextDir != s->iDir));
-            float ts_pos = (low_lat && near_turn) ? clampf(t_world, 0.5f, 1.0f) : t_world;
-
             sc->valid = true;
-            sc->head_pos = lerp_grid_world_pos(&ps->head_pos, &cs->head_pos, ts_pos,
+            sc->head_pos = lerp_grid_world_pos(&ps->head_pos, &cs->head_pos, t,
                                                arena_w_fp, arena_h_fp, wrap_x, wrap_z);
-            sc->head_rot.x = lerp_angle_fx(ps->head_rot.x, cs->head_rot.x, t_rot);
-            sc->head_rot.y = lerp_angle_fx(ps->head_rot.y, cs->head_rot.y, t_rot);
-            sc->head_rot.z = lerp_angle_fx(ps->head_rot.z, cs->head_rot.z, t_rot);
+            sc->head_rot.x = lerp_angle_fx(ps->head_rot.x, cs->head_rot.x, t);
+            sc->head_rot.y = lerp_angle_fx(ps->head_rot.y, cs->head_rot.y, t);
+            sc->head_rot.z = lerp_angle_fx(ps->head_rot.z, cs->head_rot.z, t);
             sc->head_rot.w = FX_ONE;
-            sc->cam_target_pos = lerp_grid_world_pos(&ps->cam_target_pos, &cs->cam_target_pos, ts_pos,
+            sc->cam_target_pos = lerp_grid_world_pos(&ps->cam_target_pos, &cs->cam_target_pos, t,
                                                      arena_w_fp, arena_h_fp, wrap_x, wrap_z);
 
             sc->num_rings = cs->num_rings;
             for (int k = 0; k < cs->num_rings; k++) {
                 if (k < ps->num_rings) {
-                    sc->ring_pos[k] = lerp_grid_world_pos(&ps->ring_pos[k], &cs->ring_pos[k], ts_pos,
+                    sc->ring_pos[k] = lerp_grid_world_pos(&ps->ring_pos[k], &cs->ring_pos[k], t,
                                                           arena_w_fp, arena_h_fp, wrap_x, wrap_z);
-                    sc->ring_rot[k].x = lerp_angle_fx(ps->ring_rot[k].x, cs->ring_rot[k].x, t_rot);
-                    sc->ring_rot[k].y = lerp_angle_fx(ps->ring_rot[k].y, cs->ring_rot[k].y, t_rot);
-                    sc->ring_rot[k].z = lerp_angle_fx(ps->ring_rot[k].z, cs->ring_rot[k].z, t_rot);
+                    sc->ring_rot[k].x = lerp_angle_fx(ps->ring_rot[k].x, cs->ring_rot[k].x, t);
+                    sc->ring_rot[k].y = lerp_angle_fx(ps->ring_rot[k].y, cs->ring_rot[k].y, t);
+                    sc->ring_rot[k].z = lerp_angle_fx(ps->ring_rot[k].z, cs->ring_rot[k].z, t);
                     sc->ring_rot[k].w = FX_ONE;
                 } else {
                     sc->ring_pos[k] = cs->ring_pos[k];
@@ -945,7 +1014,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                 }
             }
 
-            s->iTiltAngle  = lerp_angle_fx(ps->tilt_angle, cs->tilt_angle, t_rot);
+            s->iTiltAngle  = lerp_angle_fx(ps->tilt_angle, cs->tilt_angle, t);
             s->iFlashPhase = lerp_fx(ps->flash_phase, cs->flash_phase, t);
             if (ps->ghost_active && cs->ghost_active) {
                 s->iSavedScale = lerp_fx(ps->saved_scale, cs->saved_scale, t);
@@ -1033,34 +1102,165 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
             if (dx > 0x20000 || dy > 0x20000 || dz > 0x20000) cam_cut = true;
         }
 
+        bool use_vis_cam = (!cam_cut && render_now_us > 0 && curr->state == 2u &&
+                            prev->cam.locked_to_view_snake && curr->cam.locked_to_view_snake &&
+                            a && s_snake_cache[curr->view_snake_idx].valid);
+        if (!use_vis_cam) {
+            s_vis_cam.valid = false;
+        }
+
         if (!cam_cut) {
-            if (prev->cam.locked_to_view_snake && curr->cam.locked_to_view_snake &&
-                a && s_snake_cache[curr->view_snake_idx].valid) {
-                /* Compute camera position directly from interpolated view_snake head on curved arena! */
+            if (use_vis_cam) {
+                /* Native 60/120/144 Hz critically-damped visual camera (zero 21 Hz kinks or stop-go!) */
                 const InterpSnakeCache *vs = &s_snake_cache[curr->view_snake_idx];
+                const SnapSnake *cs_view   = &curr->snakes[curr->view_snake_idx];
                 CSnake *s = GUEST_PTR(CSnake, vs->va);
+
+                bool reset_cam = (!s_vis_cam.valid ||
+                                  s_vis_cam.eng_va != curr->eng_va ||
+                                  s_vis_cam.arena_va != curr->arena_va ||
+                                  s_vis_cam.view_snake_idx != curr->view_snake_idx ||
+                                  render_now_us <= s_vis_cam.last_us ||
+                                  (render_now_us - s_vis_cam.last_us) > 150000ull);
+                if (reset_cam) {
+                    s_vis_cam.valid          = true;
+                    s_vis_cam.eng_va         = curr->eng_va;
+                    s_vis_cam.arena_va       = curr->arena_va;
+                    s_vis_cam.view_snake_idx = curr->view_snake_idx;
+                    s_vis_cam.last_us        = render_now_us;
+                    s_vis_cam.rot_x          = (double)lerp_angle_fx(prev->cam.rot_x, curr->cam.rot_x, t);
+                    s_vis_cam.rot_y          = (double)lerp_angle_fx(prev->cam.rot_y, curr->cam.rot_y, t);
+                    s_vis_cam.rot_z          = (double)lerp_angle_fx(prev->cam.rot_z, curr->cam.rot_z, t);
+                    s_vis_cam.vel_rot_x      = 0.0;
+                    s_vis_cam.vel_rot_y      = 0.0;
+                    s_vis_cam.vel_rot_z      = 0.0;
+                    s_vis_cam.pos_x          = (double)vs->head_pos.x;
+                    s_vis_cam.pos_y          = (double)vs->head_pos.y;
+                    s_vis_cam.pos_z          = (double)vs->head_pos.z;
+                    s_vis_cam.vel_pos_x      = 0.0;
+                    s_vis_cam.vel_pos_y      = 0.0;
+                    s_vis_cam.vel_pos_z      = 0.0;
+                } else {
+                    double dt = (double)(render_now_us - s_vis_cam.last_us) * 1e-6;
+                    if (dt < 0.0005) dt = 0.0005;
+                    if (dt > 0.05)   dt = 0.05;
+                    s_vis_cam.last_us = render_now_us;
+
+                    /* Smooth grid-space anchor absorbs Corner Grace rewinds & sharp corner kinks */
+                    bool smooth_pos = (g_cfg.ctrl_corner_grace > 0 || g_cfg.ctrl_turn_snap > 0 ||
+                                       g_cfg.ctrl_low_latency);
+                    double tau_pos = smooth_pos ? 0.026 : 0.0;
+                    smooth_damp_wrapped(&s_vis_cam.pos_x, &s_vis_cam.vel_pos_x, (double)vs->head_pos.x,
+                                        (double)arena_w_fp, wrap_x, tau_pos, dt);
+                    smooth_damp_wrapped(&s_vis_cam.pos_y, &s_vis_cam.vel_pos_y, (double)vs->head_pos.y,
+                                        0.0, false, tau_pos, dt);
+                    smooth_damp_wrapped(&s_vis_cam.pos_z, &s_vis_cam.vel_pos_z, (double)vs->head_pos.z,
+                                        (double)arena_h_fp, wrap_z, tau_pos, dt);
+
+                    double u = clampd((double)(g_cfg.ctrl_cam_stiffness - 35) / 65.0, 0.0, 1.0);
+                    double tau_rot = 0.115 * pow(0.028 / 0.115, u);
+                    double tau_xz  = 0.055;
+
+                    bool is_chase = (curr->cam_mode == 6u || curr->cam_mode == 7u ||
+                                     (curr->cam_mode == 10u && curr->play_substate == 2u));
+
+                    double target_rx, target_ry, target_rz;
+                    if (is_chase) {
+                        TFixed cam_gx = (TFixed)llround(s_vis_cam.pos_x);
+                        if (arena_w_fp > 0) {
+                            if (wrap_x) {
+                                while (cam_gx < 0) cam_gx += arena_w_fp;
+                                while (cam_gx >= arena_w_fp) cam_gx -= arena_w_fp;
+                            } else {
+                                if (cam_gx < 0) cam_gx = 0;
+                                if (cam_gx >= arena_w_fp) cam_gx = arena_w_fp - 1;
+                            }
+                        }
+                        target_rx = (double)vs->head_rot.x - ((curr->cam_mode == 10u) ? 327.0 : 0.0);
+                        target_rz = (double)(-arena_get_roll_angle(a, cam_gx));
+
+                        if (g_cfg.ctrl_steer_mode == 1) {
+                            target_ry = 0.0; /* Rock-solid North-Up Fixed Cam */
+                        } else {
+                            double mesh_yaw = (double)vs->head_rot.y + (double)s->iTiltAngle;
+                            double dir_yaw  = (double)cs_view->target_rot_y + (double)s->iTiltAngle;
+                            double lead = g_cfg.ctrl_low_latency
+                                        ? 1.0
+                                        : clampd((double)g_cfg.ctrl_turn_snap / 100.0, 0.0, 1.0);
+                            target_ry = wrap_angle_4096(mesh_yaw + wrap_angle_4096(dir_yaw - mesh_yaw) * lead);
+                        }
+                    } else {
+                        target_rx = (double)lerp_angle_fx(prev->cam.rot_x, curr->cam.rot_x, t);
+                        target_ry = (g_cfg.ctrl_steer_mode == 1)
+                                  ? 0.0
+                                  : (double)lerp_angle_fx(prev->cam.rot_y, curr->cam.rot_y, t);
+                        target_rz = (double)lerp_angle_fx(prev->cam.rot_z, curr->cam.rot_z, t);
+                    }
+
+                    smooth_damp_angle(&s_vis_cam.rot_x, &s_vis_cam.vel_rot_x, target_rx, tau_xz, dt);
+                    smooth_damp_angle(&s_vis_cam.rot_y, &s_vis_cam.vel_rot_y, target_ry, tau_rot, dt);
+                    smooth_damp_angle(&s_vis_cam.rot_z, &s_vis_cam.vel_rot_z, target_rz, tau_xz, dt);
+                }
+
+                TVector4 cam_grid_pos;
+                cam_grid_pos.x = (TFixed)llround(s_vis_cam.pos_x);
+                cam_grid_pos.y = (TFixed)llround(s_vis_cam.pos_y);
+                cam_grid_pos.z = (TFixed)llround(s_vis_cam.pos_z);
+                cam_grid_pos.w = FX_ONE;
+                if (arena_w_fp > 0) {
+                    if (wrap_x) {
+                        while (cam_grid_pos.x < 0) cam_grid_pos.x += arena_w_fp;
+                        while (cam_grid_pos.x >= arena_w_fp) cam_grid_pos.x -= arena_w_fp;
+                    } else {
+                        if (cam_grid_pos.x < 0) cam_grid_pos.x = 0;
+                        if (cam_grid_pos.x >= arena_w_fp) cam_grid_pos.x = arena_w_fp - 1;
+                    }
+                }
+                if (arena_h_fp > 0 && wrap_z) {
+                    while (cam_grid_pos.z < 0) cam_grid_pos.z += arena_h_fp;
+                    while (cam_grid_pos.z >= arena_h_fp) cam_grid_pos.z -= arena_h_fp;
+                }
+
                 TVector4 head_w;
-                eval_snake_head_world(a, curr->arena_va, &vs->head_pos, &vs->head_rot, s->iTiltAngle, &head_w);
+                eval_snake_head_world(a, curr->arena_va, &cam_grid_pos, &vs->head_rot, s->iTiltAngle, &head_w);
                 r->iCamPosX = -head_w.x;
                 r->iCamPosY = -head_w.y;
                 r->iCamPosZ = -head_w.z;
                 r->iCamPosW = FX_ONE;
+
+                r->iCamRotX = (TFixed)llround(s_vis_cam.rot_x);
+                r->iCamRotY = (TFixed)llround(s_vis_cam.rot_y);
+                r->iCamRotZ = (TFixed)llround(s_vis_cam.rot_z);
             } else {
-                r->iCamPosX = lerp_fx(prev->cam.pos_x, curr->cam.pos_x, t_view_pos);
-                r->iCamPosY = lerp_fx(prev->cam.pos_y, curr->cam.pos_y, t_view_pos);
-                r->iCamPosZ = lerp_fx(prev->cam.pos_z, curr->cam.pos_z, t_view_pos);
-                r->iCamPosW = FX_ONE;
+                if (prev->cam.locked_to_view_snake && curr->cam.locked_to_view_snake &&
+                    a && s_snake_cache[curr->view_snake_idx].valid) {
+                    /* Compute camera position directly from interpolated view_snake head on curved arena! */
+                    const InterpSnakeCache *vs = &s_snake_cache[curr->view_snake_idx];
+                    CSnake *s = GUEST_PTR(CSnake, vs->va);
+                    TVector4 head_w;
+                    eval_snake_head_world(a, curr->arena_va, &vs->head_pos, &vs->head_rot, s->iTiltAngle, &head_w);
+                    r->iCamPosX = -head_w.x;
+                    r->iCamPosY = -head_w.y;
+                    r->iCamPosZ = -head_w.z;
+                    r->iCamPosW = FX_ONE;
+                } else {
+                    r->iCamPosX = lerp_fx(prev->cam.pos_x, curr->cam.pos_x, t);
+                    r->iCamPosY = lerp_fx(prev->cam.pos_y, curr->cam.pos_y, t);
+                    r->iCamPosZ = lerp_fx(prev->cam.pos_z, curr->cam.pos_z, t);
+                    r->iCamPosW = FX_ONE;
+                }
+
+                r->iCamRotX = lerp_angle_fx(prev->cam.rot_x, curr->cam.rot_x, t);
+                r->iCamRotY = lerp_angle_fx(prev->cam.rot_y, curr->cam.rot_y, t);
+                r->iCamRotZ = lerp_angle_fx(prev->cam.rot_z, curr->cam.rot_z, t);
             }
 
-            r->iCamRotX      = lerp_angle_fx(prev->cam.rot_x, curr->cam.rot_x, t_rot);
-            r->iCamRotY      = lerp_angle_fx(prev->cam.rot_y, curr->cam.rot_y, t_rot);
-            r->iCamRotZ      = lerp_angle_fx(prev->cam.rot_z, curr->cam.rot_z, t_rot);
-            r->iCamTiltX     = lerp_angle_fx(prev->cam.tilt_x, curr->cam.tilt_x, t_rot);
-            r->iCamTiltY     = lerp_angle_fx(prev->cam.tilt_y, curr->cam.tilt_y, t_rot);
-            r->iCamTiltZ     = lerp_angle_fx(prev->cam.tilt_z, curr->cam.tilt_z, t_rot);
-            r->iCamShakeRotX = lerp_angle_fx(prev->cam.shake_rot_x, curr->cam.shake_rot_x, t_rot);
-            r->iCamShakeRotY = lerp_angle_fx(prev->cam.shake_rot_y, curr->cam.shake_rot_y, t_rot);
-            r->iCamShakeRotZ = lerp_angle_fx(prev->cam.shake_rot_z, curr->cam.shake_rot_z, t_rot);
+            r->iCamTiltX     = lerp_angle_fx(prev->cam.tilt_x, curr->cam.tilt_x, t);
+            r->iCamTiltY     = lerp_angle_fx(prev->cam.tilt_y, curr->cam.tilt_y, t);
+            r->iCamTiltZ     = lerp_angle_fx(prev->cam.tilt_z, curr->cam.tilt_z, t);
+            r->iCamShakeRotX = lerp_angle_fx(prev->cam.shake_rot_x, curr->cam.shake_rot_x, t);
+            r->iCamShakeRotY = lerp_angle_fx(prev->cam.shake_rot_y, curr->cam.shake_rot_y, t);
+            r->iCamShakeRotZ = lerp_angle_fx(prev->cam.shake_rot_z, curr->cam.shake_rot_z, t);
             r->iCamFollowDistZ = lerp_fx(prev->cam.follow_dist_z, curr->cam.follow_dist_z, t);
             r->iCamOffsetX   = lerp_fx(prev->cam.offset_x, curr->cam.offset_x, t);
             r->iCamOffsetY   = lerp_fx(prev->cam.offset_y, curr->cam.offset_y, t);
@@ -1085,6 +1285,8 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
 
             rend_update_camera(r);
         }
+    } else {
+        s_vis_cam.valid = false;
     }
 
     /* ---- 4. Pickups (spin, spawn scale, shards & curved surface re-projection) ---- */
@@ -1428,6 +1630,7 @@ void interp_reset(void) {
     memset(&s_last_authoritative_fx, 0, sizeof(s_last_authoritative_fx));
     memset(&s_subframe_fx, 0, sizeof(s_subframe_fx));
     memset(s_snake_cache, 0, sizeof(s_snake_cache));
+    memset(&s_vis_cam, 0, sizeof(s_vis_cam));
     s_curr_idx          = 0;
     s_has_prev          = false;
     s_pending_tick_us   = 0;
@@ -1502,7 +1705,7 @@ float interp_compute_alpha(uint64_t now_us) {
     return (float)a;
 }
 
-void interp_render_frame(Cpu *cpu, float alpha) {
+static void interp_render_frame_internal(Cpu *cpu, float alpha, uint64_t render_now_us) {
     const SceneSnapshot *curr = &s_snaps[s_curr_idx];
     const SceneSnapshot *prev = s_has_prev ? &s_snaps[s_curr_idx ^ 1] : NULL;
     if (!curr->valid || !gl_renderer_is_ready()) return;
@@ -1520,7 +1723,7 @@ void interp_render_frame(Cpu *cpu, float alpha) {
     g_gl_sprite_subpx_x = 0.0f;
     g_gl_sprite_subpx_y = 0.0f;
 
-    apply_interpolated_scene(prev, curr, alpha);
+    apply_interpolated_scene(prev, curr, alpha, render_now_us);
 
     /* Re-run real decompiled 3D engine (DrawFrame -> build & sort display list) */
     cpu->r[0]  = curr->eng_va;
@@ -1541,6 +1744,14 @@ void interp_render_frame(Cpu *cpu, float alpha) {
 
     memcpy(cpu->r, saved_r, sizeof(saved_r));
     g_rt.gl_frame_ready = true;
+}
+
+void interp_render_frame(Cpu *cpu, float alpha) {
+    interp_render_frame_internal(cpu, alpha, 0ull);
+}
+
+void interp_render_frame_at(Cpu *cpu, uint64_t now_us) {
+    interp_render_frame_internal(cpu, interp_compute_alpha(now_us), now_us);
 }
 
 /* ================= Decomp Pose Query Hooks ================= */

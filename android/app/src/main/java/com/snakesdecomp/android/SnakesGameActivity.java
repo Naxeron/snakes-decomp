@@ -401,7 +401,7 @@ public final class SnakesGameActivity extends SDLActivity
         controlsTab.addView(SnakesUi.makeDivider(this));
 
         SnakesUi.ToggleRow swLowLatency = new SnakesUi.ToggleRow(this, "Low-Latency Pacing",
-                "Cut visual interpolation delay in half (~23 ms)", prefs.ctrlLowLatency, v -> {
+                "Zero-lag 60/120 Hz camera lead with smooth damping", prefs.ctrlLowLatency, v -> {
             prefs.ctrlLowLatency = v;
             applyLivePrefs();
             if (syncControlsRef[0] != null) syncControlsRef[0].run();

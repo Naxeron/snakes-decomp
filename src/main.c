@@ -874,7 +874,8 @@ int main(int argc, char **argv) {
             g_rt.frame_dirty = true;
         }
 
-        rt_pump_actives(&cpu);
+        uint64_t frame_us = rt_now_us();
+        rt_pump_actives_at(&cpu, frame_us);
         rt_drain_ready_actives(&cpu);
 
         if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_can_render()) {
@@ -883,7 +884,7 @@ int main(int argc, char **argv) {
             int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
             int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
             gl_renderer_resize(fb_w, fb_h);
-            interp_render_frame(&cpu, interp_compute_alpha(rt_now_us()));
+            interp_render_frame_at(&cpu, frame_us);
             gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, true);
             SDL_GL_SwapWindow(win);
             g_rt.frame_dirty = false;

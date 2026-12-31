@@ -84,6 +84,7 @@ extern RuntimeState g_rt;
 void hle_init(const char *app_dir, const char *save_dir);
 uint64_t rt_now_us(void);
 void rt_pump_actives(Cpu *cpu);
+void rt_pump_actives_at(Cpu *cpu, uint64_t now);
 void rt_drain_ready_actives(Cpu *cpu);
 void rt_send_key(Cpu *cpu, int scan_code, int key_code, int event_type); /* 1=EEventKey, 2=EEventKeyUp, 3=EEventKeyDown */
 void rt_present_bitmap(uint32_t bitmap_guest_addr);
