@@ -321,6 +321,8 @@ void     score_reset(CScoreCounter *sc);
 void     score_add(CScoreCounter *sc, int32_t points, uint32_t color, int32_t show_popup);
 void     score_update(CScoreCounter *sc);
 void     snakenode_reset(TSnakeNode *n);
+void     snake_ctrl_reset(int32_t player_idx);
+void     snake_handle_4way_key(Cpu *cpu, CSnake *s, int32_t dir4, uint8_t pressed);
 
 /* ================= ARM ABI Bridge Wrappers: CTrigger ================= */
 bool decomp_trigger_set_start(Cpu *cpu);          /* 0x1007DD18 */

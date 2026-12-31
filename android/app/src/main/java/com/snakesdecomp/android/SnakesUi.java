@@ -768,6 +768,20 @@ public final class SnakesUi {
     }
 
     /**
+     * Quiet uppercase-spaced section label for settings panels.
+     */
+    public static TextView makeSectionLabel(Context ctx, String text, int topPadDp, int bottomPadDp) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextColor(TEXT_PERIWINKLE);
+        tv.setTextSize(12f);
+        tv.setTypeface(boldTypeface());
+        tv.setLetterSpacing(0.08f);
+        tv.setPadding(dp(ctx, 4), dp(ctx, topPadDp), dp(ctx, 4), dp(ctx, bottomPadDp));
+        return tv;
+    }
+
+    /**
      * Minimal Evolver-bar styled opacity slider.
      */
     public static final class EvolverSlider extends View {
@@ -808,6 +822,14 @@ public final class SnakesUi {
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeWidth(1.0f * density);
             strokePaint.setColor(Color.rgb(66, 74, 166));
+        }
+
+        public void setValue(int val) {
+            int clamped = Math.max(minVal, Math.min(maxVal, val));
+            if (clamped != this.value) {
+                this.value = clamped;
+                invalidate();
+            }
         }
 
         @Override

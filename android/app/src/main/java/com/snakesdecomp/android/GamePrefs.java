@@ -19,6 +19,14 @@ public final class GamePrefs {
     public static final String TOUCH_ALWAYS = "always";
     public static final String TOUCH_HIDDEN = "hidden";
 
+    public static final String LAYOUT_DPAD  = "dpad";
+    public static final String LAYOUT_SPLIT = "split";
+    public static final String LAYOUT_SWIPE = "swipe";
+
+    public static final int STEER_RELATIVE    = 0;
+    public static final int STEER_4WAY_FIXED  = 1;
+    public static final int STEER_4WAY_CHASE  = 2;
+
     public boolean hdRenderer    = true;
     public boolean widescreen    = true;
     public boolean hqAudio       = true;
@@ -31,6 +39,81 @@ public final class GamePrefs {
     public String  touchMode     = TOUCH_AUTO;
     public int     touchOpacity  = 72; // 30..100% (used for translucent landscape controls)
     public boolean haptics       = true;
+
+    // Experimental Controls Lab settings (default to Crisp preset so improvements are immediate)
+    public boolean ctrlTapLatch     = true;
+    public boolean ctrlTurnQueue    = true;
+    public int     ctrlCornerGrace  = 1;   // 0=Off, 1=1 substep, 2=2 substeps
+    public int     ctrlSteerMode    = STEER_RELATIVE;
+    public int     ctrlTurnSnap     = 65;  // 0..100%
+    public int     ctrlCamStiffness = 75;  // 35..100%
+    public boolean ctrlLowLatency   = true;
+
+    public String  touchLayout      = LAYOUT_DPAD;
+    public boolean smartDpad        = true;
+    public boolean extraButtons     = true;
+
+    public void applyPresetOriginal() {
+        ctrlTapLatch     = false;
+        ctrlTurnQueue    = false;
+        ctrlCornerGrace  = 0;
+        ctrlSteerMode    = STEER_RELATIVE;
+        ctrlTurnSnap     = 0;
+        ctrlCamStiffness = 35;
+        ctrlLowLatency   = false;
+        smartDpad        = false;
+    }
+
+    public void applyPresetCrisp() {
+        ctrlTapLatch     = true;
+        ctrlTurnQueue    = true;
+        ctrlCornerGrace  = 1;
+        ctrlSteerMode    = STEER_RELATIVE;
+        ctrlTurnSnap     = 65;
+        ctrlCamStiffness = 75;
+        ctrlLowLatency   = true;
+        smartDpad        = true;
+    }
+
+    public void applyPresetArcade() {
+        ctrlTapLatch     = true;
+        ctrlTurnQueue    = true;
+        ctrlCornerGrace  = 2;
+        ctrlSteerMode    = STEER_4WAY_FIXED;
+        ctrlTurnSnap     = 100;
+        ctrlCamStiffness = 95;
+        ctrlLowLatency   = true;
+        smartDpad        = true;
+    }
+
+    public String currentPresetName() {
+        if (!ctrlTapLatch && !ctrlTurnQueue && ctrlCornerGrace == 0
+                && ctrlSteerMode == STEER_RELATIVE && ctrlTurnSnap == 0
+                && ctrlCamStiffness == 35 && !ctrlLowLatency && !smartDpad) {
+            return "original";
+        }
+        if (ctrlTapLatch && ctrlTurnQueue && ctrlCornerGrace == 1
+                && ctrlSteerMode == STEER_RELATIVE && ctrlTurnSnap == 65
+                && ctrlCamStiffness == 75 && ctrlLowLatency && smartDpad) {
+            return "crisp";
+        }
+        if (ctrlTapLatch && ctrlTurnQueue && ctrlCornerGrace == 2
+                && ctrlSteerMode == STEER_4WAY_FIXED && ctrlTurnSnap == 100
+                && ctrlCamStiffness == 95 && ctrlLowLatency && smartDpad) {
+            return "arcade";
+        }
+        return "custom";
+    }
+
+    private static int parseIntClamped(Properties props, String key, int def, int min, int max) {
+        int val = def;
+        try {
+            val = Integer.parseInt(props.getProperty(key, Integer.toString(def)));
+        } catch (NumberFormatException ignored) {
+            val = def;
+        }
+        return Math.max(min, Math.min(max, val));
+    }
 
     private static File prefsFile(Context ctx) {
         return new File(ctx.getFilesDir(), "snakes_prefs.properties");
@@ -55,13 +138,23 @@ public final class GamePrefs {
             if (!TOUCH_AUTO.equals(p.touchMode) && !TOUCH_ALWAYS.equals(p.touchMode) && !TOUCH_HIDDEN.equals(p.touchMode)) {
                 p.touchMode = TOUCH_AUTO;
             }
-            try {
-                p.touchOpacity = Integer.parseInt(props.getProperty("touchOpacity", "72"));
-            } catch (NumberFormatException ignored) {
-                p.touchOpacity = 72;
-            }
-            p.touchOpacity = Math.max(30, Math.min(100, p.touchOpacity));
+            p.touchOpacity = parseIntClamped(props, "touchOpacity", 72, 30, 100);
             p.haptics = Boolean.parseBoolean(props.getProperty("haptics", "true"));
+
+            p.ctrlTapLatch     = Boolean.parseBoolean(props.getProperty("ctrlTapLatch", "true"));
+            p.ctrlTurnQueue    = Boolean.parseBoolean(props.getProperty("ctrlTurnQueue", "true"));
+            p.ctrlCornerGrace  = parseIntClamped(props, "ctrlCornerGrace", 1, 0, 2);
+            p.ctrlSteerMode    = parseIntClamped(props, "ctrlSteerMode", STEER_RELATIVE, 0, 2);
+            p.ctrlTurnSnap     = parseIntClamped(props, "ctrlTurnSnap", 65, 0, 100);
+            p.ctrlCamStiffness = parseIntClamped(props, "ctrlCamStiffness", 75, 35, 100);
+            p.ctrlLowLatency   = Boolean.parseBoolean(props.getProperty("ctrlLowLatency", "true"));
+
+            p.touchLayout = props.getProperty("touchLayout", LAYOUT_DPAD);
+            if (!LAYOUT_DPAD.equals(p.touchLayout) && !LAYOUT_SPLIT.equals(p.touchLayout) && !LAYOUT_SWIPE.equals(p.touchLayout)) {
+                p.touchLayout = LAYOUT_DPAD;
+            }
+            p.smartDpad    = Boolean.parseBoolean(props.getProperty("smartDpad", "true"));
+            p.extraButtons = Boolean.parseBoolean(props.getProperty("extraButtons", "true"));
         } catch (IOException ignored) {
         }
         return p;
@@ -80,6 +173,17 @@ public final class GamePrefs {
         props.setProperty("touchMode", touchMode);
         props.setProperty("touchOpacity", Integer.toString(touchOpacity));
         props.setProperty("haptics", Boolean.toString(haptics));
+
+        props.setProperty("ctrlTapLatch", Boolean.toString(ctrlTapLatch));
+        props.setProperty("ctrlTurnQueue", Boolean.toString(ctrlTurnQueue));
+        props.setProperty("ctrlCornerGrace", Integer.toString(ctrlCornerGrace));
+        props.setProperty("ctrlSteerMode", Integer.toString(ctrlSteerMode));
+        props.setProperty("ctrlTurnSnap", Integer.toString(ctrlTurnSnap));
+        props.setProperty("ctrlCamStiffness", Integer.toString(ctrlCamStiffness));
+        props.setProperty("ctrlLowLatency", Boolean.toString(ctrlLowLatency));
+        props.setProperty("touchLayout", touchLayout);
+        props.setProperty("smartDpad", Boolean.toString(smartDpad));
+        props.setProperty("extraButtons", Boolean.toString(extraButtons));
 
         File target = prefsFile(ctx);
         File tmp = new File(ctx.getFilesDir(), "snakes_prefs.properties.tmp");
@@ -119,11 +223,34 @@ public final class GamePrefs {
         if (!hdFog)        args.add("--no-fog");
         if (smoothSprites) args.add("--smooth-sprites");
         if (skipIntro)     args.add("--skip-intro");
+
+        if (ctrlTapLatch)  args.add("--ctrl-tap-latch");
+        if (ctrlTurnQueue) args.add("--ctrl-turn-queue");
+        if (ctrlCornerGrace > 0) {
+            args.add("--ctrl-corner-grace");
+            args.add(Integer.toString(ctrlCornerGrace));
+        }
+        if (ctrlSteerMode != 0) {
+            args.add("--ctrl-steer-mode");
+            args.add(Integer.toString(ctrlSteerMode));
+        }
+        if (ctrlTurnSnap > 0) {
+            args.add("--ctrl-turn-snap");
+            args.add(Integer.toString(ctrlTurnSnap));
+        }
+        if (ctrlCamStiffness != 35) {
+            args.add("--ctrl-cam-stiffness");
+            args.add(Integer.toString(ctrlCamStiffness));
+        }
+        if (ctrlLowLatency) args.add("--ctrl-low-latency");
         return args.toArray(new String[0]);
     }
 
     public void pushToNative() {
         SnakesNative.nativeSetConfig(
                 hdRenderer, widescreen, hqAudio, hdFont, highFps, hdFog, smoothSprites);
+        SnakesNative.nativeSetControls(
+                ctrlTapLatch, ctrlTurnQueue, ctrlCornerGrace, ctrlSteerMode,
+                ctrlTurnSnap, ctrlCamStiffness, ctrlLowLatency);
     }
 }

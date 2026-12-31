@@ -73,7 +73,14 @@ public final class LauncherActivity extends AppCompatActivity {
     private SnakesUi.HexBarButton btnHomeImportFolder;
     private SnakesUi.HexBarButton btnHomePlay;
 
-    // Options switches
+    // Options controls & switches
+    private TextView optPresetBadge;
+    private SnakesUi.HexBarButton btnOptPreOrig;
+    private SnakesUi.HexBarButton btnOptPreCrisp;
+    private SnakesUi.HexBarButton btnOptPreArcade;
+    private SnakesUi.HexBarButton btnOptLayDpad;
+    private SnakesUi.HexBarButton btnOptLaySplit;
+    private SnakesUi.HexBarButton btnOptLaySwipe;
     private SnakesUi.ToggleRow swSkipIntro;
     private SnakesUi.ToggleRow swHdRenderer;
     private SnakesUi.ToggleRow swWidescreen;
@@ -115,6 +122,7 @@ public final class LauncherActivity extends AppCompatActivity {
         });
 
         buildUi();
+        syncToggleViews();
         String initPage = getIntent() != null ? getIntent().getStringExtra(EXTRA_INITIAL_PAGE) : null;
         if ("files".equals(initPage)) {
             showPage(Page.FILES, false);
@@ -276,6 +284,83 @@ public final class LauncherActivity extends AppCompatActivity {
 
         LinearLayout panel = makePanel();
         outer.addView(panel, centeredPanelLp(dp(18)));
+
+        // Controls Preset + Touch Layout quick selectors (full Controls Lab available live in-game)
+        LinearLayout preHdr = new LinearLayout(this);
+        preHdr.setOrientation(LinearLayout.HORIZONTAL);
+        preHdr.setGravity(Gravity.CENTER_VERTICAL);
+        preHdr.setPadding(dp(4), dp(4), dp(4), dp(6));
+
+        TextView preTitle = new TextView(this);
+        preTitle.setText("CONTROLS PRESET");
+        preTitle.setTextColor(SnakesUi.TEXT_PERIWINKLE);
+        preTitle.setTextSize(12f);
+        preTitle.setTypeface(SnakesUi.boldTypeface());
+        preTitle.setLetterSpacing(0.08f);
+        preHdr.addView(preTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        optPresetBadge = new TextView(this);
+        optPresetBadge.setTextSize(11.5f);
+        optPresetBadge.setTypeface(SnakesUi.mediumTypeface());
+        preHdr.addView(optPresetBadge);
+        panel.addView(preHdr);
+
+        btnOptPreOrig   = makeOptSegBtn("Original");
+        btnOptPreCrisp  = makeOptSegBtn("Crisp");
+        btnOptPreArcade = makeOptSegBtn("Arcade");
+        btnOptPreOrig.setOnClickListener(v -> {
+            prefs.applyPresetOriginal();
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptPreCrisp.setOnClickListener(v -> {
+            prefs.applyPresetCrisp();
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptPreArcade.setOnClickListener(v -> {
+            prefs.applyPresetArcade();
+            if (GamePrefs.LAYOUT_SPLIT.equals(prefs.touchLayout)) {
+                prefs.touchLayout = GamePrefs.LAYOUT_DPAD;
+            }
+            prefs.save(this);
+            syncToggleViews();
+        });
+        panel.addView(makeOptSegRow(btnOptPreOrig, btnOptPreCrisp, btnOptPreArcade));
+
+        panel.addView(SnakesUi.makeSectionLabel(this, "TOUCH LAYOUT", 12, 6));
+
+        btnOptLayDpad  = makeOptSegBtn("D-Pad");
+        btnOptLaySplit = makeOptSegBtn("L/R Pads");
+        btnOptLaySwipe = makeOptSegBtn("Swipe/Tap");
+        btnOptLayDpad.setOnClickListener(v -> {
+            prefs.touchLayout = GamePrefs.LAYOUT_DPAD;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptLaySplit.setOnClickListener(v -> {
+            prefs.touchLayout = GamePrefs.LAYOUT_SPLIT;
+            if (prefs.ctrlSteerMode == GamePrefs.STEER_4WAY_FIXED) {
+                prefs.ctrlSteerMode = GamePrefs.STEER_RELATIVE;
+            }
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptLaySwipe.setOnClickListener(v -> {
+            prefs.touchLayout = GamePrefs.LAYOUT_SWIPE;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        panel.addView(makeOptSegRow(btnOptLayDpad, btnOptLaySplit, btnOptLaySwipe));
+
+        TextView labNote = new TextView(this);
+        labNote.setText("Tune every steering, camera & touch slider live in-game via the gear button");
+        labNote.setTextColor(SnakesUi.TEXT_MUTED);
+        labNote.setTextSize(11.5f);
+        labNote.setPadding(dp(4), dp(6), dp(4), dp(10));
+        panel.addView(labNote);
+        panel.addView(SnakesUi.makeDivider(this));
 
         swSkipIntro = new SnakesUi.ToggleRow(this, "Skip Intro Logos",
                 "Boot straight to the menu", prefs.skipIntro, v -> {
@@ -516,7 +601,69 @@ public final class LauncherActivity extends AppCompatActivity {
         });
     }
 
+    private SnakesUi.HexBarButton makeOptSegBtn(String label) {
+        SnakesUi.HexBarButton b = new SnakesUi.HexBarButton(
+                this, label, SnakesUi.HexBarButton.Style.SECONDARY);
+        b.setShowRails(false);
+        b.setBarHeightDp(35f);
+        return b;
+    }
+
+    private LinearLayout makeOptSegRow(SnakesUi.HexBarButton... buttons) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < buttons.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < buttons.length - 1) {
+                lp.setMarginEnd(dp(6));
+            }
+            row.addView(buttons[i], lp);
+        }
+        return row;
+    }
+
     private void syncToggleViews() {
+        String pre = prefs.currentPresetName();
+        if (btnOptPreOrig != null) {
+            btnOptPreOrig.setStyle("original".equals(pre)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptPreCrisp != null) {
+            btnOptPreCrisp.setStyle("crisp".equals(pre)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptPreArcade != null) {
+            btnOptPreArcade.setStyle("arcade".equals(pre)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (optPresetBadge != null) {
+            if ("original".equals(pre)) {
+                optPresetBadge.setText("Original");
+                optPresetBadge.setTextColor(SnakesUi.TEXT_PERIWINKLE);
+            } else if ("crisp".equals(pre)) {
+                optPresetBadge.setText("Crisp");
+                optPresetBadge.setTextColor(SnakesUi.ACCENT_GREEN);
+            } else if ("arcade".equals(pre)) {
+                optPresetBadge.setText("Arcade");
+                optPresetBadge.setTextColor(SnakesUi.ACCENT_CYAN);
+            } else {
+                optPresetBadge.setText("Custom");
+                optPresetBadge.setTextColor(SnakesUi.EVOLVER_HI);
+            }
+        }
+        if (btnOptLayDpad != null) {
+            btnOptLayDpad.setStyle(GamePrefs.LAYOUT_DPAD.equals(prefs.touchLayout)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptLaySplit != null) {
+            btnOptLaySplit.setStyle(GamePrefs.LAYOUT_SPLIT.equals(prefs.touchLayout)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptLaySwipe != null) {
+            btnOptLaySwipe.setStyle(GamePrefs.LAYOUT_SWIPE.equals(prefs.touchLayout)
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
         if (swSkipIntro != null)  swSkipIntro.setChecked(prefs.skipIntro);
         if (swHdRenderer != null) swHdRenderer.setChecked(prefs.hdRenderer);
         if (swWidescreen != null) swWidescreen.setChecked(prefs.widescreen);

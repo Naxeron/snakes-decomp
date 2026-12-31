@@ -11,6 +11,7 @@
 #include "utils_pak_crypto.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/hooks.h"
 
 #include <string.h>
 
@@ -1123,6 +1124,18 @@ bool decomp_engine_handle_key(Cpu *cpu) {
                     call_guest_fn(cpu, 0x1002145Cu, eng_va, 0, 0, 0);
                 break;
             }
+            uint8_t mode = mem_r8(eng_va + ENG_OFF_GAME_MODE);
+            bool mp_queue = (mode != 0 && mode != 1 && (int32_t)mem_r32(eng_va + ENG_OFF_PREV_STATE) != 0x11);
+            if (!mp_queue && g_cfg.ctrl_steer_mode != 0 &&
+                (key == 0x0Eu || key == 0x0Fu || key == 0x10u || key == 0x11u)) {
+                int32_t dir4 = (key == 0x0Eu) ? 0 : (key == 0x0Fu) ? 1 : (key == 0x10u) ? 2 : 3;
+                uint32_t p_idx = mem_r32(eng_va + 0x17A4u);
+                uint32_t s_va = mem_r32(eng_va + ENG_OFF_SNAKES + p_idx * 4u);
+                if (s_va != 0) {
+                    snake_handle_4way_key(cpu, GUEST_PTR(CSnake, s_va), dir4, (uint8_t)pressed);
+                }
+                break;
+            }
             int32_t btn = (int32_t)call_guest_fn(cpu, 0x10020468u, eng_va, key, 0, 0);
             if (btn == -1) break;
             if (btn == 8) {
@@ -1130,8 +1143,6 @@ bool decomp_engine_handle_key(Cpu *cpu) {
                     decomp_engine_toggle_pause(cpu);
                 break;
             }
-            uint8_t mode = mem_r8(eng_va + ENG_OFF_GAME_MODE);
-            bool mp_queue = (mode != 0 && mode != 1 && (int32_t)mem_r32(eng_va + ENG_OFF_PREV_STATE) != 0x11);
             if (mp_queue && btn <= 7) {
                 if (pressed != 0)
                     mem_w8(eng_va + 0x1D48u + (uint32_t)btn, 1);

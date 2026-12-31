@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "cpu.h"
 
-/* Runtime feature toggles for Hybrid Phase 2 (live-toggleable via F5-F9) */
+/* Runtime feature toggles for Hybrid Phase 2 (live-toggleable via F5-F9 / Android Controls Lab) */
 typedef struct PortConfig {
     bool hd_renderer;     /* F5: OpenGL 3.3 HD MSAA renderer vs original 176x208 software */
     bool widescreen;      /* F6: expand 3D frustum horizontally to fill window aspect */
@@ -16,6 +16,15 @@ typedef struct PortConfig {
     bool smooth_sprites;  /* Bilinear vs nearest filtering on 2D sprites */
     bool skip_intro;      /* Skip ~22s boot splash logos while still running staged asset loaders */
     bool dump_dl_stats;   /* Diagnostic: log display-list opcode statistics */
+
+    /* Experimental Controls Lab (default values preserve 100% authentic original behavior) */
+    bool ctrl_tap_latch;    /* Latch quick taps (<47ms) pressed & released between 21.3Hz ticks */
+    bool ctrl_turn_queue;   /* Buffer up to 2 pending turns (hairpin L->L & weave L->R) */
+    int  ctrl_corner_grace; /* 0=Off, 1..2=late-turn snap substeps just past tile center */
+    int  ctrl_steer_mode;   /* 0=Classic Relative L/R, 1=4-Way Fixed Cam, 2=4-Way Chase Cam */
+    int  ctrl_turn_snap;    /* 0..100%: tighten corner spline & speed up head turn rotation */
+    int  ctrl_cam_stiffness;/* 35..100%: chase camera angular follow stiffness (35=original 0x599) */
+    bool ctrl_low_latency;  /* Reduce High-FPS interpolation lag by 50% with safe clamping */
 } PortConfig;
 
 extern PortConfig g_cfg;

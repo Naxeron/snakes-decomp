@@ -12,6 +12,7 @@
 #include "sprite_loc.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/hooks.h"
 #include "../runtime/interp.h"
 #include "../renderer/gl_renderer.h"
 
@@ -190,6 +191,15 @@ bool decomp_engine_update_camera(Cpu *cpu) {
     uint32_t view_snake_idx = mem_r32(eng_va + 0x17A8u);
     uint32_t view_snake = mem_r32(eng_va + ENG_OFF_SNAKES + view_snake_idx * 4u);
 
+    bool in_play = ((int32_t)mem_r32(eng_va + ENG_OFF_STATE) == 2);
+    bool fixed_yaw = (in_play && g_cfg.ctrl_steer_mode == 1);
+    TFixed cam_alpha = 0x599;
+    if (in_play && g_cfg.ctrl_cam_stiffness > 35) {
+        cam_alpha = (g_cfg.ctrl_cam_stiffness >= 100)
+                  ? FX_ONE
+                  : (TFixed)((g_cfg.ctrl_cam_stiffness * FX_ONE) / 100);
+    }
+
     switch (cam_mode) {
         case 0:
             if (mem_r8(eng_va + ENG_OFF_NEED_REDRAW) != 0) {
@@ -198,7 +208,7 @@ bool decomp_engine_update_camera(Cpu *cpu) {
                 TVector4 ang;
                 fetch_snake_head_angles(cpu, view_snake, &ang);
                 r->iCamRotX = ang.x - 1024;
-                r->iCamRotY = ang.y;
+                r->iCamRotY = fixed_yaw ? 0 : ang.y;
                 r->iCamRotZ = ang.z;
                 mem_w32(eng_va + 0x1908u, 0x9C40u);
                 r->iCamFollowDistZ = 0x1D466;
@@ -242,11 +252,13 @@ bool decomp_engine_update_camera(Cpu *cpu) {
                 mem_w32(eng_va + 0x1908u, 0x2C0B2u);
                 mat4_set_scale(&r->iViewportMatrix, 0x2C0B2);
                 r->iViewportMatrix.m[0][3] = (r->iWidth >> 1) << 12;
-                r->iViewportMatrix.m[1][3] = ((r->iHeight >> 1) + 0x14) << 12;
-                r->iCamShakeRotX = -696;
+                r->iViewportMatrix.m[1][3] = fixed_yaw
+                        ? ((r->iHeight >> 1) << 12)
+                        : (((r->iHeight >> 1) + 0x14) << 12);
+                r->iCamShakeRotX = fixed_yaw ? -800 : -696;
                 r->iCamOffsetX = 0;
                 r->iCamOffsetY = 0x200;
-                r->iCamOffsetZ = -13696;
+                r->iCamOffsetZ = fixed_yaw ? -4096 : -13696;
                 r->iCamTiltX = 0;
                 mem_w32(eng_va + ENG_OFF_PLAY_SUBSTATE, 0u);
             }
@@ -254,7 +266,7 @@ bool decomp_engine_update_camera(Cpu *cpu) {
             fetch_snake_head_pos(cpu, view_snake, &pos);
             fetch_snake_head_angles(cpu, view_snake, &ang);
             cam_set_neg_pos(r, &pos);
-            cam_lerp_rot(r, ang.x, ang.y, ang.z, 0x599);
+            cam_lerp_rot(r, ang.x, fixed_yaw ? 0 : ang.y, ang.z, cam_alpha);
             break;
         }
 
@@ -264,7 +276,7 @@ bool decomp_engine_update_camera(Cpu *cpu) {
             fetch_snake_head_angles(cpu, view_snake, &ang);
             cam_set_neg_pos(r, &pos);
             if (mem_r8(eng_va + ENG_OFF_NEED_REDRAW) != 0) {
-                r->iCamFollowDistZ = 0x4268;
+                r->iCamFollowDistZ = fixed_yaw ? 0x5A00 : 0x4268;
                 r->iFocalDist = 0x2F80;
                 r->iProjMatrix.m[3][2] = fx_div_recip(FX_ONE, 0x2F80);
                 r->iProjMatrix.m[2][2] = 0;
@@ -272,14 +284,14 @@ bool decomp_engine_update_camera(Cpu *cpu) {
                 mem_w32(eng_va + 0x1908u, 0x29632u);
                 mat4_set_scale(&r->iViewportMatrix, 0x29632);
                 r->iViewportMatrix.m[0][3] = (r->iWidth >> 1) << 12;
-                r->iViewportMatrix.m[1][3] = 0x88780;
-                r->iCamShakeRotX = -600;
+                r->iViewportMatrix.m[1][3] = fixed_yaw ? ((r->iHeight >> 1) << 12) : 0x88780;
+                r->iCamShakeRotX = fixed_yaw ? -760 : -600;
                 r->iCamOffsetX = 0;
                 r->iCamOffsetY = 0x280;
-                r->iCamOffsetZ = -2048;
+                r->iCamOffsetZ = fixed_yaw ? -1024 : -2048;
                 r->iCamTiltX = 0;
                 mem_w32(eng_va + ENG_OFF_PLAY_SUBSTATE, 0u);
-                cam_lerp_rot(r, ang.x, ang.y, ang.z, 0x599);
+                cam_lerp_rot(r, ang.x, fixed_yaw ? 0 : ang.y, ang.z, cam_alpha);
             }
             break;
         }
@@ -295,6 +307,9 @@ bool decomp_engine_update_camera(Cpu *cpu) {
             TVector4 pos;
             fetch_snake_head_pos(cpu, view_snake, &pos);
             cam_set_neg_pos(r, &pos);
+            if (fixed_yaw && submode == 1) {
+                r->iCamRotY += fx_mul(math_angle_diff(r->iCamRotY, 0), cam_alpha);
+            }
             break;
         }
 
@@ -303,7 +318,7 @@ bool decomp_engine_update_camera(Cpu *cpu) {
             fetch_snake_head_pos(cpu, view_snake, &pos);
             fetch_snake_head_angles(cpu, view_snake, &ang);
             cam_set_neg_pos(r, &pos);
-            cam_lerp_rot(r, ang.x - 327, ang.y, ang.z, 0x599);
+            cam_lerp_rot(r, ang.x - 327, fixed_yaw ? 0 : ang.y, ang.z, cam_alpha);
             break;
         }
 
@@ -325,7 +340,7 @@ bool decomp_engine_update_camera(Cpu *cpu) {
             diff.w = FX_ONE;
 
             TFixed yaw = compute_yaw_from_diff(&pos, &diff);
-            r->iCamRotY += fx_mul(math_angle_diff(r->iCamRotY, yaw), 0x599);
+            r->iCamRotY += fx_mul(math_angle_diff(r->iCamRotY, yaw), cam_alpha);
             fetch_snake_head_angles(cpu, view_snake, &ang);
             r->iCamRotX = ang.x - 327;
             cam_set_neg_pos(r, &pos);
@@ -337,9 +352,9 @@ bool decomp_engine_update_camera(Cpu *cpu) {
             fetch_snake_head_pos(cpu, view_snake, &pos);
             fetch_snake_head_angles(cpu, view_snake, &ang);
             cam_set_neg_pos(r, &pos);
-            r->iCamRotX += fx_mul(math_angle_diff(r->iCamRotX, ang.x - 327), 0x599);
-            r->iCamRotY += fx_mul(math_angle_diff(r->iCamRotY - 327, ang.y), 0x599);
-            r->iCamRotZ += fx_mul(math_angle_diff(r->iCamRotZ, ang.z), 0x599);
+            r->iCamRotX += fx_mul(math_angle_diff(r->iCamRotX, ang.x - 327), cam_alpha);
+            r->iCamRotY += fx_mul(math_angle_diff(r->iCamRotY - 327, fixed_yaw ? 0 : ang.y), cam_alpha);
+            r->iCamRotZ += fx_mul(math_angle_diff(r->iCamRotZ, ang.z), cam_alpha);
             break;
         }
 

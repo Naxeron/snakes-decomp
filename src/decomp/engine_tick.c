@@ -4,11 +4,13 @@
  * Module 10C-4C: 3 functions, 3,376 ARM instructions.
  */
 #include "engine.h"
+#include "arena.h"
 #include "camera3d.h"
 #include "math3d.h"
 #include "sprite_loc.h"
 #include "../runtime/mem.h"
 #include "../runtime/hooks.h"
+#include "../platform/android_bridge.h"
 #include <string.h>
 
 extern void recomp_call(Cpu *cpu, uint32_t addr);
@@ -1420,5 +1422,15 @@ bool decomp_engine_tick_frame(Cpu *cpu) {
     memcpy(mem_ptr(eng_va + 0x1D30u), mem_ptr(eng_va + 0x1D18u), 24);
     if (mem_r8(eng_va + ENG_OFF_ACTIVE_FLAG) != 0)
         call_guest_fn(cpu, 0x100215A8u, eng_va, 0u, 0, 0);
+
+    int rt_flags = 0;
+    if ((int32_t)mem_r32(eng_va + ENG_OFF_STATE) == 2) {
+        rt_flags |= ANDROID_RT_FLAG_IN_GAMEPLAY;
+    }
+    uint32_t arena_va_rt = mem_r32(eng_va + ENG_OFF_ARENA);
+    if (arena_va_rt != 0 && GUEST_PTR(const CArena, arena_va_rt)->iGridType == 3) {
+        rt_flags |= ANDROID_RT_FLAG_HEX_ARENA;
+    }
+    android_bridge_set_runtime_flags(rt_flags);
     return true;
 }

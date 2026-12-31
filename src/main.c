@@ -485,6 +485,24 @@ int main(int argc, char **argv) {
             g_cfg.smooth_sprites = true;
         } else if (strcmp(argv[i], "--skip-intro") == 0) {
             g_cfg.skip_intro = true;
+        } else if (strcmp(argv[i], "--ctrl-tap-latch") == 0) {
+            g_cfg.ctrl_tap_latch = true;
+        } else if (strcmp(argv[i], "--ctrl-turn-queue") == 0) {
+            g_cfg.ctrl_turn_queue = true;
+        } else if (strcmp(argv[i], "--ctrl-corner-grace") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            g_cfg.ctrl_corner_grace = v < 0 ? 0 : (v > 2 ? 2 : v);
+        } else if (strcmp(argv[i], "--ctrl-steer-mode") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            g_cfg.ctrl_steer_mode = v < 0 ? 0 : (v > 2 ? 2 : v);
+        } else if (strcmp(argv[i], "--ctrl-turn-snap") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            g_cfg.ctrl_turn_snap = v < 0 ? 0 : (v > 100 ? 100 : v);
+        } else if (strcmp(argv[i], "--ctrl-cam-stiffness") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            g_cfg.ctrl_cam_stiffness = v < 35 ? 35 : (v > 100 ? 100 : v);
+        } else if (strcmp(argv[i], "--ctrl-low-latency") == 0) {
+            g_cfg.ctrl_low_latency = true;
         } else if (strcmp(argv[i], "--no-vsync") == 0) {
             vsync = false;
         } else if (strcmp(argv[i], "--demo") == 0) {
@@ -832,6 +850,18 @@ int main(int argc, char **argv) {
             g_cfg.smooth_sprites = acfg.smooth_sprites;
             if (need_interp_reset) interp_reset();
             if (need_audio_reset)  audio_hq_reset();
+            g_rt.frame_dirty = true;
+        }
+
+        AndroidControlConfig actrl;
+        if (android_bridge_poll_controls(&actrl)) {
+            g_cfg.ctrl_tap_latch     = actrl.tap_latch;
+            g_cfg.ctrl_turn_queue    = actrl.turn_queue;
+            g_cfg.ctrl_corner_grace  = actrl.corner_grace;
+            g_cfg.ctrl_steer_mode    = actrl.steer_mode;
+            g_cfg.ctrl_turn_snap     = actrl.turn_snap;
+            g_cfg.ctrl_cam_stiffness = actrl.cam_stiffness;
+            g_cfg.ctrl_low_latency   = actrl.low_latency;
             g_rt.frame_dirty = true;
         }
 

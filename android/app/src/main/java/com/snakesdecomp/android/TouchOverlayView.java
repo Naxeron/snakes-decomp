@@ -9,6 +9,9 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -20,12 +23,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Clean, understated tactile multi-touch overlay designed to complement Snakes HD:
- *   - Portrait: matte pitch-black control deck below the 4:5 HD viewport separated by a single
- *     hairline cobalt divider (no distracting wireframe clutter under the thumbs)
- *   - Landscape: subtle translucent floating controls over edge-to-edge widescreen 3D
- *   - Precision circular D-pad with crisp directional chevrons, cohesive circular action buttons
- *     (OK, crimson BOOST 5, subtle cyan ITEM 7), and crisp vector icons for Settings & Pause.
+ * Clean, understated tactile multi-touch overlay for Snakes HD with three switchable gameplay
+ * layouts (Classic D-Pad with optional smart wide L/R zones, Two-Thumb L/R Steer Pads, and
+ * Viewport Tap/Swipe) plus optional Camera ('3'), Brake ('8'), and Hex Sharp ('2') controls.
+ * Automatically restores a full 4-way D-pad while navigating menus.
  */
 public final class TouchOverlayView extends View {
 
@@ -36,9 +37,15 @@ public final class TouchOverlayView extends View {
 
     private enum ControlId {
         DPAD,
+        PAD_LEFT,
+        PAD_RIGHT,
+        VIEWPORT_GESTURE,
         BTN_BOOST,
         BTN_OK,
         BTN_ACT,
+        BTN_CAM,
+        BTN_BRAKE,
+        BTN_SHARP,
         BTN_SOFT_L,
         BTN_SOFT_R,
         BTN_SETTINGS
@@ -50,7 +57,8 @@ public final class TouchOverlayView extends View {
         final String sublabel;
         final int scanCode;
         final int keyCode;
-        final boolean isCircularAction;
+        boolean isCircularAction;
+        boolean visible = true;
         final RectF rect = new RectF();
         float cx, cy, radius;
         final int accentColor;
@@ -69,12 +77,15 @@ public final class TouchOverlayView extends View {
         }
 
         boolean hitTest(float x, float y, float slop) {
+            if (!visible) return false;
             if (isCircularAction) {
+                if (radius <= 0f) return false;
                 float dx = x - cx;
                 float dy = y - cy;
                 float r = radius + slop;
                 return (dx * dx + dy * dy) <= (r * r);
             }
+            if (rect.width() <= 0f || rect.height() <= 0f) return false;
             return x >= rect.left - slop && x <= rect.right + slop
                     && y >= rect.top - slop && y <= rect.bottom + slop;
         }
@@ -84,14 +95,29 @@ public final class TouchOverlayView extends View {
         ControlId target;
         int activeScan;
         int activeKey;
+        float anchorX;
+        float anchorY;
+        int lastGestureDir;
     }
 
     private final Listener listener;
     private final float density;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
     private boolean controlsVisible = true;
     private int landscapeOpacityPct = 72;
     private boolean hapticsEnabled = true;
+
+    // Controls Lab touch settings
+    private String touchLayout = GamePrefs.LAYOUT_DPAD;
+    private boolean smartDpad = true;
+    private boolean extraButtons = true;
+    private int steerMode = GamePrefs.STEER_RELATIVE;
+
+    // Live native runtime flags polled every 120ms so menus always have 4-way navigation
+    private boolean inGameplay = false;
+    private boolean isHexArena = false;
+    private String lastEffectiveLayout = GamePrefs.LAYOUT_DPAD;
 
     private int insetLeft = 0, insetTop = 0, insetRight = 0, insetBottom = 0;
     private boolean isPortrait = false;
@@ -101,6 +127,16 @@ public final class TouchOverlayView extends View {
     private float dpadCx = 0f, dpadCy = 0f, dpadR = 0f;
     private int activeDpadScan = 0;
 
+    // Two-thumb L/R Steer Pad geometry
+    private final RectF padLeftRect = new RectF();
+    private final RectF padRightRect = new RectF();
+    private boolean splitPadsVisible = false;
+
+    // Viewport tap/swipe gesture visual feedback
+    private int gestureFlashScan = 0;
+    private long gestureFlashUntilMs = 0L;
+    private final Map<Integer, Runnable> pendingPulseReleases = new HashMap<>();
+
     // Cached viewport rect sent to native
     private int lastVpX = -1, lastVpY = -1, lastVpW = -1, lastVpH = -1;
 
@@ -108,6 +144,9 @@ public final class TouchOverlayView extends View {
     private final ButtonSpec btnBoost;
     private final ButtonSpec btnOk;
     private final ButtonSpec btnAct;
+    private final ButtonSpec btnCam;
+    private final ButtonSpec btnBrake;
+    private final ButtonSpec btnSharp;
     private final ButtonSpec btnSoftL;
     private final ButtonSpec btnSoftR;
     private final ButtonSpec btnSettings;
@@ -130,6 +169,23 @@ public final class TouchOverlayView extends View {
     private float lastDeckTop = -1f;
     private int lastDeckH = -1;
 
+    private final Runnable runtimePollTask = new Runnable() {
+        @Override
+        public void run() {
+            pollNativeRuntimeFlags();
+            if (isAttachedToWindow()) {
+                uiHandler.postDelayed(this, 120L);
+            }
+        }
+    };
+
+    private final Runnable flashClearTask = () -> {
+        if (SystemClock.uptimeMillis() >= gestureFlashUntilMs) {
+            gestureFlashScan = 0;
+            invalidate();
+        }
+    };
+
     public TouchOverlayView(Context context, Listener listener) {
         super(context);
         this.listener = listener;
@@ -145,6 +201,16 @@ public final class TouchOverlayView extends View {
                 SnakesNative.SCAN_SECONDARY, SnakesNative.KEY_SECONDARY, true,
                 SnakesUi.ACCENT_CYAN, Color.rgb(11, 26, 46));
 
+        btnCam = new ButtonSpec(ControlId.BTN_CAM, "Cam", null,
+                SnakesNative.SCAN_CAMERA, SnakesNative.KEY_CAMERA, false,
+                SnakesUi.HEX_OUTLINE_ACTIVE, Color.rgb(16, 17, 46));
+        btnBrake = new ButtonSpec(ControlId.BTN_BRAKE, "Brk", null,
+                SnakesNative.SCAN_BRAKE, SnakesNative.KEY_BRAKE, false,
+                Color.rgb(224, 152, 74), Color.rgb(30, 19, 12));
+        btnSharp = new ButtonSpec(ControlId.BTN_SHARP, "HEX", "2",
+                SnakesNative.SCAN_SHARP, SnakesNative.KEY_SHARP, true,
+                Color.rgb(142, 150, 255), Color.rgb(20, 18, 56));
+
         btnSoftL = new ButtonSpec(ControlId.BTN_SOFT_L, "Menu", null,
                 SnakesNative.SCAN_SOFT_L, SnakesNative.KEY_SOFT_L, false,
                 SnakesUi.HEX_OUTLINE_ACTIVE, Color.rgb(15, 16, 42));
@@ -158,6 +224,9 @@ public final class TouchOverlayView extends View {
         buttons.add(btnBoost);
         buttons.add(btnOk);
         buttons.add(btnAct);
+        buttons.add(btnSharp);
+        buttons.add(btnCam);
+        buttons.add(btnBrake);
         buttons.add(btnSoftL);
         buttons.add(btnSoftR);
         buttons.add(btnSettings);
@@ -184,20 +253,85 @@ public final class TouchOverlayView extends View {
         setFocusable(false);
     }
 
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        uiHandler.removeCallbacks(runtimePollTask);
+        uiHandler.post(runtimePollTask);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        uiHandler.removeCallbacks(runtimePollTask);
+        uiHandler.removeCallbacks(flashClearTask);
+        cancelAllPulseReleases();
+        super.onDetachedFromWindow();
+    }
+
+    private void pollNativeRuntimeFlags() {
+        int flags;
+        try {
+            flags = SnakesNative.nativeGetRuntimeFlags();
+        } catch (UnsatisfiedLinkError ignored) {
+            return;
+        }
+        boolean nowPlay = (flags & SnakesNative.RT_FLAG_IN_GAMEPLAY) != 0;
+        boolean nowHex  = (flags & SnakesNative.RT_FLAG_HEX_ARENA) != 0;
+        if (nowPlay != inGameplay || nowHex != isHexArena) {
+            inGameplay = nowPlay;
+            isHexArena = nowHex;
+            String eff = effectiveLayout();
+            if (!eff.equals(lastEffectiveLayout)) {
+                lastEffectiveLayout = eff;
+                releaseAllTrackedKeys();
+            }
+            recomputeLayout(getWidth(), getHeight());
+            invalidate();
+        }
+    }
+
+    private String effectiveLayout() {
+        if (!inGameplay) {
+            return GamePrefs.LAYOUT_DPAD;
+        }
+        if (GamePrefs.LAYOUT_SPLIT.equals(touchLayout) && steerMode == GamePrefs.STEER_4WAY_FIXED) {
+            return GamePrefs.LAYOUT_DPAD;
+        }
+        return touchLayout;
+    }
+
+    private boolean isSmartWideDpadActive() {
+        return smartDpad && inGameplay && steerMode == GamePrefs.STEER_RELATIVE
+                && GamePrefs.LAYOUT_DPAD.equals(effectiveLayout());
+    }
+
     private float dp(float v) {
         return v * density;
     }
 
-    public void applyPrefs(boolean visible, int opacityPct, boolean haptics) {
+    public void applyPrefs(boolean visible, int opacityPct, boolean haptics,
+                           String layout, boolean smartDpad, boolean extraButtons, int steerMode) {
+        String safeLayout = (GamePrefs.LAYOUT_SPLIT.equals(layout) || GamePrefs.LAYOUT_SWIPE.equals(layout))
+                ? layout : GamePrefs.LAYOUT_DPAD;
         boolean changed = (this.controlsVisible != visible)
                 || (this.landscapeOpacityPct != opacityPct)
-                || (this.hapticsEnabled != haptics);
+                || (this.hapticsEnabled != haptics)
+                || !safeLayout.equals(this.touchLayout)
+                || (this.smartDpad != smartDpad)
+                || (this.extraButtons != extraButtons)
+                || (this.steerMode != steerMode);
+        boolean layoutSwitched = !safeLayout.equals(this.touchLayout) || (this.controlsVisible != visible);
         this.controlsVisible = visible;
         this.landscapeOpacityPct = Math.max(30, Math.min(100, opacityPct));
         this.hapticsEnabled = haptics;
-        if (!visible) {
+        this.touchLayout = safeLayout;
+        this.smartDpad = smartDpad;
+        this.extraButtons = extraButtons;
+        this.steerMode = steerMode;
+        if (!visible || layoutSwitched) {
             releaseAllTrackedKeys();
         }
+        lastEffectiveLayout = effectiveLayout();
         if (changed) {
             recomputeLayout(getWidth(), getHeight());
             invalidate();
@@ -216,12 +350,23 @@ public final class TouchOverlayView extends View {
         invalidate();
     }
 
+    private void cancelAllPulseReleases() {
+        for (Runnable r : pendingPulseReleases.values()) {
+            uiHandler.removeCallbacks(r);
+        }
+        pendingPulseReleases.clear();
+    }
+
     public void releaseAllTrackedKeys() {
+        cancelAllPulseReleases();
         pointers.clear();
         activeDpadScan = 0;
         if (!keyRefCounts.isEmpty()) {
             keyRefCounts.clear();
-            SnakesNative.nativeReleaseAllKeys();
+            try {
+                SnakesNative.nativeReleaseAllKeys();
+            } catch (UnsatisfiedLinkError ignored) {
+            }
         }
         invalidate();
     }
@@ -237,6 +382,22 @@ public final class TouchOverlayView extends View {
         if (w <= 0 || h <= 0) return;
 
         isPortrait = (h > w);
+        String eff = effectiveLayout();
+        boolean showExtras = controlsVisible && extraButtons && inGameplay;
+        boolean showHex    = showExtras && isHexArena;
+
+        // Reset visibility defaults
+        dpadR = 0f;
+        splitPadsVisible = false;
+        btnBoost.visible = false;
+        btnOk.visible = false;
+        btnAct.visible = false;
+        btnCam.visible = false;
+        btnBrake.visible = false;
+        btnSharp.visible = false;
+        btnSoftL.visible = false;
+        btnSoftR.visible = false;
+        btnSettings.visible = true;
 
         int vpX = 0, vpY = 0, vpW = 0, vpH = 0;
 
@@ -244,10 +405,17 @@ public final class TouchOverlayView extends View {
             if (controlsVisible) {
                 float availTop = insetTop + dp(6);
                 float usableH = h - availTop - insetBottom;
-                float deckH = Math.max(dp(244), Math.min(dp(330), usableH * 0.42f));
-                float minGameH = Math.min(w * (208f / 176f) * 0.72f, usableH * 0.51f);
-                if (usableH - deckH < minGameH) {
-                    deckH = Math.max(dp(208), usableH - minGameH);
+                boolean compactDock = GamePrefs.LAYOUT_SWIPE.equals(eff);
+
+                float deckH;
+                if (compactDock) {
+                    deckH = Math.max(dp(116), Math.min(dp(146), usableH * 0.21f));
+                } else {
+                    deckH = Math.max(dp(244), Math.min(dp(330), usableH * 0.42f));
+                    float minGameH = Math.min(w * (208f / 176f) * 0.72f, usableH * 0.51f);
+                    if (usableH - deckH < minGameH) {
+                        deckH = Math.max(dp(208), usableH - minGameH);
+                    }
                 }
 
                 deckTopY = h - insetBottom - deckH;
@@ -268,49 +436,145 @@ public final class TouchOverlayView extends View {
                 vpX = Math.round(insetLeft + (gameAvailW - vpW) * 0.5f);
                 vpY = Math.round(availTop + (gameAvailH - vpH) * 0.5f);
 
-                // Clean top utility strip inside deck
-                float padX = Math.max(dp(16), Math.max(insetLeft, insetRight) + dp(10));
-                float pillH = dp(32);
-                float pillY = deckTopY + dp(14);
-                float softW = Math.min(dp(92), (w - padX * 2f) * 0.28f);
-                float gearW = dp(40);
+                // Top utility strip inside deck
+                float padX = Math.max(dp(14), Math.max(insetLeft, insetRight) + dp(8));
+                float pillH = dp(31);
+                float pillY = deckTopY + dp(12);
+                float stripW = Math.max(dp(200), w - padX * 2f);
 
-                btnSoftL.rect.set(padX, pillY, padX + softW, pillY + pillH);
-                btnSoftR.rect.set(w - padX - softW, pillY, w - padX, pillY + pillH);
-                btnSettings.rect.set((w - gearW) * 0.5f, pillY, (w + gearW) * 0.5f, pillY + pillH);
+                btnSoftL.visible = true;
+                btnSoftR.visible = true;
+                btnSettings.visible = true;
 
-                // Main tactile controls area
+                if (showExtras) {
+                    btnCam.visible = true;
+                    btnBrake.visible = true;
+                    float gapU = dp(6);
+                    float gearW = dp(36);
+                    float rem = stripW - gearW - gapU * 4f;
+                    float menuW = Math.max(dp(50), rem * 0.255f);
+                    float pauseW = Math.max(dp(58), rem * 0.285f);
+                    float extraW = Math.max(dp(44), (rem - menuW - pauseW) * 0.5f);
+
+                    float x0 = padX;
+                    btnSoftL.rect.set(x0, pillY, x0 + menuW, pillY + pillH);
+                    x0 += menuW + gapU;
+                    btnCam.rect.set(x0, pillY, x0 + extraW, pillY + pillH);
+                    x0 += extraW + gapU;
+                    btnSettings.rect.set(x0, pillY, x0 + gearW, pillY + pillH);
+                    x0 += gearW + gapU;
+                    btnBrake.rect.set(x0, pillY, x0 + extraW, pillY + pillH);
+                    x0 += extraW + gapU;
+                    btnSoftR.rect.set(x0, pillY, x0 + pauseW, pillY + pillH);
+                } else {
+                    float softW = Math.min(dp(92), stripW * 0.29f);
+                    float gearW = dp(40);
+                    btnSoftL.rect.set(padX, pillY, padX + softW, pillY + pillH);
+                    btnSoftR.rect.set(w - padX - softW, pillY, w - padX, pillY + pillH);
+                    btnSettings.rect.set((w - gearW) * 0.5f, pillY, (w + gearW) * 0.5f, pillY + pillH);
+                }
+
                 float mainTop = pillY + pillH + dp(10);
                 float mainBottom = h - insetBottom - dp(12);
-                float mainCy = (mainTop + mainBottom) * 0.5f;
-                float mainAvailH = Math.max(dp(130), mainBottom - mainTop);
+                float mainAvailH = Math.max(dp(48), mainBottom - mainTop);
 
-                dpadR = Math.min(dp(72), Math.min(mainAvailH * 0.44f, w * 0.205f));
-                dpadCx = padX + dpadR + dp(6);
-                dpadCy = mainCy;
+                if (GamePrefs.LAYOUT_SWIPE.equals(eff)) {
+                    // Sleek single action dock below the enlarged gesture viewport
+                    float actH = Math.min(dp(46), mainAvailH);
+                    float actY = mainTop + (mainAvailH - actH) * 0.5f;
+                    float gapA = dp(10);
+                    btnAct.isCircularAction = false;
+                    btnBoost.isCircularAction = false;
+                    btnAct.visible = true;
+                    btnBoost.visible = true;
 
-                float boostR = Math.min(dp(36), dpadR * 0.50f);
-                float okR    = Math.min(dp(29), dpadR * 0.41f);
-                float actR   = Math.min(dp(26), dpadR * 0.37f);
-                float gap    = dp(14);
+                    if (showHex) {
+                        btnSharp.isCircularAction = false;
+                        btnSharp.visible = true;
+                        float hexW = dp(64);
+                        float sideW = (stripW - hexW - gapA * 2f) * 0.5f;
+                        btnAct.rect.set(padX, actY, padX + sideW, actY + actH);
+                        btnSharp.rect.set(padX + sideW + gapA, actY, padX + sideW + gapA + hexW, actY + actH);
+                        btnBoost.rect.set(w - padX - sideW, actY, w - padX, actY + actH);
+                    } else {
+                        float sideW = (stripW - gapA) * 0.5f;
+                        btnAct.rect.set(padX, actY, padX + sideW, actY + actH);
+                        btnBoost.rect.set(padX + sideW + gapA, actY, w - padX, actY + actH);
+                    }
+                } else if (GamePrefs.LAYOUT_SPLIT.equals(eff)) {
+                    // Compact action bar on top, two huge tactile Left / Right steer pads below
+                    float actH = dp(38);
+                    float gapA = dp(10);
+                    btnAct.isCircularAction = false;
+                    btnBoost.isCircularAction = false;
+                    btnAct.visible = true;
+                    btnBoost.visible = true;
 
-                float rightAnchorX = w - padX - boostR - dp(4);
-                btnBoost.cx = rightAnchorX;
-                btnBoost.cy = mainCy + boostR * 0.52f;
-                btnBoost.radius = boostR;
+                    if (showHex) {
+                        btnSharp.isCircularAction = false;
+                        btnSharp.visible = true;
+                        float hexW = dp(62);
+                        float sideW = (stripW - hexW - gapA * 2f) * 0.5f;
+                        btnAct.rect.set(padX, mainTop, padX + sideW, mainTop + actH);
+                        btnSharp.rect.set(padX + sideW + gapA, mainTop, padX + sideW + gapA + hexW, mainTop + actH);
+                        btnBoost.rect.set(w - padX - sideW, mainTop, w - padX, mainTop + actH);
+                    } else {
+                        float sideW = (stripW - gapA) * 0.5f;
+                        btnAct.rect.set(padX, mainTop, padX + sideW, mainTop + actH);
+                        btnBoost.rect.set(padX + sideW + gapA, mainTop, w - padX, mainTop + actH);
+                    }
 
-                float okDist = boostR + okR + gap;
-                btnOk.cx = btnBoost.cx - okDist * 0.90f;
-                btnOk.cy = btnBoost.cy - okDist * 0.44f;
-                btnOk.radius = okR;
+                    float padTop = mainTop + actH + dp(12);
+                    float padGap = dp(12);
+                    float padW = (stripW - padGap) * 0.5f;
+                    padLeftRect.set(padX, padTop, padX + padW, mainBottom);
+                    padRightRect.set(padX + padW + padGap, padTop, w - padX, mainBottom);
+                    splitPadsVisible = true;
+                } else {
+                    // Classic circular D-pad + circular action cluster
+                    float mainCy = (mainTop + mainBottom) * 0.5f;
+                    dpadR = Math.min(dp(72), Math.min(mainAvailH * 0.44f, w * 0.205f));
+                    dpadCx = padX + dpadR + dp(6);
+                    dpadCy = mainCy;
 
-                float actDist = boostR + actR + gap;
-                btnAct.cx = btnBoost.cx - dp(4);
-                btnAct.cy = btnBoost.cy - actDist;
-                btnAct.radius = actR;
+                    float boostR = Math.min(dp(36), dpadR * 0.50f);
+                    float okR    = Math.min(dp(29), dpadR * 0.41f);
+                    float actR   = Math.min(dp(26), dpadR * 0.37f);
+                    float gap    = dp(14);
+
+                    btnBoost.isCircularAction = true;
+                    btnOk.isCircularAction = true;
+                    btnAct.isCircularAction = true;
+                    btnBoost.visible = true;
+                    btnOk.visible = true;
+                    btnAct.visible = true;
+
+                    float rightAnchorX = w - padX - boostR - dp(4);
+                    btnBoost.cx = rightAnchorX;
+                    btnBoost.cy = mainCy + boostR * 0.52f;
+                    btnBoost.radius = boostR;
+
+                    float okDist = boostR + okR + gap;
+                    btnOk.cx = btnBoost.cx - okDist * 0.90f;
+                    btnOk.cy = btnBoost.cy - okDist * 0.44f;
+                    btnOk.radius = okR;
+
+                    float actDist = boostR + actR + gap;
+                    btnAct.cx = btnBoost.cx - dp(4);
+                    btnAct.cy = btnBoost.cy - actDist;
+                    btnAct.radius = actR;
+
+                    if (showHex) {
+                        btnSharp.isCircularAction = true;
+                        btnSharp.visible = true;
+                        float hexR = Math.min(dp(21), dpadR * 0.31f);
+                        btnSharp.cx = btnOk.cx;
+                        btnSharp.cy = Math.min(mainBottom - hexR, btnOk.cy + okR + hexR + dp(10));
+                        btnSharp.radius = hexR;
+                    }
+                }
             } else {
                 deckTopY = h;
-                dpadR = 0f;
                 float gearSz = dp(34);
                 float right = w - insetRight - dp(12);
                 float top = insetTop + dp(10);
@@ -326,38 +590,126 @@ public final class TouchOverlayView extends View {
 
             if (controlsVisible) {
                 float pillH = dp(30);
-                float softW = dp(82);
+                float softW = dp(78);
                 float gearW = dp(36);
+                float extraW = dp(56);
+
+                btnSoftL.visible = true;
+                btnSoftR.visible = true;
+                btnSettings.visible = true;
 
                 btnSoftL.rect.set(leftEdge, topEdge, leftEdge + softW, topEdge + pillH);
                 btnSettings.rect.set(leftEdge + softW + dp(8), topEdge,
                         leftEdge + softW + dp(8) + gearW, topEdge + pillH);
+                if (showExtras) {
+                    btnCam.visible = true;
+                    float camL = leftEdge + softW + dp(8) + gearW + dp(8);
+                    btnCam.rect.set(camL, topEdge, camL + extraW, topEdge + pillH);
+
+                    btnBrake.visible = true;
+                    float brkR = rightEdge - softW - dp(8);
+                    btnBrake.rect.set(brkR - extraW, topEdge, brkR, topEdge + pillH);
+                }
                 btnSoftR.rect.set(rightEdge - softW, topEdge, rightEdge, topEdge + pillH);
 
-                dpadR = Math.min(dp(66), Math.min(h * 0.21f, w * 0.105f));
-                dpadCx = leftEdge + dpadR + dp(4);
-                dpadCy = bottomEdge - dpadR - dp(4);
+                if (GamePrefs.LAYOUT_SWIPE.equals(eff)) {
+                    // Minimal translucent corner Boost & Item buttons, center screen wide open for swipe/tap
+                    float boostR = Math.min(dp(34), h * 0.105f);
+                    float actR   = Math.min(dp(27), h * 0.085f);
+                    btnBoost.isCircularAction = true;
+                    btnAct.isCircularAction = true;
+                    btnBoost.visible = true;
+                    btnAct.visible = true;
 
-                float boostR = Math.min(dp(34), dpadR * 0.51f);
-                float okR    = Math.min(dp(27), dpadR * 0.41f);
-                float actR   = Math.min(dp(24), dpadR * 0.37f);
-                float gap    = dp(13);
+                    btnAct.cx = leftEdge + actR + dp(4);
+                    btnAct.cy = bottomEdge - actR - dp(4);
+                    btnAct.radius = actR;
 
-                btnBoost.cx = rightEdge - boostR - dp(4);
-                btnBoost.cy = bottomEdge - boostR - dp(4);
-                btnBoost.radius = boostR;
+                    btnBoost.cx = rightEdge - boostR - dp(4);
+                    btnBoost.cy = bottomEdge - boostR - dp(4);
+                    btnBoost.radius = boostR;
 
-                float okDist = boostR + okR + gap;
-                btnOk.cx = btnBoost.cx - okDist * 0.92f;
-                btnOk.cy = btnBoost.cy - okDist * 0.38f;
-                btnOk.radius = okR;
+                    if (showHex) {
+                        btnSharp.isCircularAction = true;
+                        btnSharp.visible = true;
+                        float hexR = Math.min(dp(22), h * 0.072f);
+                        btnSharp.cx = btnAct.cx + actR + hexR + dp(12);
+                        btnSharp.cy = bottomEdge - hexR - dp(6);
+                        btnSharp.radius = hexR;
+                    }
+                } else if (GamePrefs.LAYOUT_SPLIT.equals(eff)) {
+                    // Large two-thumb translucent L/R steer pads on bottom-left & bottom-right
+                    float padW = Math.min(dp(126), w * 0.17f);
+                    float padH = Math.min(dp(92), h * 0.27f);
+                    padLeftRect.set(leftEdge, bottomEdge - padH, leftEdge + padW, bottomEdge);
+                    padRightRect.set(rightEdge - padW, bottomEdge - padH, rightEdge, bottomEdge);
+                    splitPadsVisible = true;
 
-                float actDist = boostR + actR + gap;
-                btnAct.cx = btnBoost.cx - dp(4);
-                btnAct.cy = btnBoost.cy - actDist;
-                btnAct.radius = actR;
+                    float actR   = Math.min(dp(26), h * 0.082f);
+                    float boostR = Math.min(dp(32), h * 0.098f);
+                    btnAct.isCircularAction = true;
+                    btnBoost.isCircularAction = true;
+                    btnAct.visible = true;
+                    btnBoost.visible = true;
+
+                    btnAct.cx = padLeftRect.left + actR + dp(6);
+                    btnAct.cy = padLeftRect.top - actR - dp(12);
+                    btnAct.radius = actR;
+
+                    btnBoost.cx = padRightRect.right - boostR - dp(6);
+                    btnBoost.cy = padRightRect.top - boostR - dp(12);
+                    btnBoost.radius = boostR;
+
+                    if (showHex) {
+                        btnSharp.isCircularAction = true;
+                        btnSharp.visible = true;
+                        float hexR = Math.min(dp(21), h * 0.068f);
+                        btnSharp.cx = btnAct.cx + actR + hexR + dp(10);
+                        btnSharp.cy = btnAct.cy + dp(2);
+                        btnSharp.radius = hexR;
+                    }
+                } else {
+                    // Classic D-pad + circular action cluster
+                    dpadR = Math.min(dp(66), Math.min(h * 0.21f, w * 0.105f));
+                    dpadCx = leftEdge + dpadR + dp(4);
+                    dpadCy = bottomEdge - dpadR - dp(4);
+
+                    float boostR = Math.min(dp(34), dpadR * 0.51f);
+                    float okR    = Math.min(dp(27), dpadR * 0.41f);
+                    float actR   = Math.min(dp(24), dpadR * 0.37f);
+                    float gap    = dp(13);
+
+                    btnBoost.isCircularAction = true;
+                    btnOk.isCircularAction = true;
+                    btnAct.isCircularAction = true;
+                    btnBoost.visible = true;
+                    btnOk.visible = true;
+                    btnAct.visible = true;
+
+                    btnBoost.cx = rightEdge - boostR - dp(4);
+                    btnBoost.cy = bottomEdge - boostR - dp(4);
+                    btnBoost.radius = boostR;
+
+                    float okDist = boostR + okR + gap;
+                    btnOk.cx = btnBoost.cx - okDist * 0.92f;
+                    btnOk.cy = btnBoost.cy - okDist * 0.38f;
+                    btnOk.radius = okR;
+
+                    float actDist = boostR + actR + gap;
+                    btnAct.cx = btnBoost.cx - dp(4);
+                    btnAct.cy = btnBoost.cy - actDist;
+                    btnAct.radius = actR;
+
+                    if (showHex) {
+                        btnSharp.isCircularAction = true;
+                        btnSharp.visible = true;
+                        float hexR = Math.min(dp(21), dpadR * 0.32f);
+                        btnSharp.cx = btnOk.cx - okR - hexR - dp(8);
+                        btnSharp.cy = bottomEdge - hexR - dp(4);
+                        btnSharp.radius = hexR;
+                    }
+                }
             } else {
-                dpadR = 0f;
                 float gearSz = dp(34);
                 btnSettings.rect.set(rightEdge - gearSz, topEdge, rightEdge, topEdge + gearSz);
             }
@@ -379,7 +731,10 @@ public final class TouchOverlayView extends View {
         int count = keyRefCounts.containsKey(scan) ? keyRefCounts.get(scan) : 0;
         keyRefCounts.put(scan, count + 1);
         if (count == 0) {
-            SnakesNative.nativeSendKey(scan, key, true);
+            try {
+                SnakesNative.nativeSendKey(scan, key, true);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
             if (hapticsEnabled) {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             }
@@ -392,10 +747,39 @@ public final class TouchOverlayView extends View {
         if (cur == null) return;
         if (cur <= 1) {
             keyRefCounts.remove(scan);
-            SnakesNative.nativeSendKey(scan, key, false);
+            try {
+                SnakesNative.nativeSendKey(scan, key, false);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
         } else {
             keyRefCounts.put(scan, cur - 1);
         }
+    }
+
+    /**
+     * Send a crisp synthetic tap pulse (held 55ms so even Original 21.3Hz mode without tap-latch
+     * catches it, while immediately re-triggering if another pulse arrives on the same direction).
+     */
+    private void fireGesturePulse(int scan, int key) {
+        Runnable prev = pendingPulseReleases.remove(scan);
+        if (prev != null) {
+            uiHandler.removeCallbacks(prev);
+            releaseKey(scan, key);
+        }
+        pressKey(scan, key);
+        Runnable rel = () -> {
+            pendingPulseReleases.remove(scan);
+            releaseKey(scan, key);
+            invalidate();
+        };
+        pendingPulseReleases.put(scan, rel);
+        uiHandler.postDelayed(rel, 55L);
+
+        gestureFlashScan = scan;
+        gestureFlashUntilMs = SystemClock.uptimeMillis() + 150L;
+        uiHandler.removeCallbacks(flashClearTask);
+        uiHandler.postDelayed(flashClearTask, 155L);
+        invalidate();
     }
 
     private boolean isKeyHeld(int scan) {
@@ -407,12 +791,15 @@ public final class TouchOverlayView extends View {
         float dx = x - dpadCx;
         float dy = y - dpadCy;
         float distSq = dx * dx + dy * dy;
-        float dead = dpadR * 0.22f;
+        boolean wideLR = isSmartWideDpadActive();
+        float dead = dpadR * (wideLR ? 0.12f : 0.22f);
         if (distSq < dead * dead) {
             outKey[0] = 0;
             return 0;
         }
-        if (Math.abs(dx) >= Math.abs(dy)) {
+        // In Smart Gameplay Relative mode, widen Left/Right sectors from +/-45 deg to +/-68 deg
+        float horizontalBias = wideLR ? 2.45f : 1.0f;
+        if (Math.abs(dx) * horizontalBias >= Math.abs(dy)) {
             if (dx < 0) {
                 outKey[0] = SnakesNative.KEY_LEFT;
                 return SnakesNative.SCAN_LEFT;
@@ -437,6 +824,11 @@ public final class TouchOverlayView extends View {
         float dy = y - dpadCy;
         float r = dpadR * 1.18f;
         return (dx * dx + dy * dy) <= (r * r);
+    }
+
+    private boolean hitRectSlop(RectF r, float x, float y, float slop) {
+        return x >= r.left - slop && x <= r.right + slop
+                && y >= r.top - slop && y <= r.bottom + slop;
     }
 
     private void refreshActiveDpadVisual() {
@@ -475,21 +867,8 @@ public final class TouchOverlayView extends View {
                     return false;
                 }
 
-                if (hitDpad(x, y)) {
-                    PointerTrack tr = new PointerTrack();
-                    tr.target = ControlId.DPAD;
-                    int[] keyOut = new int[1];
-                    int scan = computeDpadDir(x, y, keyOut);
-                    tr.activeScan = scan;
-                    tr.activeKey = keyOut[0];
-                    pointers.put(pid, tr);
-                    if (scan != 0) pressKey(scan, keyOut[0]);
-                    refreshActiveDpadVisual();
-                    invalidate();
-                    return true;
-                }
-
-                float slop = dp(10);
+                // 1. Check circular/pill action buttons first (so Swipe/Tap buttons never misfire as viewport gestures)
+                float slop = dp(8);
                 for (ButtonSpec b : buttons) {
                     if (b.id == ControlId.BTN_SETTINGS) continue;
                     if (b.hitTest(x, y, slop)) {
@@ -504,16 +883,81 @@ public final class TouchOverlayView extends View {
                     }
                 }
 
+                // 2. Check Two-Thumb L/R Steer Pads
+                if (splitPadsVisible) {
+                    if (hitRectSlop(padLeftRect, x, y, dp(6))) {
+                        PointerTrack tr = new PointerTrack();
+                        tr.target = ControlId.PAD_LEFT;
+                        tr.activeScan = SnakesNative.SCAN_LEFT;
+                        tr.activeKey = SnakesNative.KEY_LEFT;
+                        pointers.put(pid, tr);
+                        pressKey(tr.activeScan, tr.activeKey);
+                        invalidate();
+                        return true;
+                    }
+                    if (hitRectSlop(padRightRect, x, y, dp(6))) {
+                        PointerTrack tr = new PointerTrack();
+                        tr.target = ControlId.PAD_RIGHT;
+                        tr.activeScan = SnakesNative.SCAN_RIGHT;
+                        tr.activeKey = SnakesNative.KEY_RIGHT;
+                        pointers.put(pid, tr);
+                        pressKey(tr.activeScan, tr.activeKey);
+                        invalidate();
+                        return true;
+                    }
+                }
+
+                // 3. Check Classic D-Pad
+                if (hitDpad(x, y)) {
+                    PointerTrack tr = new PointerTrack();
+                    tr.target = ControlId.DPAD;
+                    int[] keyOut = new int[1];
+                    int scan = computeDpadDir(x, y, keyOut);
+                    tr.activeScan = scan;
+                    tr.activeKey = keyOut[0];
+                    pointers.put(pid, tr);
+                    if (scan != 0) pressKey(scan, keyOut[0]);
+                    refreshActiveDpadVisual();
+                    invalidate();
+                    return true;
+                }
+
+                // 4. Viewport Tap / Swipe gestures (when active in gameplay)
+                if (GamePrefs.LAYOUT_SWIPE.equals(effectiveLayout()) && (!isPortrait || y < deckTopY)) {
+                    PointerTrack tr = new PointerTrack();
+                    tr.target = ControlId.VIEWPORT_GESTURE;
+                    tr.anchorX = x;
+                    tr.anchorY = y;
+                    tr.lastGestureDir = 0;
+                    pointers.put(pid, tr);
+
+                    if (steerMode == GamePrefs.STEER_RELATIVE) {
+                        // Instant 0ms tap-left / tap-right steering on viewport halves
+                        if (x < getWidth() * 0.5f) {
+                            tr.lastGestureDir = SnakesNative.SCAN_LEFT;
+                            fireGesturePulse(SnakesNative.SCAN_LEFT, SnakesNative.KEY_LEFT);
+                        } else {
+                            tr.lastGestureDir = SnakesNative.SCAN_RIGHT;
+                            fireGesturePulse(SnakesNative.SCAN_RIGHT, SnakesNative.KEY_RIGHT);
+                        }
+                    }
+                    return true;
+                }
+
                 return isPortrait && y >= deckTopY;
             }
 
             case MotionEvent.ACTION_MOVE: {
                 boolean dirty = false;
                 int count = event.getPointerCount();
+                float swipeThresh = dp(steerMode == GamePrefs.STEER_RELATIVE ? 28f : 22f);
+
                 for (int i = 0; i < count; i++) {
                     int id = event.getPointerId(i);
                     PointerTrack tr = pointers.get(id);
-                    if (tr != null && tr.target == ControlId.DPAD) {
+                    if (tr == null) continue;
+
+                    if (tr.target == ControlId.DPAD) {
                         int[] keyOut = new int[1];
                         int newScan = computeDpadDir(event.getX(i), event.getY(i), keyOut);
                         if (newScan != tr.activeScan) {
@@ -522,6 +966,43 @@ public final class TouchOverlayView extends View {
                             tr.activeKey = keyOut[0];
                             if (newScan != 0) pressKey(newScan, keyOut[0]);
                             dirty = true;
+                        }
+                    } else if (tr.target == ControlId.VIEWPORT_GESTURE) {
+                        float x = event.getX(i);
+                        float y = event.getY(i);
+                        float dx = x - tr.anchorX;
+                        float dy = y - tr.anchorY;
+                        if (steerMode == GamePrefs.STEER_RELATIVE) {
+                            if (Math.abs(dx) >= swipeThresh && Math.abs(dx) >= Math.abs(dy)) {
+                                int scan = (dx < 0f) ? SnakesNative.SCAN_LEFT : SnakesNative.SCAN_RIGHT;
+                                int key  = (dx < 0f) ? SnakesNative.KEY_LEFT  : SnakesNative.KEY_RIGHT;
+                                // Allow quick chained drag-swipes (e.g. tap-left then flick-right)
+                                if (scan != tr.lastGestureDir || Math.abs(dx) >= swipeThresh * 1.45f) {
+                                    tr.lastGestureDir = scan;
+                                    tr.anchorX = x;
+                                    tr.anchorY = y;
+                                    fireGesturePulse(scan, key);
+                                }
+                            }
+                        } else {
+                            // 4-Way directional fluid swipe (chains seamlessly without lifting!)
+                            float distSq = dx * dx + dy * dy;
+                            if (distSq >= swipeThresh * swipeThresh) {
+                                int scan, key;
+                                if (Math.abs(dx) >= Math.abs(dy)) {
+                                    scan = (dx < 0f) ? SnakesNative.SCAN_LEFT : SnakesNative.SCAN_RIGHT;
+                                    key  = (dx < 0f) ? SnakesNative.KEY_LEFT  : SnakesNative.KEY_RIGHT;
+                                } else {
+                                    scan = (dy < 0f) ? SnakesNative.SCAN_UP   : SnakesNative.SCAN_DOWN;
+                                    key  = (dy < 0f) ? SnakesNative.KEY_UP    : SnakesNative.KEY_DOWN;
+                                }
+                                tr.anchorX = x;
+                                tr.anchorY = y;
+                                if (scan != tr.lastGestureDir || steerMode == GamePrefs.STEER_4WAY_CHASE) {
+                                    tr.lastGestureDir = scan;
+                                    fireGesturePulse(scan, key);
+                                }
+                            }
                         }
                     }
                 }
@@ -600,18 +1081,161 @@ public final class TouchOverlayView extends View {
             }
             canvas.drawRect(0f, deckTopY, w, h, deckBgPaint);
 
-            // Single refined cobalt hairline divider separating game viewport and control deck
             hairlinePaint.setColor(Color.rgb(44, 50, 140));
             canvas.drawLine(0f, deckTopY, w, deckTopY, hairlinePaint);
         }
 
-        drawDpad(canvas, solidDeck);
-        drawActionButton(canvas, btnBoost, solidDeck);
-        drawActionButton(canvas, btnOk, solidDeck);
-        drawActionButton(canvas, btnAct, solidDeck);
-        drawPillButton(canvas, btnSoftL, isKeyHeld(btnSoftL.scanCode), solidDeck, 255);
-        drawPillButton(canvas, btnSoftR, isKeyHeld(btnSoftR.scanCode), solidDeck, 255);
-        drawPillButton(canvas, btnSettings, isPointerOn(ControlId.BTN_SETTINGS), solidDeck, 255);
+        if (GamePrefs.LAYOUT_SWIPE.equals(effectiveLayout())) {
+            drawViewportGestureHints(canvas, w, h);
+        }
+
+        if (dpadR > 0f) {
+            drawDpad(canvas, solidDeck);
+        }
+        if (splitPadsVisible) {
+            drawSteerPad(canvas, padLeftRect, true, isPointerOn(ControlId.PAD_LEFT) || isKeyHeld(SnakesNative.SCAN_LEFT), solidDeck);
+            drawSteerPad(canvas, padRightRect, false, isPointerOn(ControlId.PAD_RIGHT) || isKeyHeld(SnakesNative.SCAN_RIGHT), solidDeck);
+        }
+
+        for (ButtonSpec b : buttons) {
+            if (!b.visible) continue;
+            if (b.isCircularAction) {
+                drawActionButton(canvas, b, solidDeck);
+            } else if (b.id == ControlId.BTN_BOOST || b.id == ControlId.BTN_ACT || b.id == ControlId.BTN_SHARP) {
+                drawWideActionPill(canvas, b, isKeyHeld(b.scanCode), solidDeck);
+            } else if (b.id == ControlId.BTN_SETTINGS) {
+                drawPillButton(canvas, b, isPointerOn(ControlId.BTN_SETTINGS), solidDeck, 255);
+            } else {
+                drawPillButton(canvas, b, isKeyHeld(b.scanCode), solidDeck, 255);
+            }
+        }
+    }
+
+    private void drawViewportGestureHints(Canvas canvas, int w, int h) {
+        float vpH = isPortrait ? deckTopY : h;
+        if (vpH <= dp(40)) return;
+
+        // Subtle side chevron cues (and crisp directional pulse when tapped/swiped)
+        boolean flashActive = (gestureFlashScan != 0 && SystemClock.uptimeMillis() < gestureFlashUntilMs);
+        float edgeY = vpH * 0.5f;
+        float margin = Math.max(dp(14), Math.max(insetLeft, insetRight) + dp(10));
+
+        if (steerMode == GamePrefs.STEER_RELATIVE) {
+            boolean flashL = flashActive && gestureFlashScan == SnakesNative.SCAN_LEFT;
+            boolean flashR = flashActive && gestureFlashScan == SnakesNative.SCAN_RIGHT;
+
+            if (flashL) {
+                glowPaint.setShader(new LinearGradient(0f, 0f, w * 0.16f, 0f,
+                        Color.argb(72, 108, 120, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+                canvas.drawRect(0f, 0f, w * 0.16f, vpH, glowPaint);
+                glowPaint.setShader(null);
+            }
+            if (flashR) {
+                glowPaint.setShader(new LinearGradient(w, 0f, w * 0.84f, 0f,
+                        Color.argb(72, 108, 120, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+                canvas.drawRect(w * 0.84f, 0f, w, vpH, glowPaint);
+                glowPaint.setShader(null);
+            }
+
+            drawChevron(canvas, margin + dp(6), edgeY, dp(7.5f), -90f,
+                    flashL ? Color.argb(235, 255, 255, 255) : Color.argb(46, 174, 182, 245));
+            drawChevron(canvas, w - margin - dp(6), edgeY, dp(7.5f), 90f,
+                    flashR ? Color.argb(235, 255, 255, 255) : Color.argb(46, 174, 182, 245));
+        } else if (flashActive) {
+            float cx = w * 0.5f;
+            float cy = vpH * 0.5f;
+            float deg = 0f;
+            if (gestureFlashScan == SnakesNative.SCAN_LEFT)       { cx = margin + dp(18); deg = -90f; }
+            else if (gestureFlashScan == SnakesNative.SCAN_RIGHT) { cx = w - margin - dp(18); deg = 90f; }
+            else if (gestureFlashScan == SnakesNative.SCAN_UP)    { cy = insetTop + dp(34); deg = 0f; }
+            else if (gestureFlashScan == SnakesNative.SCAN_DOWN)  { cy = vpH - dp(26); deg = 180f; }
+            drawChevron(canvas, cx, cy, dp(10f), deg, Color.argb(225, 226, 232, 255));
+        }
+    }
+
+    private void drawChevron(Canvas canvas, float cx, float cy, float sz, float deg, int color) {
+        fillPaint.setColor(color);
+        canvas.save();
+        canvas.translate(cx, cy);
+        canvas.rotate(deg);
+        arrowPath.reset();
+        arrowPath.moveTo(0f, -sz);
+        arrowPath.lineTo(sz * 0.92f, sz * 0.62f);
+        arrowPath.lineTo(-sz * 0.92f, sz * 0.62f);
+        arrowPath.close();
+        canvas.drawPath(arrowPath, fillPaint);
+        canvas.restore();
+    }
+
+    private void drawSteerPad(Canvas canvas, RectF rect, boolean isLeft, boolean pressed, boolean solidDeck) {
+        float rad = dp(16f);
+        if (pressed) {
+            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 235 : 195, solidDeck), 30, 26, 138));
+            strokePaint.setColor(Color.argb(alphaScaled(255, solidDeck), 206, 212, 255));
+        } else {
+            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 235 : 120, solidDeck), 12, 13, 36));
+            strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 175 : 140, solidDeck), 64, 72, 168));
+        }
+        strokePaint.setStrokeWidth(dp(pressed ? 1.8f : 1.2f));
+        canvas.drawRoundRect(rect, rad, rad, fillPaint);
+        canvas.drawRoundRect(rect, rad, rad, strokePaint);
+
+        if (pressed) {
+            float gr = Math.min(rect.width(), rect.height()) * 0.55f;
+            glowPaint.setShader(new RadialGradient(
+                    rect.centerX(), rect.centerY(), gr,
+                    new int[] { Color.argb(alphaScaled(150, solidDeck), 106, 118, 255), Color.TRANSPARENT },
+                    null, Shader.TileMode.CLAMP));
+            canvas.drawRoundRect(rect, rad, rad, glowPaint);
+            glowPaint.setShader(null);
+        }
+
+        float chevSz = Math.min(dp(14f), Math.min(rect.width(), rect.height()) * 0.16f);
+        int chevCol = pressed
+                ? SnakesUi.TEXT_WHITE
+                : Color.argb(alphaScaled(solidDeck ? 215 : 195, solidDeck), 184, 192, 248);
+        drawChevron(canvas, rect.centerX(), rect.centerY() - dp(7f), chevSz, isLeft ? -90f : 90f, chevCol);
+
+        subTextPaint.setColor(pressed
+                ? SnakesUi.TEXT_WHITE
+                : Color.argb(alphaScaled(solidDeck ? 160 : 145, solidDeck), 160, 168, 224));
+        subTextPaint.setTextSize(dp(11.5f));
+        Paint.FontMetrics fm = subTextPaint.getFontMetrics();
+        float lblY = rect.centerY() + dp(16f) - (fm.ascent + fm.descent) * 0.5f;
+        canvas.drawText(isLeft ? "LEFT" : "RIGHT", rect.centerX(), lblY, subTextPaint);
+    }
+
+    private void drawWideActionPill(Canvas canvas, ButtonSpec b, boolean pressed, boolean solidDeck) {
+        int ar = Color.red(b.accentColor);
+        int ag = Color.green(b.accentColor);
+        int ab = Color.blue(b.accentColor);
+        int fr = Color.red(b.baseFill);
+        int fg = Color.green(b.baseFill);
+        int fb = Color.blue(b.baseFill);
+        float rad = dp(12f);
+
+        if (pressed) {
+            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 225 : 195, solidDeck),
+                    Math.min(255, (fr + ar) / 2),
+                    Math.min(255, (fg + ag) / 2),
+                    Math.min(255, (fb + ab) / 2)));
+        } else {
+            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 235 : 130, solidDeck), fr, fg, fb));
+        }
+        canvas.drawRoundRect(b.rect, rad, rad, fillPaint);
+
+        strokePaint.setStrokeWidth(dp(pressed ? 1.7f : 1.15f));
+        strokePaint.setColor(Color.argb(alphaScaled(pressed ? 255 : (solidDeck ? 195 : 165), solidDeck), ar, ag, ab));
+        canvas.drawRoundRect(b.rect, rad, rad, strokePaint);
+
+        int textAlpha = alphaScaled(pressed ? 255 : (solidDeck ? 235 : 210), solidDeck);
+        textPaint.setColor(pressed
+                ? Color.argb(textAlpha, 255, 255, 255)
+                : Color.argb(textAlpha, Math.min(255, ar + 50), Math.min(255, ag + 50), Math.min(255, ab + 50)));
+        textPaint.setTextSize(dp(12.5f));
+        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        float mainY = b.rect.centerY() - (fm.ascent + fm.descent) * 0.5f;
+        canvas.drawText(b.label, b.rect.centerX(), mainY, textPaint);
     }
 
     private void drawDpad(Canvas canvas, boolean solidDeck) {
@@ -635,11 +1259,13 @@ public final class TouchOverlayView extends View {
         tmpRect.set(dpadCx - armLen, dpadCy - armW * 0.5f, dpadCx + armLen, dpadCy + armW * 0.5f);
         canvas.drawRoundRect(tmpRect, cornerR, cornerR, fillPaint);
 
+        boolean dimVert = isSmartWideDpadActive();
+
         // Active directional highlight glow
-        drawDpadDirection(canvas, SnakesNative.SCAN_UP,    dpadCx, dpadCy - dpadR * 0.54f, 0f, solidDeck);
-        drawDpadDirection(canvas, SnakesNative.SCAN_DOWN,  dpadCx, dpadCy + dpadR * 0.54f, 180f, solidDeck);
-        drawDpadDirection(canvas, SnakesNative.SCAN_LEFT,  dpadCx - dpadR * 0.54f, dpadCy, -90f, solidDeck);
-        drawDpadDirection(canvas, SnakesNative.SCAN_RIGHT, dpadCx + dpadR * 0.54f, dpadCy, 90f, solidDeck);
+        drawDpadDirection(canvas, SnakesNative.SCAN_UP,    dpadCx, dpadCy - dpadR * 0.54f, 0f, solidDeck, dimVert);
+        drawDpadDirection(canvas, SnakesNative.SCAN_DOWN,  dpadCx, dpadCy + dpadR * 0.54f, 180f, solidDeck, dimVert);
+        drawDpadDirection(canvas, SnakesNative.SCAN_LEFT,  dpadCx - dpadR * 0.54f, dpadCy, -90f, solidDeck, false);
+        drawDpadDirection(canvas, SnakesNative.SCAN_RIGHT, dpadCx + dpadR * 0.54f, dpadCy, 90f, solidDeck, false);
 
         // Subtle recessed center thumb well
         fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 245 : 150, solidDeck), 11, 12, 34));
@@ -649,8 +1275,10 @@ public final class TouchOverlayView extends View {
         canvas.drawCircle(dpadCx, dpadCy, dpadR * 0.16f, strokePaint);
     }
 
-    private void drawDpadDirection(Canvas canvas, int scan, float cx, float cy, float deg, boolean solidDeck) {
+    private void drawDpadDirection(Canvas canvas, int scan, float cx, float cy, float deg,
+                                   boolean solidDeck, boolean dimmed) {
         boolean active = (activeDpadScan == scan) || isKeyHeld(scan);
+        int col;
         if (active) {
             glowPaint.setShader(new RadialGradient(
                     cx, cy, dpadR * 0.34f,
@@ -661,22 +1289,13 @@ public final class TouchOverlayView extends View {
                     null, Shader.TileMode.CLAMP));
             canvas.drawCircle(cx, cy, dpadR * 0.34f, glowPaint);
             glowPaint.setShader(null);
-            fillPaint.setColor(SnakesUi.TEXT_WHITE);
+            col = SnakesUi.TEXT_WHITE;
+        } else if (dimmed) {
+            col = Color.argb(alphaScaled(solidDeck ? 68 : 56, solidDeck), 132, 140, 200);
         } else {
-            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 190 : 175, solidDeck), 156, 164, 228));
+            col = Color.argb(alphaScaled(solidDeck ? 205 : 185, solidDeck), 166, 174, 236);
         }
-
-        float sz = dpadR * 0.115f;
-        canvas.save();
-        canvas.translate(cx, cy);
-        canvas.rotate(deg);
-        arrowPath.reset();
-        arrowPath.moveTo(0f, -sz);
-        arrowPath.lineTo(sz * 0.92f, sz * 0.62f);
-        arrowPath.lineTo(-sz * 0.92f, sz * 0.62f);
-        arrowPath.close();
-        canvas.drawPath(arrowPath, fillPaint);
-        canvas.restore();
+        drawChevron(canvas, cx, cy, dpadR * 0.115f, deg, col);
     }
 
     private void drawActionButton(Canvas canvas, ButtonSpec b, boolean solidDeck) {
@@ -730,12 +1349,23 @@ public final class TouchOverlayView extends View {
         int scale = solidDeck ? extraAlpha : Math.min(extraAlpha, (extraAlpha * landscapeOpacityPct) / 100);
         float rad = b.rect.height() * 0.5f;
 
+        int ar = Color.red(b.accentColor);
+        int ag = Color.green(b.accentColor);
+        int ab = Color.blue(b.accentColor);
+        int fr = Color.red(b.baseFill);
+        int fg = Color.green(b.baseFill);
+        int fb = Color.blue(b.baseFill);
+
         if (pressed) {
-            fillPaint.setColor(Color.argb(Math.min(255, (scale * 225) / 255), 34, 28, 152));
-            strokePaint.setColor(Color.argb(scale, 206, 212, 255));
+            fillPaint.setColor(Color.argb(Math.min(255, (scale * 225) / 255),
+                    Math.min(255, (fr + ar) / 2), Math.min(255, (fg + ag) / 2), Math.min(255, (fb + ab) / 2)));
+            strokePaint.setColor(Color.argb(scale, Math.min(255, ar + 30), Math.min(255, ag + 30), Math.min(255, ab + 30)));
         } else {
-            fillPaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 215 : 125)) / 255), 14, 15, 42));
-            strokePaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 150 : 125)) / 255), 62, 68, 156));
+            fillPaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 215 : 125)) / 255), fr, fg, fb));
+            strokePaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 155 : 125)) / 255),
+                    b.id == ControlId.BTN_BRAKE ? ar : 62,
+                    b.id == ControlId.BTN_BRAKE ? ag : 68,
+                    b.id == ControlId.BTN_BRAKE ? ab : 156));
         }
         strokePaint.setStrokeWidth(dp(pressed ? 1.4f : 1.0f));
         canvas.drawRoundRect(b.rect, rad, rad, fillPaint);
@@ -743,27 +1373,30 @@ public final class TouchOverlayView extends View {
 
         int fgCol = pressed
                 ? Color.argb(scale, 255, 255, 255)
-                : Color.argb(Math.min(255, (scale * 220) / 255), 192, 198, 244);
+                : Color.argb(Math.min(255, (scale * 225) / 255),
+                        b.id == ControlId.BTN_BRAKE ? 240 : 196,
+                        b.id == ControlId.BTN_BRAKE ? 186 : 202,
+                        b.id == ControlId.BTN_BRAKE ? 128 : 246);
 
         if (b.id == ControlId.BTN_SETTINGS) {
-            drawGearIcon(canvas, b.rect.centerX(), b.rect.centerY(), dp(7.2f), fgCol);
+            drawGearIcon(canvas, b.rect.centerX(), b.rect.centerY(), dp(7.0f), fgCol);
         } else if (b.id == ControlId.BTN_SOFT_R) {
-            // Crisp pause bars + label
             float cy = b.rect.centerY();
+            boolean compact = b.rect.width() < dp(72);
             textPaint.setColor(fgCol);
-            textPaint.setTextSize(dp(11.5f));
+            textPaint.setTextSize(dp(compact ? 10.5f : 11.5f));
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             float textY = cy - (fm.ascent + fm.descent) * 0.5f;
-            float iconX = b.rect.centerX() - dp(22f);
+            float iconX = b.rect.centerX() - dp(compact ? 19f : 22f);
             fillPaint.setColor(fgCol);
-            float barH = dp(9f);
-            float barW = dp(2.2f);
-            canvas.drawRect(iconX - dp(3f), cy - barH * 0.5f, iconX - dp(3f) + barW, cy + barH * 0.5f, fillPaint);
-            canvas.drawRect(iconX + dp(1.2f), cy - barH * 0.5f, iconX + dp(1.2f) + barW, cy + barH * 0.5f, fillPaint);
-            canvas.drawText(b.label, b.rect.centerX() + dp(6f), textY, textPaint);
+            float barH = dp(8.5f);
+            float barW = dp(2.0f);
+            canvas.drawRect(iconX - dp(2.8f), cy - barH * 0.5f, iconX - dp(2.8f) + barW, cy + barH * 0.5f, fillPaint);
+            canvas.drawRect(iconX + dp(1.0f), cy - barH * 0.5f, iconX + dp(1.0f) + barW, cy + barH * 0.5f, fillPaint);
+            canvas.drawText(b.label, b.rect.centerX() + dp(5f), textY, textPaint);
         } else {
             textPaint.setColor(fgCol);
-            textPaint.setTextSize(dp(11.5f));
+            textPaint.setTextSize(dp(b.rect.width() < dp(60) ? 10.8f : 11.5f));
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             float textY = b.rect.centerY() - (fm.ascent + fm.descent) * 0.5f;
             canvas.drawText(b.label, b.rect.centerX(), textY, textPaint);

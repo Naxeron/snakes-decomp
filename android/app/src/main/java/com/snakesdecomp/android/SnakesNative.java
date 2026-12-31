@@ -32,8 +32,20 @@ public final class SnakesNative {
     public static final int SCAN_SECONDARY = '7';
     public static final int KEY_SECONDARY  = '7';
 
+    public static final int SCAN_SHARP     = '2';
+    public static final int KEY_SHARP      = '2';
+
+    public static final int SCAN_CAMERA    = '3';
+    public static final int KEY_CAMERA     = '3';
+
+    public static final int SCAN_BRAKE     = '8';
+    public static final int KEY_BRAKE      = '8';
+
     public static final int SCAN_BACKSPACE = 1;
     public static final int KEY_BACKSPACE  = 8;
+
+    public static final int RT_FLAG_IN_GAMEPLAY = 1;
+    public static final int RT_FLAG_HEX_ARENA   = 2;
 
     private SnakesNative() {}
 
@@ -48,7 +60,17 @@ public final class SnakesNative {
             boolean hdFog,
             boolean smoothSprites
     );
+    public static native void nativeSetControls(
+            boolean tapLatch,
+            boolean turnQueue,
+            int cornerGrace,
+            int steerMode,
+            int turnSnap,
+            int camStiffness,
+            boolean lowLatency
+    );
     public static native void nativeSetViewportRect(int x, int y, int w, int h);
     public static native void nativeRequestQuit();
     public static native int  nativeGetGamepadCount();
+    public static native int  nativeGetRuntimeFlags();
 }

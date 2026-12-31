@@ -16,11 +16,15 @@ static int s_key_tail = 0;
 static AndroidConfigUpdate s_cfg_pending;
 static bool s_cfg_dirty = false;
 
+static AndroidControlConfig s_ctrl_pending;
+static bool s_ctrl_dirty = false;
+
 static int  s_vp_x = 0, s_vp_y = 0, s_vp_w = 0, s_vp_h = 0;
 static bool s_vp_dirty = false;
 
 static bool s_quit_req = false;
 static int  s_gamepad_count = 0;
+static int  s_runtime_flags = 0;
 
 void android_bridge_init(void) {
     pthread_mutex_lock(&s_lock);
@@ -28,7 +32,8 @@ void android_bridge_init(void) {
     s_key_tail = 0;
     s_quit_req = false;
     s_gamepad_count = 0;
-    /* Keep any initial viewport/config pushed by Java before SDL_main started */
+    s_runtime_flags = 0;
+    /* Keep any initial viewport/config/controls pushed by Java before SDL_main started */
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -37,6 +42,7 @@ void android_bridge_shutdown(void) {
     s_key_head = 0;
     s_key_tail = 0;
     s_gamepad_count = 0;
+    s_runtime_flags = 0;
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -58,6 +64,18 @@ bool android_bridge_poll_config(AndroidConfigUpdate *out) {
     if (s_cfg_dirty) {
         *out = s_cfg_pending;
         s_cfg_dirty = false;
+        dirty = true;
+    }
+    pthread_mutex_unlock(&s_lock);
+    return dirty;
+}
+
+bool android_bridge_poll_controls(AndroidControlConfig *out) {
+    bool dirty = false;
+    pthread_mutex_lock(&s_lock);
+    if (s_ctrl_dirty) {
+        *out = s_ctrl_pending;
+        s_ctrl_dirty = false;
         dirty = true;
     }
     pthread_mutex_unlock(&s_lock);
@@ -89,6 +107,12 @@ bool android_bridge_quit_requested(void) {
 void android_bridge_set_gamepad_count(int count) {
     pthread_mutex_lock(&s_lock);
     s_gamepad_count = count;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void android_bridge_set_runtime_flags(int flags) {
+    pthread_mutex_lock(&s_lock);
+    s_runtime_flags = flags;
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -150,6 +174,29 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
 }
 
 JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetControls(
+        JNIEnv *env, jclass clazz,
+        jboolean tap_latch, jboolean turn_queue, jint corner_grace,
+        jint steer_mode, jint turn_snap, jint cam_stiffness, jboolean low_latency) {
+    (void)env;
+    (void)clazz;
+    int cg = (int)corner_grace; if (cg < 0) cg = 0; else if (cg > 2) cg = 2;
+    int sm = (int)steer_mode;   if (sm < 0) sm = 0; else if (sm > 2) sm = 2;
+    int ts = (int)turn_snap;    if (ts < 0) ts = 0; else if (ts > 100) ts = 100;
+    int cs = (int)cam_stiffness;if (cs < 35) cs = 35; else if (cs > 100) cs = 100;
+    pthread_mutex_lock(&s_lock);
+    s_ctrl_pending.tap_latch     = (tap_latch == JNI_TRUE);
+    s_ctrl_pending.turn_queue    = (turn_queue == JNI_TRUE);
+    s_ctrl_pending.corner_grace  = cg;
+    s_ctrl_pending.steer_mode    = sm;
+    s_ctrl_pending.turn_snap     = ts;
+    s_ctrl_pending.cam_stiffness = cs;
+    s_ctrl_pending.low_latency   = (low_latency == JNI_TRUE);
+    s_ctrl_dirty = true;
+    pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT void JNICALL
 Java_com_snakesdecomp_android_SnakesNative_nativeSetViewportRect(
         JNIEnv *env, jclass clazz, jint x, jint y, jint w, jint h) {
     (void)env;
@@ -184,6 +231,17 @@ Java_com_snakesdecomp_android_SnakesNative_nativeGetGamepadCount(
     int c = s_gamepad_count;
     pthread_mutex_unlock(&s_lock);
     return (jint)c;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeGetRuntimeFlags(
+        JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    pthread_mutex_lock(&s_lock);
+    int f = s_runtime_flags;
+    pthread_mutex_unlock(&s_lock);
+    return (jint)f;
 }
 
 #endif /* __ANDROID__ */

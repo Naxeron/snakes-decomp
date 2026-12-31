@@ -10,10 +10,175 @@
 #include "bix_hud.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/hooks.h"
 
 #include <string.h>
 
 extern void recomp_call(Cpu *cpu, uint32_t addr);
+
+/* ================= Controls Lab Sidecar State (Host-Only, Preserves sizeof(CSnake)) ================= */
+
+typedef struct SnakeCtrlExt {
+    uint8_t  latched_press[9];     /* pressed between 21.33Hz ticks, awaiting ProcessInput */
+    uint8_t  rel_queue_side[2];    /* 0 = key 0 (Left), 1 = key 1 (Right) */
+    uint8_t  rel_queue_wide[2];    /* key 4 (hex wide/sharp modifier) held at press time */
+    int      rel_queue_len;        /* 0..2 */
+    int32_t  abs_queue_dir[2];     /* absolute arena directions for 4-Way Fixed Cam */
+    int      abs_queue_len;        /* 0..2 */
+    uint8_t  fourway_down[4];      /* 0=Left, 1=Right, 2=Up, 3=Down currently held */
+    int      fourway_last;         /* most recently pressed 4-way index (0..3, -1=none) */
+    uint8_t  grace_used_this_tile; /* prevent double corner-grace snap on one tile */
+    uint8_t  prev_tile_had_event;  /* true if current tile entry already triggered pickup/combo/pad */
+} SnakeCtrlExt;
+
+static SnakeCtrlExt s_ctrl_ext[4];
+
+void snake_ctrl_reset(int32_t player_idx) {
+    if (player_idx < 0 || player_idx >= 4) {
+        memset(s_ctrl_ext, 0, sizeof(s_ctrl_ext));
+        for (int i = 0; i < 4; i++) s_ctrl_ext[i].fourway_last = -1;
+        return;
+    }
+    memset(&s_ctrl_ext[player_idx], 0, sizeof(s_ctrl_ext[player_idx]));
+    s_ctrl_ext[player_idx].fourway_last = -1;
+}
+
+static inline SnakeCtrlExt *snake_ext(const CSnake *s) {
+    int idx = (s && s->iPlayerIdx < 4) ? (int)s->iPlayerIdx : 0;
+    return &s_ctrl_ext[idx];
+}
+
+static inline bool snake_is_human_active(const CSnake *s) {
+    return s && !s->iIsAI && !s->iPlaybackMode && !s->iGhostMode;
+}
+
+static int32_t snake_apply_relative_turn(int32_t dir, bool turn_left, bool wide) {
+    if (turn_left) {
+        if (wide) {
+            switch (dir) {
+                case 1: return 4;   case 2: return 8;   case 4: return 2;   case 8: return 1;
+                case 0x81: return 0x86; case 0x82: return 0x83; case 0x83: return 0x85;
+                case 0x84: return 0x81; case 0x85: return 0x82; case 0x86: return 0x84;
+                default: return dir;
+            }
+        } else {
+            switch (dir) {
+                case 1: return 4;   case 2: return 8;   case 4: return 2;   case 8: return 1;
+                case 0x81: return 0x85; case 0x82: return 0x84; case 0x83: return 0x81;
+                case 0x84: return 0x83; case 0x85: return 0x86; case 0x86: return 0x82;
+                default: return dir;
+            }
+        }
+    } else {
+        if (wide) {
+            switch (dir) {
+                case 1: return 8;   case 2: return 4;   case 4: return 1;   case 8: return 2;
+                case 0x81: return 0x84; case 0x82: return 0x85; case 0x83: return 0x82;
+                case 0x84: return 0x86; case 0x85: return 0x83; case 0x86: return 0x81;
+                default: return dir;
+            }
+        } else {
+            switch (dir) {
+                case 1: return 8;   case 2: return 4;   case 4: return 1;   case 8: return 2;
+                case 0x81: return 0x83; case 0x82: return 0x86; case 0x83: return 0x84;
+                case 0x84: return 0x82; case 0x85: return 0x81; case 0x86: return 0x85;
+                default: return dir;
+            }
+        }
+    }
+}
+
+static TFixed snake_dir_to_yaw(int32_t dir) {
+    switch (dir) {
+        case 1:    return 0;
+        case 2:    return 0x800;
+        case 4:
+        case 0x81: return 0x400;
+        case 8:
+        case 0x82: return -0x400;
+        case 0x83: return 0x155;
+        case 0x84: return -0x155;
+        case 0x85: return 0x6AB;
+        case 0x86: return -0x6AB;
+        default:   return 0;
+    }
+}
+
+static int32_t snake_resolve_4way_dir(const CSnake *s, int32_t dir4, TFixed cam_yaw, int32_t ref_dir) {
+    if (!s || s->iArena == 0) return 0;
+    const CArena *a = GUEST_PTR(const CArena, s->iArena);
+    bool top = (s->iHeadNode.iGridPos.y > 0);
+    bool is_hex = (a->iGridType == 3);
+
+    TFixed target_yaw = cam_yaw;
+    switch (dir4) {
+        case 0: target_yaw = cam_yaw + (top ?  0x400 : -0x400); break; /* Screen Left */
+        case 1: target_yaw = cam_yaw + (top ? -0x400 :  0x400); break; /* Screen Right */
+        case 2: target_yaw = cam_yaw;                           break; /* Screen Up */
+        case 3: target_yaw = cam_yaw + 0x800;                   break; /* Screen Down */
+        default: return 0;
+    }
+
+    static const int32_t sq_dirs[4]  = { 1, 2, 4, 8 };
+    static const int32_t hex_dirs[6] = { 0x81, 0x82, 0x83, 0x84, 0x85, 0x86 };
+    const int32_t *cands = is_hex ? hex_dirs : sq_dirs;
+    int n_cands = is_hex ? 6 : 4;
+
+    TFixed ref_yaw = snake_dir_to_yaw(ref_dir);
+    int32_t best_dir = 0;
+    int32_t best_err = 0x7FFFFFFF;
+    int32_t best_ref_err = 0x7FFFFFFF;
+
+    for (int i = 0; i < n_cands; i++) {
+        int32_t d = cands[i];
+        TFixed dy = snake_dir_to_yaw(d);
+        TFixed ref_diff = math_angle_diff(ref_yaw, dy);
+        if (ref_diff < 0) ref_diff = -ref_diff;
+        /* Never reverse 180 degrees directly into own neck */
+        if (ref_diff > 0x700) continue;
+
+        TFixed err = math_angle_diff(target_yaw, dy);
+        if (err < 0) err = -err;
+        if (err < best_err || (err == best_err && ref_diff < best_ref_err)) {
+            best_err = err;
+            best_ref_err = ref_diff;
+            best_dir = d;
+        }
+    }
+    /* Reject if desired direction was the forbidden 180-degree opposite (valid Square=0 deg, Hex<=30 deg) */
+    if (best_dir == 0 || best_err > 0x280) return 0;
+    return best_dir;
+}
+
+static void snake_rel_queue_push(SnakeCtrlExt *ext, uint8_t side, uint8_t wide, bool allow_two) {
+    if (!allow_two) {
+        ext->rel_queue_side[0] = side;
+        ext->rel_queue_wide[0] = wide;
+        ext->rel_queue_len = 1;
+        return;
+    }
+    if (ext->rel_queue_len < 2) {
+        ext->rel_queue_side[ext->rel_queue_len] = side;
+        ext->rel_queue_wide[ext->rel_queue_len] = wide;
+        ext->rel_queue_len++;
+    } else {
+        ext->rel_queue_side[1] = side;
+        ext->rel_queue_wide[1] = wide;
+    }
+}
+
+static void snake_abs_queue_push(SnakeCtrlExt *ext, int32_t dir, bool allow_two) {
+    if (!allow_two) {
+        ext->abs_queue_dir[0] = dir;
+        ext->abs_queue_len = 1;
+        return;
+    }
+    if (ext->abs_queue_len < 2) {
+        ext->abs_queue_dir[ext->abs_queue_len++] = dir;
+    } else {
+        ext->abs_queue_dir[1] = dir;
+    }
+}
 
 /* ================= RODATA Constants ================= */
 
@@ -506,6 +671,7 @@ static void snake_start_dying(CSnake *s) {
     s->iPendingTeleport = 0;
     s->iSpeed = FX_ONE;
     s->iInitGrowing = 0;
+    snake_ctrl_reset(s->iPlayerIdx);
 }
 
 static void snake_shrink_tail(Cpu *cpu, CSnake *s, int32_t count) {
@@ -707,8 +873,18 @@ static void snake_bounce_off(Cpu *cpu, CSnake *s, CSnake *other, int32_t head_on
 }
 
 static void snake_build_turn_spline(CSnake *s) {
+    bool apply_snap = (g_cfg.ctrl_turn_snap > 0 && snake_is_human_active(s));
+    bool turning_flat = (s->iDir != s->iNextDir && s->iDeltaNode.iGridPos.y == 0);
+
     snake_set_dir_angles(s, s->iNextDir);
     snake_angle_delta_vec(&s->iDeltaNode.iRot, &s->iTargetNode.iRot, &s->iHeadNode.iRot);
+
+    if (apply_snap && turning_flat) {
+        TFixed snap_fx = (TFixed)((g_cfg.ctrl_turn_snap * FX_ONE) / 100);
+        TFixed lead_y = fx_mul(s->iDeltaNode.iRot.y, fx_mul(snap_fx, 0x0C00));
+        s->iHeadNode.iRot.y += lead_y;
+        snake_angle_delta_vec(&s->iDeltaNode.iRot, &s->iTargetNode.iRot, &s->iHeadNode.iRot);
+    }
 
     s->iDeltaNode.iWorldPos.x = fx_div_recip(s->iDeltaNode.iWorldPos.x, 0x4000);
     s->iDeltaNode.iWorldPos.y = fx_div_recip(s->iDeltaNode.iWorldPos.y, 0x4000);
@@ -806,6 +982,15 @@ static void snake_build_turn_spline(CSnake *s) {
              (s->iFlipNodesA[1].iWorldPos.z + s->iFlipNodesA[2].iWorldPos.z +
               s->iFlipNodesA[2].iWorldPos.z + s->iFlipNodesA[3].iWorldPos.z) >> 2);
     s->iFlipNodesA[2].iWorldPos = mid;
+
+    if (apply_snap && turning_flat) {
+        TFixed snap_fx = (TFixed)((g_cfg.ctrl_turn_snap * FX_ONE) / 100);
+        for (int k = 1; k <= 3; k++) {
+            s->iFlipNodesA[k].iWorldPos.x += fx_mul(s->iFlipNodesB[k].iWorldPos.x - s->iFlipNodesA[k].iWorldPos.x, snap_fx);
+            s->iFlipNodesA[k].iWorldPos.y += fx_mul(s->iFlipNodesB[k].iWorldPos.y - s->iFlipNodesA[k].iWorldPos.y, snap_fx);
+            s->iFlipNodesA[k].iWorldPos.z += fx_mul(s->iFlipNodesB[k].iWorldPos.z - s->iFlipNodesA[k].iWorldPos.z, snap_fx);
+        }
+    }
 
     for (int i = 0; i <= 5; i++) {
         snake_angle_delta_vec(&s->iFlipNodesA[i].iRotDelta,
@@ -1093,6 +1278,7 @@ bool decomp_snake_init_player(Cpu *cpu) {
     s->iFrozen = 0;
     s->iBouncedThisTile = 0;
     for (int i = 0; i < 4; i++) s->iCollideCooldown[i] = 0;
+    snake_ctrl_reset(idx);
     return true;
 }
 
@@ -1285,6 +1471,7 @@ bool decomp_snake_reset_for_arena(Cpu *cpu) {
         s->iKeyDown[i] = 0;
         s->iKeyHandled[i] = 0;
     }
+    snake_ctrl_reset(s->iPlayerIdx);
 
     s->iCamTargetPos = s->iHeadNode.iWorldPos;
     s->iPrevCamTargetPos = s->iHeadNode.iWorldPos;
@@ -1449,6 +1636,94 @@ bool decomp_snake_update_ai(Cpu *cpu) {
     return true;
 }
 
+/* Check whether stepping from target tile in cand_dir is open (not wall/OOB/own body) */
+static bool snake_probe_dir_safe(Cpu *cpu, const CSnake *s, int32_t cand_dir) {
+    if (!s || s->iArena == 0) return false;
+    const CArena *a = GUEST_PTR(const CArena, s->iArena);
+    TVector4 step_g, step_w;
+    arena_dir_to_step(a, &step_g, &step_w, &s->iTargetNode.iGridPos, cand_dir);
+    TVector4 probe = s->iTargetNode.iGridPos;
+    probe.x += step_g.x;
+    probe.y += step_g.y;
+    probe.z += step_g.z;
+    uint32_t tmp_sp = cpu->r[13] - 16u;
+    memcpy(mem_ptr(tmp_sp), &probe, 16);
+    call_guest_fn(cpu, 0x1003E230u, s->iArena, tmp_sp, 0, 0);
+    memcpy(&probe, mem_ptr(tmp_sp), 16);
+    if (arena_is_oob(a, &probe)) return false;
+    uint32_t fl = arena_get_tile_flags(a, &probe);
+    uint32_t own_bit = (1u << s->iPlayerIdx) << 24;
+    if ((fl & 0x00020200u) == 0x00020200u ||
+        (fl & 0x00020100u) == 0x00020100u ||
+        (fl & own_bit) != 0) {
+        return false;
+    }
+    return true;
+}
+
+void snake_handle_4way_key(Cpu *cpu, CSnake *s, int32_t dir4, uint8_t pressed) {
+    if (!snake_is_human_active(s) || dir4 < 0 || dir4 > 3) return;
+    SnakeCtrlExt *ext = snake_ext(s);
+    bool rising = (pressed != 0 && ext->fourway_down[dir4] == 0);
+    ext->fourway_down[dir4] = pressed ? 1 : 0;
+    if (rising) {
+        ext->fourway_last = dir4;
+    } else if (!pressed && ext->fourway_last == dir4) {
+        ext->fourway_last = -1;
+        for (int i = 0; i < 4; i++) {
+            if (ext->fourway_down[i]) { ext->fourway_last = i; break; }
+        }
+    }
+    if (!rising) return;
+
+    if (g_cfg.ctrl_steer_mode == 1) {
+        /* 4-Way Fixed Camera: map screen U/D/L/R directly to world directions (cam_yaw = 0) */
+        int32_t ref_dir = s->iDir;
+        if (ext->abs_queue_len > 0) {
+            ref_dir = ext->abs_queue_dir[ext->abs_queue_len - 1];
+        } else if (s->iNextDir != s->iDir) {
+            ref_dir = s->iNextDir;
+        }
+        int32_t cand = snake_resolve_4way_dir(s, dir4, 0, ref_dir);
+        if (cand != 0 && cand != ref_dir) {
+            if (g_cfg.ctrl_turn_queue && ext->abs_queue_len >= 2) {
+                /* Re-evaluate slot 1 against slot 0 so overwriting never creates a 180 reversal */
+                int32_t ref0 = ext->abs_queue_dir[0];
+                int32_t cand2 = snake_resolve_4way_dir(s, dir4, 0, ref0);
+                if (cand2 != 0 && cand2 != ref0)
+                    ext->abs_queue_dir[1] = cand2;
+            } else {
+                snake_abs_queue_push(ext, cand, g_cfg.ctrl_turn_queue);
+            }
+        }
+    } else if (g_cfg.ctrl_steer_mode == 2) {
+        /* 4-Way Chase Camera: Left/Right turn relative, Up cancels pending turn, Down = smart 180 U-turn */
+        uint8_t wide = s->iKeyDown[4] ? 1 : 0;
+        if (dir4 == 0) {
+            snake_rel_queue_push(ext, 0, wide, g_cfg.ctrl_turn_queue);
+        } else if (dir4 == 1) {
+            snake_rel_queue_push(ext, 1, wide, g_cfg.ctrl_turn_queue);
+        } else if (dir4 == 2) {
+            /* Up = stay straight / cancel any unexecuted buffered turn */
+            ext->rel_queue_len = 0;
+            ext->latched_press[0] = 0;
+            ext->latched_press[1] = 0;
+            s->iNextDir = s->iDir;
+        } else if (dir4 == 3) {
+            /* Down = smart 180-degree hairpin U-turn choosing open side away from walls */
+            bool top = (s->iHeadNode.iGridPos.y > 0);
+            int32_t dir_l = snake_apply_relative_turn(s->iDir, top, wide != 0);
+            int32_t dir_r = snake_apply_relative_turn(s->iDir, !top, wide != 0);
+            bool l_safe = snake_probe_dir_safe(cpu, s, dir_l);
+            bool r_safe = snake_probe_dir_safe(cpu, s, dir_r);
+            uint8_t chosen_side = (!l_safe && r_safe) ? 1 : 0;
+            ext->rel_queue_len = 0;
+            snake_rel_queue_push(ext, chosen_side, wide, true);
+            snake_rel_queue_push(ext, chosen_side, wide, true);
+        }
+    }
+}
+
 /* 0x10081E7C: CSnake::ProcessInput */
 bool decomp_snake_process_input(Cpu *cpu) {
     CSnake *s = GUEST_PTR(CSnake, cpu->r[0]);
@@ -1477,78 +1752,74 @@ bool decomp_snake_process_input(Cpu *cpu) {
         s->iReplayWriteIdx = (s->iReplayWriteIdx + 1u) & 0x1FFu;
     }
 
-    int32_t turn_right = 0;
-    int32_t turn_left = 0;
-    if (s->iHeadNode.iGridPos.y > 0) {
-        if (s->iKeyDown[0] && !s->iKeyHandled[0]) { s->iKeyHandled[0] = 1; turn_left = 1; }
-        if (s->iKeyDown[1] && !s->iKeyHandled[1]) { s->iKeyHandled[1] = 1; turn_right = 1; }
+    bool human = snake_is_human_active(s);
+    SnakeCtrlExt *ext = snake_ext(s);
+
+    if (human && g_cfg.ctrl_steer_mode == 1) {
+        /* 4-Way Fixed Camera steering */
+        s->iKeyHandled[0] = 1;
+        s->iKeyHandled[1] = 1;
+        ext->rel_queue_len = 0;
+
+        if (ext->abs_queue_len > 0) {
+            if (!g_cfg.ctrl_turn_queue || s->iNextDir == s->iDir) {
+                int32_t next_d = ext->abs_queue_dir[0];
+                ext->abs_queue_dir[0] = ext->abs_queue_dir[1];
+                ext->abs_queue_len--;
+                TFixed cur_yaw = snake_dir_to_yaw(s->iDir);
+                TFixed nxt_yaw = snake_dir_to_yaw(next_d);
+                TFixed diff = math_angle_diff(cur_yaw, nxt_yaw);
+                if (diff < 0) diff = -diff;
+                if (next_d != 0 && next_d != s->iDir && diff < 0x700) {
+                    s->iNextDir = next_d;
+                }
+            }
+        } else if (s->iNextDir == s->iDir && ext->fourway_last >= 0 && ext->fourway_down[ext->fourway_last]) {
+            /* Continuous held direction support when sliding thumb across D-pad */
+            int32_t cand = snake_resolve_4way_dir(s, ext->fourway_last, 0, s->iDir);
+            if (cand != 0 && cand != s->iDir) {
+                s->iNextDir = cand;
+            }
+        }
+    } else if (human && (g_cfg.ctrl_steer_mode == 2 || g_cfg.ctrl_turn_queue)) {
+        /* Relative 2-step turn queue (used by both Relative + Turn Queue and 4-Way Chase Cam) */
+        s->iKeyHandled[0] = 1;
+        s->iKeyHandled[1] = 1;
+        ext->latched_press[0] = 0;
+        ext->latched_press[1] = 0;
+        ext->abs_queue_len = 0;
+
+        if (ext->rel_queue_len > 0 && (s->iNextDir == s->iDir || !g_cfg.ctrl_turn_queue)) {
+            uint8_t side = ext->rel_queue_side[0];
+            uint8_t wide = ext->rel_queue_wide[0];
+            ext->rel_queue_side[0] = ext->rel_queue_side[1];
+            ext->rel_queue_wide[0] = ext->rel_queue_wide[1];
+            ext->rel_queue_len--;
+            bool top = (s->iHeadNode.iGridPos.y > 0);
+            bool turn_left = (side == 0) ? top : !top;
+            s->iNextDir = snake_apply_relative_turn(s->iDir, turn_left, wide != 0);
+        }
     } else {
-        if (s->iKeyDown[0] && !s->iKeyHandled[0]) { s->iKeyHandled[0] = 1; turn_right = 1; }
-        if (s->iKeyDown[1] && !s->iKeyHandled[1]) { s->iKeyHandled[1] = 1; turn_left = 1; }
-    }
+        /* Authentic Relative steering (optionally with tap-latch fix for short <47ms taps) */
+        ext->rel_queue_len = 0;
+        ext->abs_queue_len = 0;
+        bool p0 = (s->iKeyDown[0] && !s->iKeyHandled[0]) || (human && g_cfg.ctrl_tap_latch && ext->latched_press[0]);
+        bool p1 = (s->iKeyDown[1] && !s->iKeyHandled[1]) || (human && g_cfg.ctrl_tap_latch && ext->latched_press[1]);
 
-    if (turn_left) {
-        if (s->iKeyDown[4]) {
-            switch (s->iDir) {
-                case 1: s->iNextDir = 4; break;
-                case 2: s->iNextDir = 8; break;
-                case 4: s->iNextDir = 2; break;
-                case 8: s->iNextDir = 1; break;
-                case 0x81: s->iNextDir = 0x86; break;
-                case 0x82: s->iNextDir = 0x83; break;
-                case 0x83: s->iNextDir = 0x85; break;
-                case 0x84: s->iNextDir = 0x81; break;
-                case 0x85: s->iNextDir = 0x82; break;
-                case 0x86: s->iNextDir = 0x84; break;
-                default: break;
-            }
+        int32_t turn_right = 0;
+        int32_t turn_left = 0;
+        if (s->iHeadNode.iGridPos.y > 0) {
+            if (p0) { s->iKeyHandled[0] = 1; ext->latched_press[0] = 0; turn_left = 1; }
+            if (p1) { s->iKeyHandled[1] = 1; ext->latched_press[1] = 0; turn_right = 1; }
         } else {
-            switch (s->iDir) {
-                case 1: s->iNextDir = 4; break;
-                case 2: s->iNextDir = 8; break;
-                case 4: s->iNextDir = 2; break;
-                case 8: s->iNextDir = 1; break;
-                case 0x81: s->iNextDir = 0x85; break;
-                case 0x82: s->iNextDir = 0x84; break;
-                case 0x83: s->iNextDir = 0x81; break;
-                case 0x84: s->iNextDir = 0x83; break;
-                case 0x85: s->iNextDir = 0x86; break;
-                case 0x86: s->iNextDir = 0x82; break;
-                default: break;
-            }
+            if (p0) { s->iKeyHandled[0] = 1; ext->latched_press[0] = 0; turn_right = 1; }
+            if (p1) { s->iKeyHandled[1] = 1; ext->latched_press[1] = 0; turn_left = 1; }
         }
-    }
 
-    if (turn_right) {
-        if (s->iKeyDown[4]) {
-            switch (s->iDir) {
-                case 1: s->iNextDir = 8; break;
-                case 2: s->iNextDir = 4; break;
-                case 4: s->iNextDir = 1; break;
-                case 8: s->iNextDir = 2; break;
-                case 0x81: s->iNextDir = 0x84; break;
-                case 0x82: s->iNextDir = 0x85; break;
-                case 0x83: s->iNextDir = 0x82; break;
-                case 0x84: s->iNextDir = 0x86; break;
-                case 0x85: s->iNextDir = 0x83; break;
-                case 0x86: s->iNextDir = 0x81; break;
-                default: break;
-            }
-        } else {
-            switch (s->iDir) {
-                case 1: s->iNextDir = 8; break;
-                case 2: s->iNextDir = 4; break;
-                case 4: s->iNextDir = 1; break;
-                case 8: s->iNextDir = 2; break;
-                case 0x81: s->iNextDir = 0x83; break;
-                case 0x82: s->iNextDir = 0x86; break;
-                case 0x83: s->iNextDir = 0x84; break;
-                case 0x84: s->iNextDir = 0x82; break;
-                case 0x85: s->iNextDir = 0x81; break;
-                case 0x86: s->iNextDir = 0x85; break;
-                default: break;
-            }
-        }
+        if (turn_left)
+            s->iNextDir = snake_apply_relative_turn(s->iDir, true, s->iKeyDown[4] != 0);
+        if (turn_right)
+            s->iNextDir = snake_apply_relative_turn(s->iDir, false, s->iKeyDown[4] != 0);
     }
 
     /* Camera peek left/right (keys 6 & 7) */
@@ -1560,7 +1831,9 @@ bool decomp_snake_process_input(Cpu *cpu) {
         s->iTiltAngle = 0;
 
     /* Speed boost (key 2) / brake (key 5) */
-    if (s->iKeyDown[2] && !s->iKeyHandled[2]) {
+    bool boost_active = (s->iKeyDown[2] && !s->iKeyHandled[2]) || (human && g_cfg.ctrl_tap_latch && ext->latched_press[2]);
+    if (human) ext->latched_press[2] = 0;
+    if (boost_active) {
         uint32_t prev_idx = (s->iReplayWriteIdx - 2u) & 0x1FFu;
         if ((s->iReplayBuf[prev_idx] & 4u) == 0)
             snake_play_sfx(cpu, s, 12, 0);
@@ -1587,10 +1860,12 @@ bool decomp_snake_process_input(Cpu *cpu) {
     }
 
     /* Use held powerup (key 3) */
-    if (s->iKeyDown[3] && !s->iKeyHandled[3]) {
+    bool use_item = (s->iKeyDown[3] && !s->iKeyHandled[3]) || (human && g_cfg.ctrl_tap_latch && ext->latched_press[3]);
+    if (use_item) {
         snake_activate_powerup(cpu, s, s->iHeldPowerup);
         s->iHeldPowerup = -1;
         s->iKeyHandled[3] = 1;
+        if (human) ext->latched_press[3] = 0;
     }
 
     /* Tick active powerup timers */
@@ -1618,9 +1893,20 @@ bool decomp_snake_set_key(Cpu *cpu) {
     CSnake *s = GUEST_PTR(CSnake, cpu->r[0]);
     int32_t key = (int32_t)cpu->r[1];
     uint8_t down = (uint8_t)cpu->r[2];
-    if (s->iIsAI || key == -1) return true;
+    if (s->iIsAI || key < 0 || key >= 9) return true;
+    uint8_t prev = s->iKeyDown[key];
     s->iKeyDown[key] = down;
     s->iKeyHandled[key] = 0;
+
+    if (down != 0 && snake_is_human_active(s)) {
+        SnakeCtrlExt *ext = snake_ext(s);
+        if (g_cfg.ctrl_tap_latch) {
+            ext->latched_press[key] = 1;
+        }
+        if (g_cfg.ctrl_turn_queue && g_cfg.ctrl_steer_mode == 0 && (key == 0 || key == 1) && prev == 0) {
+            snake_rel_queue_push(ext, (uint8_t)key, s->iKeyDown[4] ? 1 : 0, true);
+        }
+    }
     return true;
 }
 
@@ -1631,6 +1917,7 @@ bool decomp_snake_clear_keys(Cpu *cpu) {
         s->iKeyDown[i] = 0;
         s->iKeyHandled[i] = 0;
     }
+    snake_ctrl_reset(s->iPlayerIdx);
     return true;
 }
 
@@ -1817,6 +2104,287 @@ bool decomp_snake_pre_step(Cpu *cpu) {
     return true;
 }
 
+static void snake_on_enter_target_tile(Cpu *cpu, CSnake *s, uint32_t s_va, CArena *a, uint32_t next_flags) {
+    /* Speed-up / slow-down pad tiles */
+    if (next_flags & 0x40000u) {
+        s->iBaseSpeed += 0x800;
+        if (s->iBaseSpeed > 0x6000) s->iBaseSpeed = 0x6000;
+    } else if (next_flags & 0x80000u) {
+        s->iBaseSpeed = 0x800;
+    } else if (s->iBaseSpeed < a->iFieldF3F4) {
+        s->iBaseSpeed += 0x200;
+        if (s->iBaseSpeed > a->iFieldF3F4) s->iBaseSpeed = a->iFieldF3F4;
+    } else if (s->iBaseSpeed > a->iFieldF3F4) {
+        s->iBaseSpeed -= 0x200;
+        if (s->iBaseSpeed < FX_ONE) s->iBaseSpeed = a->iFieldF3F4;
+    }
+
+    /* Stop combo sound if combo ended */
+    if (call_guest_fn(cpu, 0x1000B738u, s->iEngine, 6u, 0, 0) & 0xFFu) {
+        if (s->iGhostMode || !s->iInCombo)
+            call_guest_fn(cpu, 0x1000B718u, s->iEngine, 6u, 0, 0);
+    }
+
+    if (s->iGhostMode) return;
+
+    /* Pickup collection */
+    if ((next_flags & 0x10800u) == 0x10000u) {
+        int32_t pts = (int32_t)call_guest_fn(cpu, 0x100427ACu, s->iArena, s_va + 0x14u, 0, 0);
+        uint32_t ptype = next_flags & 0x6001F000u;
+
+        if (ptype != 0x19000u)
+            snake_play_sfx(cpu, s, 0, 0);
+
+        if (ptype & 0x20000000u) {
+            int32_t bit = ((int32_t)(ptype & 0xF000u) >> 12) - 1;
+            call_guest_fn(cpu, 0x10021BD4u, s->iEngine, 0x20000000u, 1u << bit, 0);
+        }
+        if (ptype & 0x40000000u) {
+            int32_t bit = ((int32_t)(ptype & 0xF000u) >> 12) - 1;
+            call_guest_fn(cpu, 0x10021BD4u, s->iEngine, 0x40000000u, 1u << bit, 0);
+        }
+        if (ptype == 0x1B000u) {
+            call_guest_fn(cpu, 0x10021BD4u, s->iEngine, 0x1B000u, 0, 0);
+        }
+
+        s->iTargetNode.iFlags |= 0x400u;
+        if (ptype == 0x19000u)
+            s->iTargetNode.iFlags &= ~0x400u;
+
+        score_add(&s->iTotalScore, pts, 0xFFFFu, 1);
+
+        switch (ptype) {
+            case 0x11000u:
+            case 0x1A000u:
+            case 0x1D000u:
+                s->iLastPickupEvent = 4;
+                s->iPendingGrow = 1;
+                s->iSavedSubFrac = s->iSubFrac;
+                break;
+            case 0x12000u:
+                s->iLastPickupEvent = 6;
+                s->iGrowForever = 1;
+                s->iSavedSubFrac = s->iSubFrac;
+                break;
+            case 0x13000u:
+                s->iLastPickupEvent = 7;
+                s->iEnergy += 10;
+                if (s->iEnergy > 100) s->iEnergy = 100;
+                break;
+            case 0x14000u:
+                s->iLastPickupEvent = 8;
+                s->iEnergy = 100;
+                break;
+            case 0x15000u:
+                s->iLastPickupEvent = 1;
+                if (s->iOrbitFX != 0)
+                    snake_orbit_add(GUEST_PTR(CSnakeOrbitFX, s->iOrbitFX));
+                break;
+            case 0x16000u:
+                s->iLastPickupEvent = 0;
+                s->iHeldPowerup = (int32_t)ptype;
+                break;
+            case 0x17000u:
+                s->iLastPickupEvent = 2;
+                s->iHeldPowerup = (int32_t)ptype;
+                break;
+            case 0x18000u:
+                s->iLastPickupEvent = 3;
+                s->iHeldPowerup = (int32_t)ptype;
+                break;
+            default:
+                break;
+        }
+    }
+
+    /* Glow-chain / combo pads */
+    int32_t tier = s->iLength >> 4;
+    if (next_flags & 0x100000u) {
+        snake_play_sfx(cpu, s, 6, 1);
+        int32_t tile_idx = 0;
+        const TVector4 *gp = &s->iTargetNode.iGridPos;
+        if (gp->x >= 0 && gp->z >= 0 &&
+            gp->x < (a->iWidth << 12) && gp->z < (a->iHeight << 12)) {
+            int32_t ty = fp12_trunc_arm(gp->y);
+            if (ty < 0) ty = 0;
+            int32_t tx = fp12_trunc_arm(gp->x);
+            int32_t tz = fp12_trunc_arm(gp->z);
+            tile_idx = (ty * a->iHeight + tz) * a->iWidth + tx;
+        }
+
+        if (s->iInCombo) {
+            s->iComboEndTile = tile_idx;
+            s->iInCombo = 0;
+            int32_t pts = (int32_t)a->iField2C4[tier];
+            score_add(&s->iChainScore, pts, 0xFFFFu, 1);
+            score_add(&s->iTotalScore, pts, 0, 0);
+
+            if (s->iComboHasStart) {
+                snake_play_sfx(cpu, s, 5, 0);
+                score_add(&s->iChainScore, a->iField2D4, 0xFFFFu, 1);
+                score_add(&s->iTotalScore, a->iField2D4, 0, 0);
+                call_guest_fn(cpu, 0x1004860Cu, s->iArena,
+                              (uint32_t)s->iComboStartTile,
+                              (uint32_t)s->iComboEndTile, 0);
+                s->iTotalScore.iMultiplier++;
+                if ((uint32_t)s->iTotalScore.iMultiplier > (uint32_t)s->iTotalScore.iMaxMultiplier)
+                    s->iTotalScore.iMaxMultiplier = s->iTotalScore.iMultiplier;
+                s->iMultFlashActive = 1;
+                s->iMultFlashScale = FX_ONE;
+                s->iMultFlashTimer = 0;
+            } else {
+                s->iTotalScore.iMultiplier = 1;
+            }
+        } else {
+            s->iComboStartTile = tile_idx;
+            s->iComboEndTile = -1;
+            score_reset(&s->iChainScore);
+            s->iChainScore.iMultiplier = s->iTotalScore.iMultiplier;
+            int32_t pts = (int32_t)a->iField2C4[tier];
+            score_add(&s->iChainScore, pts, 0xFFFFu, 1);
+            score_add(&s->iTotalScore, pts, 0, 0);
+            s->iComboHasStart = 1;
+            s->iInCombo = 1;
+        }
+    } else if (next_flags & 0x200000u) {
+        snake_play_sfx(cpu, s, 6, 1);
+        int32_t pts = (int32_t)a->iField2C4[tier];
+        if (s->iInCombo) {
+            score_add(&s->iTotalScore, pts, 0, 0);
+            score_add(&s->iChainScore, pts, 0xFFFFu, 1);
+        } else {
+            s->iComboStartTile = -1;
+            s->iComboEndTile = -1;
+            score_reset(&s->iChainScore);
+            s->iChainScore.iMultiplier = s->iTotalScore.iMultiplier;
+            score_add(&s->iChainScore, pts, 0xFFFFu, 1);
+            score_add(&s->iTotalScore, pts, 0, 0);
+            s->iInCombo = 1;
+            s->iComboHasStart = 0;
+        }
+    } else if (s->iInCombo) {
+        snake_play_sfx(cpu, s, 6, 1);
+        s->iTotalScore.iMultiplier = 1;
+        s->iMultFlashActive = 0;
+        s->iMultFlashScale = 0;
+        s->iMultFlashTimer = 0;
+        s->iInCombo = 0;
+        s->iComboHasStart = 0;
+    }
+}
+
+/* Late-turn corner grace: if a human turn arrives 1..2 substeps after passing a tile center
+ * on plain straight floor, cleanly pivot from that tile center onto the new safe tile so the
+ * player does not wait a full extra 187.5 ms tile. */
+static void snake_try_corner_grace(Cpu *cpu, CSnake *s, uint32_t s_va, CArena *a, TSnakeNode *ring) {
+    if (g_cfg.ctrl_corner_grace <= 0 || !snake_is_human_active(s)) return;
+    if (s->iDying || s->iDead || s->iFlipping || s->iPendingFlip || s->iPendingTeleport) return;
+    if (s->iSubStep < 1 || s->iSubStep > g_cfg.ctrl_corner_grace) return;
+    if (s->iNextDir == s->iDir || s->iLength <= 4) return;
+
+    SnakeCtrlExt *ext = snake_ext(s);
+    if (ext->grace_used_this_tile || ext->prev_tile_had_event) return;
+
+    int32_t k = s->iSubStep;
+    int32_t anchor_idx = (s->iRingHead - k) & 0x3F;
+    if ((ring[anchor_idx].iFlags & 0x800u) == 0) return;
+
+    TVector4 cur_grid = ring[anchor_idx].iGridPos;
+    if (arena_is_oob(a, &cur_grid)) return;
+    if (arena_get_tile_flags(a, &cur_grid) & 0x400000u) return;
+
+    TVector4 step_g, step_w;
+    arena_dir_to_step(a, &step_g, &step_w, &cur_grid, s->iNextDir);
+    if (step_g.y != 0) return;
+
+    TVector4 new_next_grid = cur_grid;
+    new_next_grid.x += step_g.x;
+    new_next_grid.y += step_g.y;
+    new_next_grid.z += step_g.z;
+
+    uint32_t tmp_sp = cpu->r[13] - 16u;
+    memcpy(mem_ptr(tmp_sp), &new_next_grid, 16);
+    call_guest_fn(cpu, 0x1003E230u, s->iArena, tmp_sp, 0, 0);
+    memcpy(&new_next_grid, mem_ptr(tmp_sp), 16);
+    if (arena_is_oob(a, &new_next_grid)) return;
+
+    uint32_t new_flags = arena_get_tile_flags(a, &new_next_grid);
+    uint32_t own_bit = (1u << s->iPlayerIdx) << 24;
+    if ((new_flags & 0x00020200u) == 0x00020200u ||
+        (new_flags & 0x00020100u) == 0x00020100u ||
+        (new_flags & own_bit) != 0) {
+        return; /* Never snap into a wall or self; fall back to normal next-tile turn */
+    }
+
+    /* Clear old straight-ahead target tile occupancy if no body segment sits on it */
+    bool body_on_old = false;
+    for (int32_t bi = k; bi < s->iLength; bi++) {
+        int32_t ridx = (s->iRingHead - bi) & 0x3F;
+        if (vec3_eq(&ring[ridx].iGridPos, &s->iTargetNode.iGridPos)) {
+            body_on_old = true;
+            break;
+        }
+    }
+    if (!body_on_old) {
+        call_guest_fn(cpu, 0x10043660u, s->iArena, s->iPlayerIdx, s_va + 0x14u, 0u);
+    }
+
+    /* Rewind ring head to tile center anchor and redirect along iNextDir */
+    s->iRingHead = anchor_idx;
+    s->iHeadNode = ring[anchor_idx];
+    s->iHeadNode.iFlags = 0;
+
+    s->iTargetNode = s->iHeadNode;
+    s->iTargetNode.iFlags = 0;
+    s->iTargetNode.iGridPos = new_next_grid;
+    arena_grid_to_world(a, &s->iTargetNode.iWorldPos, &new_next_grid);
+
+    s->iDeltaNode.iGridPos = step_g;
+    s->iDeltaNode.iWorldPos = step_w;
+
+    call_guest_fn(cpu, 0x10043660u, s->iArena, s->iPlayerIdx, s_va + 0x6Cu, 1u);
+    call_guest_fn(cpu, 0x10043660u, s->iArena, s->iPlayerIdx, s_va + 0x14u, 1u);
+
+    snake_build_turn_spline(s);
+
+    /* Re-advance k substeps along the new turn spline without altering tail or length */
+    for (int32_t step = 0; step < k; step++) {
+        s->iHeadNode.iWorldPos.x += s->iDeltaNode.iWorldPos.x;
+        s->iHeadNode.iWorldPos.y += s->iDeltaNode.iWorldPos.y;
+        s->iHeadNode.iWorldPos.z += s->iDeltaNode.iWorldPos.z;
+        s->iHeadNode.iRot.x += s->iDeltaNode.iRot.x;
+        s->iHeadNode.iRot.y += s->iDeltaNode.iRot.y;
+        s->iHeadNode.iRot.z += s->iDeltaNode.iRot.z;
+        ring[s->iRingHead].iRot = s->iHeadNode.iRot;
+
+        if (s->iFlipping) {
+            int32_t i0 = s->iRingHead & 0x3F;
+            int32_t i1 = (s->iRingHead - 1) & 0x3F;
+            int32_t i2 = (s->iRingHead - 2) & 0x3F;
+            uint32_t f0 = ring[i0].iFlags;
+            uint32_t f1 = ring[i1].iFlags;
+            uint32_t f2 = ring[i2].iFlags;
+
+            ring[i2] = s->iFlipNodesA[s->iFlipStep];
+            s->iFlipStep++;
+            ring[i1] = s->iFlipNodesA[s->iFlipStep];
+            ring[i0] = s->iFlipNodesA[s->iFlipStep + 1];
+
+            ring[i0].iFlags = f0;
+            ring[i1].iFlags = f1;
+            ring[i2].iFlags = f2;
+        }
+
+        s->iRingHead = (s->iRingHead + 1) & 0x3F;
+        ring[s->iRingHead] = s->iHeadNode;
+        ring[s->iRingHead].iFlags |= 0x8000u;
+    }
+
+    snake_on_enter_target_tile(cpu, s, s_va, a, new_flags);
+    ext->grace_used_this_tile = 1;
+    ext->prev_tile_had_event = ((new_flags & 0x3D0000u) != 0) ? 1 : 0;
+}
+
 /* 0x10083140: CSnake::StepMovement */
 bool decomp_snake_step_movement(Cpu *cpu) {
     uint32_t s_va = cpu->r[0];
@@ -1825,6 +2393,9 @@ bool decomp_snake_step_movement(Cpu *cpu) {
 
     CArena *a = GUEST_PTR(CArena, s->iArena);
     TSnakeNode *ring = snake_ring(s);
+
+    /* Apply late-turn corner grace if a turn arrived just after crossing a tile center */
+    snake_try_corner_grace(cpu, s, s_va, a, ring);
 
     s->iMoveAccum += (s->iSpeed >> 2);
 
@@ -1896,6 +2467,10 @@ bool decomp_snake_step_movement(Cpu *cpu) {
         if (s->iSubStep <= 3) continue;
 
         /* ---- Reached tile center (4 substeps complete) ---- */
+        SnakeCtrlExt *ext = snake_ext(s);
+        ext->grace_used_this_tile = 0;
+        ext->prev_tile_had_event = 0;
+
         s->iBouncedThisTile = 0;
         for (int i = 0; i < 4; i++) {
             if (s->iCollideCooldown[i] > 0)
@@ -2044,172 +2619,10 @@ bool decomp_snake_step_movement(Cpu *cpu) {
 
         snake_build_turn_spline(s);
 
-        /* Speed-up / slow-down pad tiles */
-        if (next_flags & 0x40000u) {
-            s->iBaseSpeed += 0x800;
-            if (s->iBaseSpeed > 0x6000) s->iBaseSpeed = 0x6000;
-        } else if (next_flags & 0x80000u) {
-            s->iBaseSpeed = 0x800;
-        } else if (s->iBaseSpeed < a->iFieldF3F4) {
-            s->iBaseSpeed += 0x200;
-            if (s->iBaseSpeed > a->iFieldF3F4) s->iBaseSpeed = a->iFieldF3F4;
-        } else if (s->iBaseSpeed > a->iFieldF3F4) {
-            s->iBaseSpeed -= 0x200;
-            if (s->iBaseSpeed < FX_ONE) s->iBaseSpeed = a->iFieldF3F4;
-        }
+        ext->prev_tile_had_event = (bounced_wall != 0 || (cur_flags & 0x400000u) != 0 ||
+                                    (next_flags & 0x3D0000u) != 0) ? 1 : 0;
 
-        /* Stop combo sound if combo ended */
-        if (call_guest_fn(cpu, 0x1000B738u, s->iEngine, 6u, 0, 0) & 0xFFu) {
-            if (s->iGhostMode || !s->iInCombo)
-                call_guest_fn(cpu, 0x1000B718u, s->iEngine, 6u, 0, 0);
-        }
-
-        if (s->iGhostMode) continue;
-
-        /* Pickup collection */
-        if ((next_flags & 0x10800u) == 0x10000u) {
-            int32_t pts = (int32_t)call_guest_fn(cpu, 0x100427ACu, s->iArena, s_va + 0x14u, 0, 0);
-            uint32_t ptype = next_flags & 0x6001F000u;
-
-            if (ptype != 0x19000u)
-                snake_play_sfx(cpu, s, 0, 0);
-
-            if (ptype & 0x20000000u) {
-                int32_t bit = ((int32_t)(ptype & 0xF000u) >> 12) - 1;
-                call_guest_fn(cpu, 0x10021BD4u, s->iEngine, 0x20000000u, 1u << bit, 0);
-            }
-            if (ptype & 0x40000000u) {
-                int32_t bit = ((int32_t)(ptype & 0xF000u) >> 12) - 1;
-                call_guest_fn(cpu, 0x10021BD4u, s->iEngine, 0x40000000u, 1u << bit, 0);
-            }
-            if (ptype == 0x1B000u) {
-                call_guest_fn(cpu, 0x10021BD4u, s->iEngine, 0x1B000u, 0, 0);
-            }
-
-            s->iTargetNode.iFlags |= 0x400u;
-            if (ptype == 0x19000u)
-                s->iTargetNode.iFlags &= ~0x400u;
-
-            score_add(&s->iTotalScore, pts, 0xFFFFu, 1);
-
-            switch (ptype) {
-                case 0x11000u:
-                case 0x1A000u:
-                case 0x1D000u:
-                    s->iLastPickupEvent = 4;
-                    s->iPendingGrow = 1;
-                    s->iSavedSubFrac = s->iSubFrac;
-                    break;
-                case 0x12000u:
-                    s->iLastPickupEvent = 6;
-                    s->iGrowForever = 1;
-                    s->iSavedSubFrac = s->iSubFrac;
-                    break;
-                case 0x13000u:
-                    s->iLastPickupEvent = 7;
-                    s->iEnergy += 10;
-                    if (s->iEnergy > 100) s->iEnergy = 100;
-                    break;
-                case 0x14000u:
-                    s->iLastPickupEvent = 8;
-                    s->iEnergy = 100;
-                    break;
-                case 0x15000u:
-                    s->iLastPickupEvent = 1;
-                    if (s->iOrbitFX != 0)
-                        snake_orbit_add(GUEST_PTR(CSnakeOrbitFX, s->iOrbitFX));
-                    break;
-                case 0x16000u:
-                    s->iLastPickupEvent = 0;
-                    s->iHeldPowerup = (int32_t)ptype;
-                    break;
-                case 0x17000u:
-                    s->iLastPickupEvent = 2;
-                    s->iHeldPowerup = (int32_t)ptype;
-                    break;
-                case 0x18000u:
-                    s->iLastPickupEvent = 3;
-                    s->iHeldPowerup = (int32_t)ptype;
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        /* Glow-chain / combo pads */
-        int32_t tier = s->iLength >> 4;
-        if (next_flags & 0x100000u) {
-            snake_play_sfx(cpu, s, 6, 1);
-            int32_t tile_idx = 0;
-            const TVector4 *gp = &s->iTargetNode.iGridPos;
-            if (gp->x >= 0 && gp->z >= 0 &&
-                gp->x < (a->iWidth << 12) && gp->z < (a->iHeight << 12)) {
-                int32_t ty = fp12_trunc_arm(gp->y);
-                if (ty < 0) ty = 0;
-                int32_t tx = fp12_trunc_arm(gp->x);
-                int32_t tz = fp12_trunc_arm(gp->z);
-                tile_idx = (ty * a->iHeight + tz) * a->iWidth + tx;
-            }
-
-            if (s->iInCombo) {
-                s->iComboEndTile = tile_idx;
-                s->iInCombo = 0;
-                int32_t pts = (int32_t)a->iField2C4[tier];
-                score_add(&s->iChainScore, pts, 0xFFFFu, 1);
-                score_add(&s->iTotalScore, pts, 0, 0);
-
-                if (s->iComboHasStart) {
-                    snake_play_sfx(cpu, s, 5, 0);
-                    score_add(&s->iChainScore, a->iField2D4, 0xFFFFu, 1);
-                    score_add(&s->iTotalScore, a->iField2D4, 0, 0);
-                    call_guest_fn(cpu, 0x1004860Cu, s->iArena,
-                                  (uint32_t)s->iComboStartTile,
-                                  (uint32_t)s->iComboEndTile, 0);
-                    s->iTotalScore.iMultiplier++;
-                    if ((uint32_t)s->iTotalScore.iMultiplier > (uint32_t)s->iTotalScore.iMaxMultiplier)
-                        s->iTotalScore.iMaxMultiplier = s->iTotalScore.iMultiplier;
-                    s->iMultFlashActive = 1;
-                    s->iMultFlashScale = FX_ONE;
-                    s->iMultFlashTimer = 0;
-                } else {
-                    s->iTotalScore.iMultiplier = 1;
-                }
-            } else {
-                s->iComboStartTile = tile_idx;
-                s->iComboEndTile = -1;
-                score_reset(&s->iChainScore);
-                s->iChainScore.iMultiplier = s->iTotalScore.iMultiplier;
-                int32_t pts = (int32_t)a->iField2C4[tier];
-                score_add(&s->iChainScore, pts, 0xFFFFu, 1);
-                score_add(&s->iTotalScore, pts, 0, 0);
-                s->iComboHasStart = 1;
-                s->iInCombo = 1;
-            }
-        } else if (next_flags & 0x200000u) {
-            snake_play_sfx(cpu, s, 6, 1);
-            int32_t pts = (int32_t)a->iField2C4[tier];
-            if (s->iInCombo) {
-                score_add(&s->iTotalScore, pts, 0, 0);
-                score_add(&s->iChainScore, pts, 0xFFFFu, 1);
-            } else {
-                s->iComboStartTile = -1;
-                s->iComboEndTile = -1;
-                score_reset(&s->iChainScore);
-                s->iChainScore.iMultiplier = s->iTotalScore.iMultiplier;
-                score_add(&s->iChainScore, pts, 0xFFFFu, 1);
-                score_add(&s->iTotalScore, pts, 0, 0);
-                s->iInCombo = 1;
-                s->iComboHasStart = 0;
-            }
-        } else if (s->iInCombo) {
-            snake_play_sfx(cpu, s, 6, 1);
-            s->iTotalScore.iMultiplier = 1;
-            s->iMultFlashActive = 0;
-            s->iMultFlashScale = 0;
-            s->iMultFlashTimer = 0;
-            s->iInCombo = 0;
-            s->iComboHasStart = 0;
-        }
+        snake_on_enter_target_tile(cpu, s, s_va, a, next_flags);
     }
 
     /* Post-substep interpolation & camera target update */

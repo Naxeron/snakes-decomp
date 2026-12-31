@@ -335,7 +335,7 @@ static inline TFixed lerp_coord_wrapped(TFixed a, TFixed b, float t, TFixed peri
     if (d > 0x4000 || d < -0x4000) return b;
 
     TFixed res = a + (TFixed)llround((double)d * (double)t);
-    if (wrapped && period_fp > 0) {
+    if (can_wrap && period_fp > 0) {
         while (res < 0) res += period_fp;
         while (res >= period_fp) res -= period_fp;
     }
@@ -834,8 +834,11 @@ static bool snapshots_compatible(const SceneSnapshot *p, const SceneSnapshot *c)
 }
 
 static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnapshot *curr, float alpha) {
-    bool use_prev = (prev != NULL && snapshots_compatible(prev, curr) && alpha < 0.9999f);
+    bool low_lat = (g_cfg.ctrl_low_latency && curr->state == 2u);
+    bool use_prev = (prev != NULL && snapshots_compatible(prev, curr) && (low_lat || alpha < 0.9999f));
     float t = use_prev ? clampf(alpha, 0.0f, 1.0f) : 1.0f;
+    float t_world = (use_prev && low_lat) ? (0.5f + t) : t;
+    float t_rot   = (use_prev && low_lat) ? clampf(0.5f + t, 0.5f, 1.0f) : t;
 
     memset(s_snake_cache, 0, sizeof(s_snake_cache));
     s_saved_curve_count = 0;
@@ -851,9 +854,21 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
     bool   wrap_x     = curr->has_arena && shape_wraps_x(curr->arena_shape);
     bool   wrap_z     = curr->has_arena && shape_wraps_z(curr->arena_shape);
 
+    /* Determine whether the local view snake is about to pivot so arena & head stay locked */
+    float t_view_pos = t_world;
+    if (use_prev && low_lat && curr->view_snake_idx < MAX_SNAKES) {
+        uint32_t vs_va = curr->snakes[curr->view_snake_idx].va;
+        if (vs_va && va_valid(vs_va, sizeof(CSnake))) {
+            const CSnake *vs = GUEST_PTR(const CSnake, vs_va);
+            if (vs->iFlipping != 0 || (vs->iSubStep >= 3 && vs->iNextDir != vs->iDir)) {
+                t_view_pos = clampf(t_world, 0.5f, 1.0f);
+            }
+        }
+    }
+
     /* ---- 1. Arena (center, morph curves, pulse) ---- */
     if (a && use_prev) {
-        a->iCenterPos = lerp_grid_world_pos(&prev->arena_center, &curr->arena_center, t,
+        a->iCenterPos = lerp_grid_world_pos(&prev->arena_center, &curr->arena_center, t_view_pos,
                                             arena_w_fp, arena_h_fp, wrap_x, wrap_z);
 
         bool need_curve_rebuild = false;
@@ -902,24 +917,27 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                                ps->dying == cs->dying && ps->dead == cs->dead);
 
         if (can_lerp_snake) {
+            bool near_turn = (s->iFlipping != 0 || (s->iSubStep >= 3 && s->iNextDir != s->iDir));
+            float ts_pos = (low_lat && near_turn) ? clampf(t_world, 0.5f, 1.0f) : t_world;
+
             sc->valid = true;
-            sc->head_pos = lerp_grid_world_pos(&ps->head_pos, &cs->head_pos, t,
+            sc->head_pos = lerp_grid_world_pos(&ps->head_pos, &cs->head_pos, ts_pos,
                                                arena_w_fp, arena_h_fp, wrap_x, wrap_z);
-            sc->head_rot.x = lerp_angle_fx(ps->head_rot.x, cs->head_rot.x, t);
-            sc->head_rot.y = lerp_angle_fx(ps->head_rot.y, cs->head_rot.y, t);
-            sc->head_rot.z = lerp_angle_fx(ps->head_rot.z, cs->head_rot.z, t);
+            sc->head_rot.x = lerp_angle_fx(ps->head_rot.x, cs->head_rot.x, t_rot);
+            sc->head_rot.y = lerp_angle_fx(ps->head_rot.y, cs->head_rot.y, t_rot);
+            sc->head_rot.z = lerp_angle_fx(ps->head_rot.z, cs->head_rot.z, t_rot);
             sc->head_rot.w = FX_ONE;
-            sc->cam_target_pos = lerp_grid_world_pos(&ps->cam_target_pos, &cs->cam_target_pos, t,
+            sc->cam_target_pos = lerp_grid_world_pos(&ps->cam_target_pos, &cs->cam_target_pos, ts_pos,
                                                      arena_w_fp, arena_h_fp, wrap_x, wrap_z);
 
             sc->num_rings = cs->num_rings;
             for (int k = 0; k < cs->num_rings; k++) {
                 if (k < ps->num_rings) {
-                    sc->ring_pos[k] = lerp_grid_world_pos(&ps->ring_pos[k], &cs->ring_pos[k], t,
+                    sc->ring_pos[k] = lerp_grid_world_pos(&ps->ring_pos[k], &cs->ring_pos[k], ts_pos,
                                                           arena_w_fp, arena_h_fp, wrap_x, wrap_z);
-                    sc->ring_rot[k].x = lerp_angle_fx(ps->ring_rot[k].x, cs->ring_rot[k].x, t);
-                    sc->ring_rot[k].y = lerp_angle_fx(ps->ring_rot[k].y, cs->ring_rot[k].y, t);
-                    sc->ring_rot[k].z = lerp_angle_fx(ps->ring_rot[k].z, cs->ring_rot[k].z, t);
+                    sc->ring_rot[k].x = lerp_angle_fx(ps->ring_rot[k].x, cs->ring_rot[k].x, t_rot);
+                    sc->ring_rot[k].y = lerp_angle_fx(ps->ring_rot[k].y, cs->ring_rot[k].y, t_rot);
+                    sc->ring_rot[k].z = lerp_angle_fx(ps->ring_rot[k].z, cs->ring_rot[k].z, t_rot);
                     sc->ring_rot[k].w = FX_ONE;
                 } else {
                     sc->ring_pos[k] = cs->ring_pos[k];
@@ -927,7 +945,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                 }
             }
 
-            s->iTiltAngle  = lerp_angle_fx(ps->tilt_angle, cs->tilt_angle, t);
+            s->iTiltAngle  = lerp_angle_fx(ps->tilt_angle, cs->tilt_angle, t_rot);
             s->iFlashPhase = lerp_fx(ps->flash_phase, cs->flash_phase, t);
             if (ps->ghost_active && cs->ghost_active) {
                 s->iSavedScale = lerp_fx(ps->saved_scale, cs->saved_scale, t);
@@ -1028,21 +1046,21 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                 r->iCamPosZ = -head_w.z;
                 r->iCamPosW = FX_ONE;
             } else {
-                r->iCamPosX = lerp_fx(prev->cam.pos_x, curr->cam.pos_x, t);
-                r->iCamPosY = lerp_fx(prev->cam.pos_y, curr->cam.pos_y, t);
-                r->iCamPosZ = lerp_fx(prev->cam.pos_z, curr->cam.pos_z, t);
+                r->iCamPosX = lerp_fx(prev->cam.pos_x, curr->cam.pos_x, t_view_pos);
+                r->iCamPosY = lerp_fx(prev->cam.pos_y, curr->cam.pos_y, t_view_pos);
+                r->iCamPosZ = lerp_fx(prev->cam.pos_z, curr->cam.pos_z, t_view_pos);
                 r->iCamPosW = FX_ONE;
             }
 
-            r->iCamRotX      = lerp_angle_fx(prev->cam.rot_x, curr->cam.rot_x, t);
-            r->iCamRotY      = lerp_angle_fx(prev->cam.rot_y, curr->cam.rot_y, t);
-            r->iCamRotZ      = lerp_angle_fx(prev->cam.rot_z, curr->cam.rot_z, t);
-            r->iCamTiltX     = lerp_angle_fx(prev->cam.tilt_x, curr->cam.tilt_x, t);
-            r->iCamTiltY     = lerp_angle_fx(prev->cam.tilt_y, curr->cam.tilt_y, t);
-            r->iCamTiltZ     = lerp_angle_fx(prev->cam.tilt_z, curr->cam.tilt_z, t);
-            r->iCamShakeRotX = lerp_angle_fx(prev->cam.shake_rot_x, curr->cam.shake_rot_x, t);
-            r->iCamShakeRotY = lerp_angle_fx(prev->cam.shake_rot_y, curr->cam.shake_rot_y, t);
-            r->iCamShakeRotZ = lerp_angle_fx(prev->cam.shake_rot_z, curr->cam.shake_rot_z, t);
+            r->iCamRotX      = lerp_angle_fx(prev->cam.rot_x, curr->cam.rot_x, t_rot);
+            r->iCamRotY      = lerp_angle_fx(prev->cam.rot_y, curr->cam.rot_y, t_rot);
+            r->iCamRotZ      = lerp_angle_fx(prev->cam.rot_z, curr->cam.rot_z, t_rot);
+            r->iCamTiltX     = lerp_angle_fx(prev->cam.tilt_x, curr->cam.tilt_x, t_rot);
+            r->iCamTiltY     = lerp_angle_fx(prev->cam.tilt_y, curr->cam.tilt_y, t_rot);
+            r->iCamTiltZ     = lerp_angle_fx(prev->cam.tilt_z, curr->cam.tilt_z, t_rot);
+            r->iCamShakeRotX = lerp_angle_fx(prev->cam.shake_rot_x, curr->cam.shake_rot_x, t_rot);
+            r->iCamShakeRotY = lerp_angle_fx(prev->cam.shake_rot_y, curr->cam.shake_rot_y, t_rot);
+            r->iCamShakeRotZ = lerp_angle_fx(prev->cam.shake_rot_z, curr->cam.shake_rot_z, t_rot);
             r->iCamFollowDistZ = lerp_fx(prev->cam.follow_dist_z, curr->cam.follow_dist_z, t);
             r->iCamOffsetX   = lerp_fx(prev->cam.offset_x, curr->cam.offset_x, t);
             r->iCamOffsetY   = lerp_fx(prev->cam.offset_y, curr->cam.offset_y, t);
