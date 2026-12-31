@@ -994,13 +994,13 @@ bool gl_renderer_init(int fb_w, int fb_h) {
     ft_init();
 
     s_ready = true;
-    GL_LOG("[GL] HD %s Renderer initialized (%dx%d, %dx MSAA, bloom=%s)\n",
 #ifdef SNAKES_GLES3
-           "OpenGL ES 3.0",
+    const char *gl_api = "OpenGL ES 3.0";
 #else
-           "OpenGL 3.3",
+    const char *gl_api = "OpenGL 3.3";
 #endif
-           s_fb_w, s_fb_h, s_msaa_samples,
+    GL_LOG("[GL] HD %s Renderer initialized (%dx%d, %dx MSAA, bloom=%s)\n",
+           gl_api, s_fb_w, s_fb_h, s_msaa_samples,
            (s_prog_bloom_extract && s_prog_bloom_blur && s_bloom_fbo[0]) ? "ready" : "off");
     return true;
 }
