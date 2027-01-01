@@ -193,7 +193,8 @@ static inline void get_effective_y_bounds(const CRenderer3D *r, TFixed *out_min_
 
 static inline TFixed get_effective_far_z(const CRenderer3D *r) {
     if (g_cfg.hd_renderer && g_cfg.hd_fog && gl_renderer_is_ready()) {
-        return r->iFarZ + (r->iFarZ >> 2) + (r->iFarZ >> 3); /* 1.375x: clip strictly past 100% fog */
+        float scale = 1.375f * gl_portrait_fog_scale();
+        return (TFixed)((float)r->iFarZ * scale); /* clip strictly past 100% fog */
     }
     return r->iFarZ;
 }

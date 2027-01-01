@@ -201,6 +201,15 @@ bool gl_portrait_tall_active(void) {
     return s_ready && g_cfg.hd_renderer && g_cfg.widescreen && (s_proj_t < -1.0f);
 }
 
+float gl_portrait_fog_scale(void) {
+    if (!gl_portrait_tall_active()) return 1.0f;
+    float virt_h = s_proj_b - s_proj_t;
+    float ratio  = virt_h / (float)SCREEN_H;
+    if (ratio < 1.0f) return 1.0f;
+    if (ratio > 2.25f) ratio = 2.25f;
+    return ratio;
+}
+
 bool gl_full_aspect_active(void) {
     return s_ready && g_cfg.hd_renderer && g_cfg.widescreen &&
            (s_proj_l < -1.0f || s_proj_t < -1.0f);
@@ -1252,21 +1261,27 @@ static void build_gpu_view_proj(float col_major[16], float vp_rows[4][4]) {
 static bool torus_copy_visible(const float vp_rows[4][4], float off_x, float off_z,
                                float half_x, float half_z, float z_near, float z_far) {
     float xs[2] = { off_x - half_x, off_x + half_x };
+    float ys[2] = { -2.5f, 2.5f };
     float zs[2] = { off_z - half_z, off_z + half_z };
     uint32_t all_out = 0x3Fu;
     for (int iz = 0; iz < 2; iz++) {
-        for (int ix = 0; ix < 2; ix++) {
-            float x = xs[ix], z = zs[iz];
-            float cw = vp_rows[3][0] * x + vp_rows[3][2] * z + vp_rows[3][3];
-            uint32_t code = 0;
-            if (cw < z_near) code |= 1u;
-            if (cw > z_far)  code |= 2u;
-            if (cw > 0.01f) {
-                float cx = vp_rows[0][0] * x + vp_rows[0][2] * z + vp_rows[0][3];
-                if (cx < -cw * 1.15f) code |= 4u;
-                if (cx >  cw * 1.15f) code |= 8u;
+        for (int iy = 0; iy < 2; iy++) {
+            for (int ix = 0; ix < 2; ix++) {
+                float x = xs[ix], y = ys[iy], z = zs[iz];
+                float cw = vp_rows[3][0] * x + vp_rows[3][1] * y + vp_rows[3][2] * z + vp_rows[3][3];
+                uint32_t code = 0;
+                if (cw < z_near) code |= 1u;
+                if (cw > z_far)  code |= 2u;
+                if (cw > 0.01f) {
+                    float cx = vp_rows[0][0] * x + vp_rows[0][1] * y + vp_rows[0][2] * z + vp_rows[0][3];
+                    float cy = vp_rows[1][0] * x + vp_rows[1][1] * y + vp_rows[1][2] * z + vp_rows[1][3];
+                    if (cx < -cw * 1.15f) code |= 4u;
+                    if (cx >  cw * 1.15f) code |= 8u;
+                    if (cy < -cw * 1.15f) code |= 16u;
+                    if (cy >  cw * 1.15f) code |= 32u;
+                }
+                all_out &= code;
             }
-            all_out &= code;
         }
     }
     return all_out == 0;
@@ -1285,33 +1300,38 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
     bool use_hd_fog = !retro_mode && g_cfg.hd_fog;
     float fog_mode  = use_hd_fog ? 1.0f : 2.0f; /* 1=HD smooth fog, 2=retro 16-step fog */
 
+    float fog_scale = use_hd_fog ? gl_portrait_fog_scale() : 1.0f;
     float z_near = g_gpu3d.near_z;
     float base_far = g_gpu3d.far_z;
-    float z_far = use_hd_fog ? (base_far * 1.375f) : base_far;
+    float eff_far = base_far * fog_scale;
+    float z_far = use_hd_fog ? (eff_far * 1.375f) : base_far;
     if (z_far <= z_near + 0.5f) z_far = z_near + 8.0f;
 
     float depth_A = (z_far + z_near) / (z_far - z_near);
     float depth_B = (-2.0f * z_near * z_far) / (z_far - z_near);
 
-    float fog_std_s = base_far * 0.34f;
-    float fog_std_e = base_far * 0.90f;
-    float fog_em_s  = base_far * 0.52f;
-    float fog_em_e  = base_far * 0.94f;
+    float fog_std_s = eff_far * 0.34f;
+    float fog_std_e = eff_far * 0.90f;
+    float fog_em_s  = eff_far * 0.52f;
+    float fog_em_e  = eff_far * 0.94f;
 
     /* Precompute visible toroidal wrap offsets (if active) */
-    float torus_off[8][2];
+    float torus_off[48][2];
     int   torus_cnt = 0;
-    if (!retro_mode && g_gpu3d.has_torus_wrap && use_hd_fog) {
+    if (!retro_mode && g_gpu3d.has_torus_wrap && use_hd_fog &&
+        g_gpu3d.torus_span_x > 0.1f && g_gpu3d.torus_span_z > 0.1f) {
         float sx = g_gpu3d.torus_span_x;
         float sz = g_gpu3d.torus_span_z;
         float hx = sx * 0.55f + (g_gpu3d.arena_active ? fabsf(g_gpu3d.arena_shift_x) : 0.0f);
         float hz = sz * 0.55f + (g_gpu3d.arena_active ? fabsf(g_gpu3d.arena_shift_z) : 0.0f);
-        for (int oz = -1; oz <= 1; oz++) {
-            for (int ox = -1; ox <= 1; ox++) {
+        int ring_x = (fog_scale > 1.01f) ? ((sx < 30.0f) ? 3 : 2) : 1;
+        int ring_z = (fog_scale > 1.01f) ? ((sz < 30.0f) ? 3 : 2) : 1;
+        for (int oz = -ring_z; oz <= ring_z; oz++) {
+            for (int ox = -ring_x; ox <= ring_x; ox++) {
                 if (ox == 0 && oz == 0) continue;
                 float fx = (float)ox * sx;
                 float fz = (float)oz * sz;
-                if (torus_copy_visible(vp_rows, fx, fz, hx, hz, z_near, z_far)) {
+                if (torus_cnt < 48 && torus_copy_visible(vp_rows, fx, fz, hx, hz, z_near, z_far)) {
                     torus_off[torus_cnt][0] = fx;
                     torus_off[torus_cnt][1] = fz;
                     torus_cnt++;

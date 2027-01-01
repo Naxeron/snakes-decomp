@@ -24,6 +24,7 @@ void    gl_renderer_get_proj_rect(int vp_w, int vp_h,
 bool    gl_widescreen_active(void);
 bool    gl_full_aspect_active(void);
 bool    gl_portrait_tall_active(void);
+float   gl_portrait_fog_scale(void);
 int32_t gl_widescreen_hud_shift(void);
 int32_t gl_portrait_hud_top_shift(void);
 int32_t gl_portrait_hud_bot_shift(void);
