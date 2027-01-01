@@ -1212,6 +1212,7 @@ int main(int argc, char **argv) {
         if (android_bridge_poll_open_options()) {
             menu_port_open_settings(&cpu);
         }
+        menu_port_poll_bridge(&cpu);
 
         /* Drain Android JNI bridge updates (touch keys, live HD toggles, viewport rect) */
         AndroidKeyEvent akev;

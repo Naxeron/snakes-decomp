@@ -1,11 +1,13 @@
 package com.snakesdecomp.android;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.hardware.input.InputManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
@@ -23,16 +25,25 @@ import android.widget.RelativeLayout;
 
 import org.libsdl.app.SDLActivity;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
- * Native SDL3 gameplay activity running in an isolated ":game" process so returning to setup
- * or relaunching always starts with clean C runtime state.
+ * Native SDL3 gameplay activity running in an isolated ":game" process so relaunching
+ * always starts with clean C runtime state.
  * Supports seamless Portrait <-> Landscape rotation, Snakes-styled multi-touch overlay,
- * Bluetooth/USB gamepads, gameplay haptics, Android Audio Focus, and bidirectional sync
- * with the native in-game Options menu.
+ * Bluetooth/USB gamepads, gameplay haptics, Android Audio Focus, bidirectional sync
+ * with the native in-game Options menu, and in-game SAF Game Files & Save Backups.
  */
 public final class SnakesGameActivity extends SDLActivity
         implements TouchOverlayView.Listener, InputManager.InputDeviceListener {
 
+    private static final int REQ_EXPORT_SAVES  = 4101;
+    private static final int REQ_IMPORT_SAVES  = 4102;
+    private static final int REQ_IMPORT_PKG    = 4103;
+    private static final int REQ_IMPORT_FOLDER = 4104;
+
+    private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private GamePrefs prefs;
     private TouchOverlayView touchOverlay;
     private InputManager inputManager;
@@ -43,6 +54,7 @@ public final class SnakesGameActivity extends SDLActivity
     private boolean nativePollActive = false;
     private boolean hasAudioFocus = false;
     private boolean activityResumed = false;
+    private volatile boolean fileIoBusy = false;
 
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
         switch (focusChange) {
@@ -86,9 +98,10 @@ public final class SnakesGameActivity extends SDLActivity
                         syncAudioFocus();
                     }
 
-                    if (SnakesNative.nativePollOpenFilesRequest()) {
-                        openGameFilesManager();
-                        return;
+                    int fileAct = SnakesNative.nativePollFileActionRequest();
+                    if (fileAct != SnakesNative.FILE_ACT_NONE) {
+                        handleNativeFileAction(fileAct);
+                        if (!nativePollActive) return;
                     }
                 } catch (UnsatisfiedLinkError ignored) {
                 }
@@ -131,6 +144,7 @@ public final class SnakesGameActivity extends SDLActivity
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
 
         pushTouchConfigToNative();
+        pushFilesStatusToNative(GameDataManager.getCompactStatusLine(this), SnakesNative.FILES_TONE_NORMAL, false);
 
         touchOverlay = new TouchOverlayView(this, this);
         RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
@@ -157,6 +171,14 @@ public final class SnakesGameActivity extends SDLActivity
         if (mBrokenLibraries || prefs == null) return;
         try {
             prefs.pushTouchToNative();
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void pushFilesStatusToNative(String status, int tone, boolean reloadSaves) {
+        if (mBrokenLibraries || status == null) return;
+        try {
+            SnakesNative.nativeSetFilesStatus(status, tone, reloadSaves);
         } catch (UnsatisfiedLinkError ignored) {
         }
     }
@@ -281,7 +303,130 @@ public final class SnakesGameActivity extends SDLActivity
         Choreographer.getInstance().removeFrameCallback(nativePollCallback);
     }
 
-    private void openGameFilesManager() {
+    private void handleNativeFileAction(int act) {
+        if (fileIoBusy) return;
+        if (touchOverlay != null) {
+            touchOverlay.releaseAllTrackedKeys();
+        }
+        try {
+            switch (act) {
+                case SnakesNative.FILE_ACT_EXPORT_SAVES: {
+                    if (!GameDataManager.hasSaveFiles(this)) {
+                        pushFilesStatusToNative("No save files yet", SnakesNative.FILES_TONE_ERROR, false);
+                        return;
+                    }
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("application/zip");
+                    intent.putExtra(Intent.EXTRA_TITLE, "snakes-saves-backup.zip");
+                    startActivityForResult(intent, REQ_EXPORT_SAVES);
+                    break;
+                }
+                case SnakesNative.FILE_ACT_IMPORT_SAVES: {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/octet-stream", "*/*" });
+                    startActivityForResult(intent, REQ_IMPORT_SAVES);
+                    break;
+                }
+                case SnakesNative.FILE_ACT_IMPORT_PKG: {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    startActivityForResult(intent, REQ_IMPORT_PKG);
+                    break;
+                }
+                case SnakesNative.FILE_ACT_IMPORT_FOLDER: {
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    startActivityForResult(intent, REQ_IMPORT_FOLDER);
+                    break;
+                }
+                case SnakesNative.FILE_ACT_REMOVE_FILES: {
+                    fileIoBusy = true;
+                    pushFilesStatusToNative("Removing files...", SnakesNative.FILES_TONE_NORMAL, false);
+                    ioExec.execute(() -> {
+                        GameDataManager.clearGameData(SnakesGameActivity.this);
+                        runOnUiThread(() -> {
+                            fileIoBusy = false;
+                            relaunchViaLauncher(false);
+                        });
+                    });
+                    break;
+                }
+                default:
+                    break;
+            }
+        } catch (ActivityNotFoundException e) {
+            pushFilesStatusToNative("No file picker found", SnakesNative.FILES_TONE_ERROR, false);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQ_EXPORT_SAVES
+                && requestCode != REQ_IMPORT_SAVES
+                && requestCode != REQ_IMPORT_PKG
+                && requestCode != REQ_IMPORT_FOLDER) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            pushFilesStatusToNative(GameDataManager.getCompactStatusLine(this), SnakesNative.FILES_TONE_NORMAL, false);
+            return;
+        }
+        final Uri uri = data.getData();
+        fileIoBusy = true;
+
+        if (requestCode == REQ_EXPORT_SAVES) {
+            pushFilesStatusToNative("Exporting saves...", SnakesNative.FILES_TONE_NORMAL, false);
+            ioExec.execute(() -> {
+                GameDataManager.ImportResult res = GameDataManager.exportSavesZip(SnakesGameActivity.this, uri);
+                runOnUiThread(() -> {
+                    fileIoBusy = false;
+                    if (res.ok) {
+                        String msg = "Exported " + res.importedCount + (res.importedCount == 1 ? " save!" : " saves!");
+                        pushFilesStatusToNative(msg, SnakesNative.FILES_TONE_OK, false);
+                    } else {
+                        pushFilesStatusToNative("Export failed", SnakesNative.FILES_TONE_ERROR, false);
+                    }
+                });
+            });
+        } else if (requestCode == REQ_IMPORT_SAVES) {
+            pushFilesStatusToNative("Restoring saves...", SnakesNative.FILES_TONE_NORMAL, false);
+            ioExec.execute(() -> {
+                GameDataManager.ImportResult res = GameDataManager.importSavesZip(SnakesGameActivity.this, uri);
+                runOnUiThread(() -> {
+                    fileIoBusy = false;
+                    if (res.ok) {
+                        String msg = "Restored " + res.importedCount + (res.importedCount == 1 ? " save!" : " saves!");
+                        pushFilesStatusToNative(msg, SnakesNative.FILES_TONE_OK, true);
+                    } else {
+                        pushFilesStatusToNative("No saves found in ZIP", SnakesNative.FILES_TONE_ERROR, false);
+                    }
+                });
+            });
+        } else if (requestCode == REQ_IMPORT_PKG || requestCode == REQ_IMPORT_FOLDER) {
+            pushFilesStatusToNative("Importing files...", SnakesNative.FILES_TONE_NORMAL, false);
+            final boolean isFolder = (requestCode == REQ_IMPORT_FOLDER);
+            ioExec.execute(() -> {
+                GameDataManager.ImportResult res = isFolder
+                        ? GameDataManager.importFolder(SnakesGameActivity.this, uri)
+                        : GameDataManager.importPackage(SnakesGameActivity.this, uri);
+                runOnUiThread(() -> {
+                    fileIoBusy = false;
+                    if (res.ok) {
+                        pushFilesStatusToNative("Reloading Snakes...", SnakesNative.FILES_TONE_OK, false);
+                        relaunchViaLauncher(true);
+                    } else {
+                        pushFilesStatusToNative("Invalid Snakes files", SnakesNative.FILES_TONE_ERROR, false);
+                    }
+                });
+            });
+        }
+    }
+
+    private void relaunchViaLauncher(boolean autoRelaunchGame) {
         stopNativePolling();
         if (!mBrokenLibraries) {
             try {
@@ -290,9 +435,8 @@ public final class SnakesGameActivity extends SDLActivity
             }
         }
         Intent intent = new Intent(this, LauncherActivity.class);
-        intent.putExtra(LauncherActivity.EXTRA_STAY_IN_SETUP, true);
-        intent.putExtra(LauncherActivity.EXTRA_INITIAL_PAGE, "files");
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        intent.putExtra(LauncherActivity.EXTRA_RELAUNCH_GAME, autoRelaunchGame);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);
         finish();
     }
@@ -390,6 +534,7 @@ public final class SnakesGameActivity extends SDLActivity
         activityResumed = false;
         abandonAudioFocus();
         stopNativePolling();
+        ioExec.shutdownNow();
         if (!mBrokenLibraries) {
             try {
                 SnakesNative.nativeSetSettingsPaused(false);

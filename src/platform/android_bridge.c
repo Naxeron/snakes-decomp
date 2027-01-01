@@ -25,7 +25,11 @@ static AndroidTouchConfig s_touch_cfg = {
 };
 
 static bool s_open_options_req = false;
-static bool s_open_files_req = false;
+static int  s_file_action_req = ANDROID_FILE_ACT_NONE;
+static char s_files_status[64] = "Game Files Ready";
+static int  s_files_status_tone = ANDROID_FILES_TONE_NORMAL;
+static bool s_files_status_dirty = false;
+static bool s_reload_saves_req = false;
 static bool s_saved_prefs_dirty = false;
 static int  s_saved_prefs[32];
 
@@ -47,12 +51,13 @@ void android_bridge_init(void) {
     s_quit_req = false;
     s_settings_paused = false;
     s_open_options_req = false;
-    s_open_files_req = false;
+    s_file_action_req = ANDROID_FILE_ACT_NONE;
+    s_reload_saves_req = false;
     s_saved_prefs_dirty = false;
     s_gamepad_count = 0;
     s_runtime_flags = 0;
     s_pending_haptic = 0;
-    /* Keep any initial viewport/config/controls/touch/audio-focus pushed by Java before SDL_main started */
+    /* Keep any initial viewport/config/controls/touch/files-status/audio-focus pushed by Java before SDL_main started */
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -62,7 +67,8 @@ void android_bridge_shutdown(void) {
     s_key_tail = 0;
     s_settings_paused = false;
     s_open_options_req = false;
-    s_open_files_req = false;
+    s_file_action_req = ANDROID_FILE_ACT_NONE;
+    s_reload_saves_req = false;
     s_saved_prefs_dirty = false;
     s_audio_focus_paused = false;
     s_audio_focus_duck = 1.0f;
@@ -414,10 +420,38 @@ void android_bridge_notify_prefs_changed(const struct PortConfig *cfg, const And
     pthread_mutex_unlock(&s_lock);
 }
 
-void android_bridge_request_open_files(void) {
+void android_bridge_request_file_action(int action) {
     pthread_mutex_lock(&s_lock);
-    s_open_files_req = true;
+    s_file_action_req = action;
     pthread_mutex_unlock(&s_lock);
+}
+
+void android_bridge_get_files_status(char *out_buf, size_t buf_sz, int *out_tone) {
+    pthread_mutex_lock(&s_lock);
+    if (out_buf && buf_sz > 0) {
+        size_t n = strlen(s_files_status);
+        if (n >= buf_sz) n = buf_sz - 1;
+        memcpy(out_buf, s_files_status, n);
+        out_buf[n] = '\0';
+    }
+    if (out_tone) *out_tone = s_files_status_tone;
+    pthread_mutex_unlock(&s_lock);
+}
+
+bool android_bridge_poll_files_status_dirty(void) {
+    pthread_mutex_lock(&s_lock);
+    bool d = s_files_status_dirty;
+    s_files_status_dirty = false;
+    pthread_mutex_unlock(&s_lock);
+    return d;
+}
+
+bool android_bridge_poll_reload_saves(void) {
+    pthread_mutex_lock(&s_lock);
+    bool r = s_reload_saves_req;
+    s_reload_saves_req = false;
+    pthread_mutex_unlock(&s_lock);
+    return r;
 }
 
 JNIEXPORT void JNICALL
@@ -475,16 +509,46 @@ Java_com_snakesdecomp_android_SnakesNative_nativePollSavedPrefs(
     return arr;
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativePollOpenFilesRequest(
+JNIEXPORT jint JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativePollFileActionRequest(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
     pthread_mutex_lock(&s_lock);
-    bool req = s_open_files_req;
-    s_open_files_req = false;
+    int act = s_file_action_req;
+    s_file_action_req = ANDROID_FILE_ACT_NONE;
     pthread_mutex_unlock(&s_lock);
-    return req ? JNI_TRUE : JNI_FALSE;
+    return (jint)act;
+}
+
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetFilesStatus(
+        JNIEnv *env, jclass clazz, jstring status, jint tone, jboolean reload_saves) {
+    (void)clazz;
+    const char *utf = NULL;
+    if (status != NULL) {
+        utf = (*env)->GetStringUTFChars(env, status, NULL);
+    }
+    int t = (int)tone;
+    if (t < ANDROID_FILES_TONE_NORMAL || t > ANDROID_FILES_TONE_ERROR) {
+        t = ANDROID_FILES_TONE_NORMAL;
+    }
+    pthread_mutex_lock(&s_lock);
+    if (utf != NULL) {
+        size_t n = strlen(utf);
+        if (n >= sizeof(s_files_status)) n = sizeof(s_files_status) - 1;
+        memcpy(s_files_status, utf, n);
+        s_files_status[n] = '\0';
+    }
+    s_files_status_tone = t;
+    s_files_status_dirty = true;
+    if (reload_saves == JNI_TRUE) {
+        s_reload_saves_req = true;
+    }
+    pthread_mutex_unlock(&s_lock);
+    if (utf != NULL) {
+        (*env)->ReleaseStringUTFChars(env, status, utf);
+    }
 }
 
 #endif /* __ANDROID__ */

@@ -167,10 +167,8 @@ public final class TouchOverlayView extends View {
     private final Paint subTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path arrowPath = new Path();
+    private final Path polyPath = new Path();
     private final RectF tmpRect = new RectF();
-
-    private float lastDeckTop = -1f;
-    private int lastDeckH = -1;
 
     private final Runnable runtimePollTask = new Runnable() {
         @Override
@@ -194,35 +192,37 @@ public final class TouchOverlayView extends View {
         this.listener = listener;
         this.density = context.getResources().getDisplayMetrics().density;
 
+        // Exact Snakes CRenderer3D palette: Profile-B crimson (#771111/#FFBBBB),
+        // Profile-A cobalt (#110066/#AAAAFF), and emerald pickup crystal (#0C4628/#66FFAA)
         btnBoost = new ButtonSpec(ControlId.BTN_BOOST, "BOOST", "5",
                 SnakesNative.SCAN_BOOST, SnakesNative.KEY_BOOST, true,
-                Color.rgb(228, 72, 88), Color.rgb(32, 11, 20));
+                SnakesUi.CRIMSON_RIM, SnakesUi.CRIMSON_FILL);
         btnOk = new ButtonSpec(ControlId.BTN_OK, "OK", null,
                 SnakesNative.SCAN_SELECT, SnakesNative.KEY_SELECT, true,
-                SnakesUi.HEX_OUTLINE_ACTIVE, Color.rgb(19, 16, 84));
+                SnakesUi.HEX_OUTLINE_ACTIVE, SnakesUi.HEX_FILL);
         btnAct = new ButtonSpec(ControlId.BTN_ACT, "ITEM", "7",
                 SnakesNative.SCAN_SECONDARY, SnakesNative.KEY_SECONDARY, true,
-                SnakesUi.ACCENT_CYAN, Color.rgb(11, 26, 46));
+                SnakesUi.ACCENT_GREEN, Color.rgb(12, 70, 40));
 
         btnCam = new ButtonSpec(ControlId.BTN_CAM, "Cam", null,
                 SnakesNative.SCAN_CAMERA, SnakesNative.KEY_CAMERA, false,
-                SnakesUi.HEX_OUTLINE_ACTIVE, Color.rgb(16, 17, 46));
+                SnakesUi.HEX_OUTLINE_ACTIVE, SnakesUi.HEX_FILL);
         btnBrake = new ButtonSpec(ControlId.BTN_BRAKE, "Brk", null,
                 SnakesNative.SCAN_BRAKE, SnakesNative.KEY_BRAKE, false,
-                Color.rgb(224, 152, 74), Color.rgb(30, 19, 12));
+                SnakesUi.CRIMSON_RIM, Color.rgb(74, 18, 28));
         btnSharp = new ButtonSpec(ControlId.BTN_SHARP, "HEX", "2",
                 SnakesNative.SCAN_SHARP, SnakesNative.KEY_SHARP, true,
-                Color.rgb(142, 150, 255), Color.rgb(20, 18, 56));
+                SnakesUi.ACCENT_CYAN, SnakesUi.HEX_FILL);
 
         btnSoftL = new ButtonSpec(ControlId.BTN_SOFT_L, "Menu", null,
                 SnakesNative.SCAN_SOFT_L, SnakesNative.KEY_SOFT_L, false,
-                SnakesUi.HEX_OUTLINE_ACTIVE, Color.rgb(15, 16, 42));
+                SnakesUi.HEX_OUTLINE_ACTIVE, SnakesUi.HEX_FILL);
         btnSoftR = new ButtonSpec(ControlId.BTN_SOFT_R, "Pause", null,
                 SnakesNative.SCAN_SOFT_R, SnakesNative.KEY_SOFT_R, false,
-                SnakesUi.HEX_OUTLINE_ACTIVE, Color.rgb(15, 16, 42));
+                SnakesUi.HEX_OUTLINE_ACTIVE, SnakesUi.HEX_FILL);
         btnSettings = new ButtonSpec(ControlId.BTN_SETTINGS, "", null,
                 0, 0, false,
-                SnakesUi.HEX_OUTLINE_ACTIVE, Color.rgb(15, 16, 42));
+                SnakesUi.HEX_OUTLINE_ACTIVE, SnakesUi.HEX_FILL);
 
         buttons.add(btnBoost);
         buttons.add(btnOk);
@@ -234,19 +234,23 @@ public final class TouchOverlayView extends View {
         buttons.add(btnSoftR);
         buttons.add(btnSettings);
 
+        deckBgPaint.setStyle(Paint.Style.FILL);
+        deckBgPaint.setColor(SnakesUi.BG_BLACK);
+
         hairlinePaint.setStyle(Paint.Style.STROKE);
         hairlinePaint.setStrokeWidth(dp(1.0f));
 
         fillPaint.setStyle(Paint.Style.FILL);
         strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeJoin(Paint.Join.MITER);
 
         iconPaint.setStyle(Paint.Style.STROKE);
         iconPaint.setStrokeCap(Paint.Cap.ROUND);
         iconPaint.setStrokeJoin(Paint.Join.ROUND);
 
-        textPaint.setTypeface(SnakesUi.mediumTypeface());
+        textPaint.setTypeface(SnakesUi.boldTypeface());
         textPaint.setTextAlign(Paint.Align.CENTER);
-        textPaint.setLetterSpacing(0.04f);
+        textPaint.setLetterSpacing(0.03f);
 
         subTextPaint.setTypeface(SnakesUi.mediumTypeface());
         subTextPaint.setTextAlign(Paint.Align.CENTER);
@@ -470,7 +474,7 @@ public final class TouchOverlayView extends View {
 
                 // Top utility strip inside deck
                 float padX = Math.max(dp(14), Math.max(insetLeft, insetRight) + dp(8));
-                float pillH = dp(31);
+                float pillH = dp(30);
                 float pillY = deckTopY + dp(12);
                 float stripW = Math.max(dp(200), w - padX * 2f);
 
@@ -482,7 +486,7 @@ public final class TouchOverlayView extends View {
                     btnCam.visible = true;
                     btnBrake.visible = true;
                     float gapU = dp(6);
-                    float gearW = dp(36);
+                    float gearW = dp(38);
                     float rem = stripW - gearW - gapU * 4f;
                     float menuW = Math.max(dp(50), rem * 0.255f);
                     float pauseW = Math.max(dp(58), rem * 0.285f);
@@ -608,10 +612,11 @@ public final class TouchOverlayView extends View {
                 }
             } else {
                 deckTopY = h;
-                float gearSz = dp(34);
+                float gearW = dp(40);
+                float gearH = dp(28);
                 float right = w - insetRight - dp(12);
                 float top = insetTop + dp(10);
-                btnSettings.rect.set(right - gearSz, top, right, top + gearSz);
+                btnSettings.rect.set(right - gearW, top, right, top + gearH);
             }
         } else {
             // Landscape: edge-to-edge widescreen 3D viewport
@@ -625,7 +630,7 @@ public final class TouchOverlayView extends View {
             if (controlsVisible && !isLandscapeDirectMenuTouch()) {
                 float pillH = dp(30);
                 float softW = dp(78);
-                float gearW = dp(36);
+                float gearW = dp(40);
                 float extraW = dp(56);
 
                 btnSoftL.visible = true;
@@ -703,7 +708,7 @@ public final class TouchOverlayView extends View {
                         btnSharp.radius = hexR;
                     }
                 } else {
-                    // Classic D-pad + circular action cluster
+                    // Classic D-pad + hexagonal action cluster
                     dpadR = Math.min(dp(66) * scale, Math.min(h * 0.26f, w * 0.135f));
                     dpadCx = leftEdge + dpadR + dp(4);
                     dpadCy = bottomEdge - dpadR - dp(4);
@@ -744,8 +749,9 @@ public final class TouchOverlayView extends View {
                     }
                 }
             } else {
-                float gearSz = dp(34);
-                btnSettings.rect.set(rightEdge - gearSz, topEdge, rightEdge, topEdge + gearSz);
+                float gearW = dp(40);
+                float gearH = dp(28);
+                btnSettings.rect.set(rightEdge - gearW, topEdge, rightEdge, topEdge + gearH);
             }
         }
 
@@ -1124,24 +1130,28 @@ public final class TouchOverlayView extends View {
         if (w <= 0 || h <= 0) return;
 
         if (!controlsVisible || isLandscapeDirectMenuTouch()) {
-            drawPillButton(canvas, btnSettings, isPointerOn(ControlId.BTN_SETTINGS), false, 130);
+            drawPillButton(canvas, btnSettings, isPointerOn(ControlId.BTN_SETTINGS), false, 145);
             return;
         }
 
         boolean solidDeck = isPortrait;
         if (isPortrait) {
-            if (lastDeckTop != deckTopY || lastDeckH != h) {
-                lastDeckTop = deckTopY;
-                lastDeckH = h;
-                deckBgPaint.setShader(new LinearGradient(
-                        0f, deckTopY, 0f, h,
-                        new int[] { Color.rgb(7, 8, 22), Color.rgb(0, 0, 0) },
-                        null, Shader.TileMode.CLAMP));
-            }
+            // Pitch-black seamless deck matching Snakes' native #000000 viewport
             canvas.drawRect(0f, deckTopY, w, h, deckBgPaint);
 
-            hairlinePaint.setColor(Color.rgb(44, 50, 140));
+            // Subtle Snakes horizontal cobalt rail separating game screen from touch deck
+            fillPaint.setColor(SnakesUi.HEX_FILL);
+            canvas.drawRect(0f, deckTopY, w, deckTopY + dp(2.5f), fillPaint);
+            hairlinePaint.setColor(SnakesUi.HEX_OUTLINE_SUBTLE);
             canvas.drawLine(0f, deckTopY, w, deckTopY, hairlinePaint);
+
+            // Authentic edge-to-edge Snakes horizontal rail threading through the utility strip
+            if (btnSettings.visible && btnSettings.rect.height() > 0f) {
+                float railCy = btnSettings.rect.centerY();
+                float railHalf = dp(2.2f);
+                fillPaint.setColor(SnakesUi.HEX_FILL);
+                canvas.drawRect(0f, railCy - railHalf, w, railCy + railHalf, fillPaint);
+            }
         }
 
         if (GamePrefs.LAYOUT_SWIPE.equals(effectiveLayout())) {
@@ -1170,11 +1180,44 @@ public final class TouchOverlayView extends View {
         }
     }
 
+    private void buildChamferRectPath(Path out, RectF r, float chamfer) {
+        float c = Math.min(chamfer, Math.min(r.width() * 0.28f, r.height() * 0.28f));
+        out.reset();
+        out.moveTo(r.left + c, r.top);
+        out.lineTo(r.right - c, r.top);
+        out.lineTo(r.right, r.top + c);
+        out.lineTo(r.right, r.bottom - c);
+        out.lineTo(r.right - c, r.bottom);
+        out.lineTo(r.left + c, r.bottom);
+        out.lineTo(r.left, r.bottom - c);
+        out.lineTo(r.left, r.top + c);
+        out.close();
+    }
+
+    private void buildRegularPolyPath(Path out, float cx, float cy, float radius, int sides, float startDeg) {
+        out.reset();
+        for (int i = 0; i < sides; i++) {
+            double rad = Math.toRadians(startDeg + (360.0 / sides) * i);
+            float px = cx + (float) (Math.cos(rad) * radius);
+            float py = cy + (float) (Math.sin(rad) * radius);
+            if (i == 0) out.moveTo(px, py);
+            else        out.lineTo(px, py);
+        }
+        out.close();
+    }
+
+    private static int blendPressFlash(int baseFill, int alpha) {
+        // Mirrors Snakes' lerp_rgb444_white(bg_col, fade) click flash
+        int r = Math.min(255, (Color.red(baseFill) + 170) / 2);
+        int g = Math.min(255, (Color.green(baseFill) + 170) / 2);
+        int b = Math.min(255, (Color.blue(baseFill) + 235) / 2);
+        return Color.argb(alpha, r, g, b);
+    }
+
     private void drawViewportGestureHints(Canvas canvas, int w, int h) {
         float vpH = isPortrait ? deckTopY : h;
         if (vpH <= dp(40)) return;
 
-        // Subtle side chevron cues (and crisp directional pulse when tapped/swiped)
         boolean flashActive = (gestureFlashScan != 0 && SystemClock.uptimeMillis() < gestureFlashUntilMs);
         float edgeY = vpH * 0.5f;
         float margin = Math.max(dp(14), Math.max(insetLeft, insetRight) + dp(10));
@@ -1185,21 +1228,21 @@ public final class TouchOverlayView extends View {
 
             if (flashL) {
                 glowPaint.setShader(new LinearGradient(0f, 0f, w * 0.16f, 0f,
-                        Color.argb(72, 108, 120, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+                        Color.argb(72, 170, 170, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP));
                 canvas.drawRect(0f, 0f, w * 0.16f, vpH, glowPaint);
                 glowPaint.setShader(null);
             }
             if (flashR) {
                 glowPaint.setShader(new LinearGradient(w, 0f, w * 0.84f, 0f,
-                        Color.argb(72, 108, 120, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+                        Color.argb(72, 170, 170, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP));
                 canvas.drawRect(w * 0.84f, 0f, w, vpH, glowPaint);
                 glowPaint.setShader(null);
             }
 
             drawChevron(canvas, margin + dp(6), edgeY, dp(7.5f), -90f,
-                    flashL ? Color.argb(235, 255, 255, 255) : Color.argb(46, 174, 182, 245));
+                    flashL ? Color.argb(240, 255, 255, 255) : Color.argb(54, 170, 170, 255));
             drawChevron(canvas, w - margin - dp(6), edgeY, dp(7.5f), 90f,
-                    flashR ? Color.argb(235, 255, 255, 255) : Color.argb(46, 174, 182, 245));
+                    flashR ? Color.argb(240, 255, 255, 255) : Color.argb(54, 170, 170, 255));
         } else if (flashActive) {
             float cx = w * 0.5f;
             float cy = vpH * 0.5f;
@@ -1208,7 +1251,7 @@ public final class TouchOverlayView extends View {
             else if (gestureFlashScan == SnakesNative.SCAN_RIGHT) { cx = w - margin - dp(18); deg = 90f; }
             else if (gestureFlashScan == SnakesNative.SCAN_UP)    { cy = insetTop + dp(34); deg = 0f; }
             else if (gestureFlashScan == SnakesNative.SCAN_DOWN)  { cy = vpH - dp(26); deg = 180f; }
-            drawChevron(canvas, cx, cy, dp(10f), deg, Color.argb(225, 226, 232, 255));
+            drawChevron(canvas, cx, cy, dp(10f), deg, Color.argb(235, 170, 170, 255));
         }
     }
 
@@ -1219,45 +1262,50 @@ public final class TouchOverlayView extends View {
         canvas.rotate(deg);
         arrowPath.reset();
         arrowPath.moveTo(0f, -sz);
-        arrowPath.lineTo(sz * 0.92f, sz * 0.62f);
-        arrowPath.lineTo(-sz * 0.92f, sz * 0.62f);
+        arrowPath.lineTo(sz * 0.90f, sz * 0.64f);
+        arrowPath.lineTo(-sz * 0.90f, sz * 0.64f);
         arrowPath.close();
         canvas.drawPath(arrowPath, fillPaint);
         canvas.restore();
     }
 
     private void drawSteerPad(Canvas canvas, RectF rect, boolean isLeft, boolean pressed, boolean solidDeck) {
-        float rad = dp(16f);
-        if (pressed) {
-            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 235 : 195, solidDeck), 30, 26, 138));
-            strokePaint.setColor(Color.argb(alphaScaled(255, solidDeck), 206, 212, 255));
-        } else {
-            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 235 : 120, solidDeck), 12, 13, 36));
-            strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 175 : 140, solidDeck), 64, 72, 168));
-        }
-        strokePaint.setStrokeWidth(dp(pressed ? 1.8f : 1.2f));
-        canvas.drawRoundRect(rect, rad, rad, fillPaint);
-        canvas.drawRoundRect(rect, rad, rad, strokePaint);
+        float chamfer = dp(13f);
+        buildChamferRectPath(polyPath, rect, chamfer);
 
         if (pressed) {
-            float gr = Math.min(rect.width(), rect.height()) * 0.55f;
-            glowPaint.setShader(new RadialGradient(
-                    rect.centerX(), rect.centerY(), gr,
-                    new int[] { Color.argb(alphaScaled(150, solidDeck), 106, 118, 255), Color.TRANSPARENT },
-                    null, Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(rect, rad, rad, glowPaint);
-            glowPaint.setShader(null);
+            fillPaint.setColor(blendPressFlash(SnakesUi.HEX_FILL, alphaScaled(solidDeck ? 245 : 210, solidDeck)));
+            strokePaint.setColor(Color.argb(alphaScaled(255, solidDeck), 255, 255, 255));
+        } else {
+            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 240 : 125, solidDeck), 17, 0, 102));
+            strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 210 : 155, solidDeck), 68, 68, 136));
+        }
+        strokePaint.setStrokeWidth(dp(pressed ? 1.8f : 1.2f));
+        canvas.drawPath(polyPath, fillPaint);
+        canvas.drawPath(polyPath, strokePaint);
+
+        // Subtle Snakes horizontal side-rail accent along outer edge
+        float railY = rect.centerY();
+        float railH = dp(2.0f);
+        float railW = dp(10f);
+        fillPaint.setColor(pressed
+                ? Color.argb(alphaScaled(240, solidDeck), 255, 255, 255)
+                : Color.argb(alphaScaled(solidDeck ? 150 : 115, solidDeck), 102, 102, 178));
+        if (isLeft) {
+            canvas.drawRect(rect.left + dp(2), railY - railH, rect.left + railW, railY + railH, fillPaint);
+        } else {
+            canvas.drawRect(rect.right - railW, railY - railH, rect.right - dp(2), railY + railH, fillPaint);
         }
 
         float chevSz = Math.min(dp(14f), Math.min(rect.width(), rect.height()) * 0.16f);
         int chevCol = pressed
                 ? SnakesUi.TEXT_WHITE
-                : Color.argb(alphaScaled(solidDeck ? 215 : 195, solidDeck), 184, 192, 248);
+                : Color.argb(alphaScaled(solidDeck ? 240 : 210, solidDeck), 170, 170, 255);
         drawChevron(canvas, rect.centerX(), rect.centerY() - dp(7f), chevSz, isLeft ? -90f : 90f, chevCol);
 
         subTextPaint.setColor(pressed
                 ? SnakesUi.TEXT_WHITE
-                : Color.argb(alphaScaled(solidDeck ? 160 : 145, solidDeck), 160, 168, 224));
+                : Color.argb(alphaScaled(solidDeck ? 215 : 185, solidDeck), 170, 170, 255));
         subTextPaint.setTextSize(dp(11.5f));
         Paint.FontMetrics fm = subTextPaint.getFontMetrics();
         float lblY = rect.centerY() + dp(16f) - (fm.ascent + fm.descent) * 0.5f;
@@ -1265,32 +1313,31 @@ public final class TouchOverlayView extends View {
     }
 
     private void drawWideActionPill(Canvas canvas, ButtonSpec b, boolean pressed, boolean solidDeck) {
+        SnakesUi.buildMenuHexPath(polyPath, b.rect.left, b.rect.top, b.rect.right, b.rect.bottom,
+                false, getWidth(), density);
+
         int ar = Color.red(b.accentColor);
         int ag = Color.green(b.accentColor);
         int ab = Color.blue(b.accentColor);
         int fr = Color.red(b.baseFill);
         int fg = Color.green(b.baseFill);
         int fb = Color.blue(b.baseFill);
-        float rad = dp(12f);
 
         if (pressed) {
-            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 225 : 195, solidDeck),
-                    Math.min(255, (fr + ar) / 2),
-                    Math.min(255, (fg + ag) / 2),
-                    Math.min(255, (fb + ab) / 2)));
+            fillPaint.setColor(blendPressFlash(b.baseFill, alphaScaled(solidDeck ? 240 : 215, solidDeck)));
+            strokePaint.setColor(Color.argb(alphaScaled(255, solidDeck), 255, 255, 255));
         } else {
-            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 235 : 130, solidDeck), fr, fg, fb));
+            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 240 : 138, solidDeck), fr, fg, fb));
+            strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 195 : 165, solidDeck), ar, ag, ab));
         }
-        canvas.drawRoundRect(b.rect, rad, rad, fillPaint);
-
         strokePaint.setStrokeWidth(dp(pressed ? 1.7f : 1.15f));
-        strokePaint.setColor(Color.argb(alphaScaled(pressed ? 255 : (solidDeck ? 195 : 165), solidDeck), ar, ag, ab));
-        canvas.drawRoundRect(b.rect, rad, rad, strokePaint);
+        canvas.drawPath(polyPath, fillPaint);
+        canvas.drawPath(polyPath, strokePaint);
 
-        int textAlpha = alphaScaled(pressed ? 255 : (solidDeck ? 235 : 210), solidDeck);
+        int textAlpha = alphaScaled(pressed ? 255 : (solidDeck ? 245 : 220), solidDeck);
         textPaint.setColor(pressed
                 ? Color.argb(textAlpha, 255, 255, 255)
-                : Color.argb(textAlpha, Math.min(255, ar + 50), Math.min(255, ag + 50), Math.min(255, ab + 50)));
+                : Color.argb(textAlpha, ar, ag, ab));
         textPaint.setTextSize(dp(12.5f));
         Paint.FontMetrics fm = textPaint.getFontMetrics();
         float mainY = b.rect.centerY() - (fm.ascent + fm.descent) * 0.5f;
@@ -1300,38 +1347,53 @@ public final class TouchOverlayView extends View {
     private void drawDpad(Canvas canvas, boolean solidDeck) {
         if (dpadR <= 0f) return;
 
-        // Clean circular matte housing
-        fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 240 : 120, solidDeck), 10, 11, 28));
-        canvas.drawCircle(dpadCx, dpadCy, dpadR, fillPaint);
+        // Crisp 8-sided (octagonal) faceted Snakes cyber housing matching the circular touch zone
+        buildRegularPolyPath(polyPath, dpadCx, dpadCy, dpadR * 1.03f, 8, 22.5f);
+        fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 245 : 125, solidDeck), 7, 4, 34));
+        canvas.drawPath(polyPath, fillPaint);
 
-        strokePaint.setStrokeWidth(dp(1.2f));
-        strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 170 : 135, solidDeck), 56, 62, 148));
-        canvas.drawCircle(dpadCx, dpadCy, dpadR, strokePaint);
+        strokePaint.setStrokeWidth(dp(1.25f));
+        strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 210 : 155, solidDeck), 68, 68, 136));
+        canvas.drawPath(polyPath, strokePaint);
 
-        // Clean soft-rounded directional cross
-        float armW = dpadR * 0.44f;
+        // Sharp Snakes directional cross in exact #110066 cobalt with chamfered tips
+        float armW = dpadR * 0.42f;
         float armLen = dpadR * 0.80f;
-        float cornerR = dp(7f);
-        fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 245 : 145, solidDeck), 18, 19, 54));
+        float tipC = dp(5.0f);
+        fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 245 : 155, solidDeck), 17, 0, 102));
+        strokePaint.setStrokeWidth(dp(1.0f));
+        strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 165 : 125, solidDeck), 84, 84, 170));
+
         tmpRect.set(dpadCx - armW * 0.5f, dpadCy - armLen, dpadCx + armW * 0.5f, dpadCy + armLen);
-        canvas.drawRoundRect(tmpRect, cornerR, cornerR, fillPaint);
+        buildChamferRectPath(polyPath, tmpRect, tipC);
+        canvas.drawPath(polyPath, fillPaint);
+        canvas.drawPath(polyPath, strokePaint);
+
         tmpRect.set(dpadCx - armLen, dpadCy - armW * 0.5f, dpadCx + armLen, dpadCy + armW * 0.5f);
-        canvas.drawRoundRect(tmpRect, cornerR, cornerR, fillPaint);
+        buildChamferRectPath(polyPath, tmpRect, tipC);
+        canvas.drawPath(polyPath, fillPaint);
+        canvas.drawPath(polyPath, strokePaint);
+
+        // Clean inner center junction fill so cross seams disappear cleanly
+        float innerHalf = armW * 0.5f - dp(0.6f);
+        canvas.drawRect(dpadCx - innerHalf, dpadCy - innerHalf, dpadCx + innerHalf, dpadCy + innerHalf, fillPaint);
 
         boolean dimVert = isSmartWideDpadActive();
 
-        // Active directional highlight glow
-        drawDpadDirection(canvas, SnakesNative.SCAN_UP,    dpadCx, dpadCy - dpadR * 0.54f, 0f, solidDeck, dimVert);
-        drawDpadDirection(canvas, SnakesNative.SCAN_DOWN,  dpadCx, dpadCy + dpadR * 0.54f, 180f, solidDeck, dimVert);
-        drawDpadDirection(canvas, SnakesNative.SCAN_LEFT,  dpadCx - dpadR * 0.54f, dpadCy, -90f, solidDeck, false);
-        drawDpadDirection(canvas, SnakesNative.SCAN_RIGHT, dpadCx + dpadR * 0.54f, dpadCy, 90f, solidDeck, false);
+        // Active directional highlight glow + Snakes geometric chevrons
+        drawDpadDirection(canvas, SnakesNative.SCAN_UP,    dpadCx, dpadCy - dpadR * 0.55f, 0f, solidDeck, dimVert);
+        drawDpadDirection(canvas, SnakesNative.SCAN_DOWN,  dpadCx, dpadCy + dpadR * 0.55f, 180f, solidDeck, dimVert);
+        drawDpadDirection(canvas, SnakesNative.SCAN_LEFT,  dpadCx - dpadR * 0.55f, dpadCy, -90f, solidDeck, false);
+        drawDpadDirection(canvas, SnakesNative.SCAN_RIGHT, dpadCx + dpadR * 0.55f, dpadCy, 90f, solidDeck, false);
 
-        // Subtle recessed center thumb well
-        fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 245 : 150, solidDeck), 11, 12, 34));
-        canvas.drawCircle(dpadCx, dpadCy, dpadR * 0.16f, fillPaint);
-        strokePaint.setStrokeWidth(dp(0.9f));
-        strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 110 : 85, solidDeck), 80, 88, 182));
-        canvas.drawCircle(dpadCx, dpadCy, dpadR * 0.16f, strokePaint);
+        // Faceted diamond thumb center well (Snakes geometric motif)
+        float wellR = dpadR * 0.165f;
+        buildRegularPolyPath(polyPath, dpadCx, dpadCy, wellR, 4, 0f);
+        fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 245 : 155, solidDeck), 7, 4, 34));
+        canvas.drawPath(polyPath, fillPaint);
+        strokePaint.setStrokeWidth(dp(1.0f));
+        strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 150 : 110, solidDeck), 102, 102, 178));
+        canvas.drawPath(polyPath, strokePaint);
     }
 
     private void drawDpadDirection(Canvas canvas, int scan, float cx, float cy, float deg,
@@ -1342,7 +1404,7 @@ public final class TouchOverlayView extends View {
             glowPaint.setShader(new RadialGradient(
                     cx, cy, dpadR * 0.34f,
                     new int[] {
-                            Color.argb(alphaScaled(195, solidDeck), 98, 108, 255),
+                            Color.argb(alphaScaled(200, solidDeck), 170, 170, 255),
                             Color.TRANSPARENT
                     },
                     null, Shader.TileMode.CLAMP));
@@ -1350,11 +1412,11 @@ public final class TouchOverlayView extends View {
             glowPaint.setShader(null);
             col = SnakesUi.TEXT_WHITE;
         } else if (dimmed) {
-            col = Color.argb(alphaScaled(solidDeck ? 68 : 56, solidDeck), 132, 140, 200);
+            col = Color.argb(alphaScaled(solidDeck ? 72 : 58, solidDeck), 102, 102, 153);
         } else {
-            col = Color.argb(alphaScaled(solidDeck ? 205 : 185, solidDeck), 166, 174, 236);
+            col = Color.argb(alphaScaled(solidDeck ? 235 : 205, solidDeck), 170, 170, 255);
         }
-        drawChevron(canvas, cx, cy, dpadR * 0.115f, deg, col);
+        drawChevron(canvas, cx, cy, dpadR * 0.118f, deg, col);
     }
 
     private void drawActionButton(Canvas canvas, ButtonSpec b, boolean solidDeck) {
@@ -1362,30 +1424,38 @@ public final class TouchOverlayView extends View {
         int ar = Color.red(b.accentColor);
         int ag = Color.green(b.accentColor);
         int ab = Color.blue(b.accentColor);
-
         int fr = Color.red(b.baseFill);
         int fg = Color.green(b.baseFill);
         int fb = Color.blue(b.baseFill);
 
+        // Horizontal-flat Snakes hexagon (echoing hexagonal arenas & pointed-hex menu bars)
+        float hexR = b.radius * 1.04f;
+        buildRegularPolyPath(polyPath, b.cx, b.cy, hexR, 6, 0f);
+
         if (pressed) {
-            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 215 : 185, solidDeck),
-                    Math.min(255, (fr + ar) / 2),
-                    Math.min(255, (fg + ag) / 2),
-                    Math.min(255, (fb + ab) / 2)));
+            fillPaint.setColor(blendPressFlash(b.baseFill, alphaScaled(solidDeck ? 245 : 215, solidDeck)));
+            strokePaint.setColor(Color.argb(alphaScaled(255, solidDeck), 255, 255, 255));
         } else {
-            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 235 : 130, solidDeck), fr, fg, fb));
+            fillPaint.setColor(Color.argb(alphaScaled(solidDeck ? 242 : 142, solidDeck), fr, fg, fb));
+            strokePaint.setColor(Color.argb(alphaScaled(solidDeck ? 205 : 170, solidDeck), ar, ag, ab));
         }
-        canvas.drawCircle(b.cx, b.cy, b.radius, fillPaint);
+        canvas.drawPath(polyPath, fillPaint);
 
-        strokePaint.setStrokeWidth(dp(pressed ? 1.8f : 1.25f));
-        strokePaint.setColor(Color.argb(alphaScaled(pressed ? 255 : (solidDeck ? 195 : 165), solidDeck), ar, ag, ab));
-        canvas.drawCircle(b.cx, b.cy, b.radius, strokePaint);
+        strokePaint.setStrokeWidth(dp(pressed ? 1.85f : 1.25f));
+        canvas.drawPath(polyPath, strokePaint);
 
-        int textAlpha = alphaScaled(pressed ? 255 : (solidDeck ? 235 : 210), solidDeck);
+        if (pressed) {
+            // Subtle crisp inner facet ring when pressed
+            buildRegularPolyPath(polyPath, b.cx, b.cy, hexR * 0.84f, 6, 0f);
+            strokePaint.setStrokeWidth(dp(0.85f));
+            strokePaint.setColor(Color.argb(alphaScaled(145, solidDeck), 255, 255, 255));
+            canvas.drawPath(polyPath, strokePaint);
+        }
+
+        int textAlpha = alphaScaled(pressed ? 255 : (solidDeck ? 245 : 220), solidDeck);
         textPaint.setColor(pressed
                 ? Color.argb(textAlpha, 255, 255, 255)
-                : Color.argb(textAlpha,
-                        Math.min(255, ar + 50), Math.min(255, ag + 50), Math.min(255, ab + 50)));
+                : Color.argb(textAlpha, ar, ag, ab));
         textPaint.setTextSize(b.radius * (b.label.length() > 3 ? 0.34f : 0.44f));
 
         Paint.FontMetrics fm = textPaint.getFontMetrics();
@@ -1393,7 +1463,7 @@ public final class TouchOverlayView extends View {
             float mainY = b.cy - b.radius * 0.08f - (fm.ascent + fm.descent) * 0.5f;
             canvas.drawText(b.label, b.cx, mainY, textPaint);
 
-            subTextPaint.setColor(Color.argb(alphaScaled(solidDeck ? 135 : 120, solidDeck), 186, 194, 240));
+            subTextPaint.setColor(Color.argb(alphaScaled(solidDeck ? 155 : 135, solidDeck), ar, ag, ab));
             subTextPaint.setTextSize(b.radius * 0.27f);
             Paint.FontMetrics sfm = subTextPaint.getFontMetrics();
             float subY = b.cy + b.radius * 0.38f - (sfm.ascent + sfm.descent) * 0.5f;
@@ -1406,7 +1476,8 @@ public final class TouchOverlayView extends View {
 
     private void drawPillButton(Canvas canvas, ButtonSpec b, boolean pressed, boolean solidDeck, int extraAlpha) {
         int scale = solidDeck ? extraAlpha : Math.min(extraAlpha, (extraAlpha * landscapeOpacityPct) / 100);
-        float rad = b.rect.height() * 0.5f;
+        SnakesUi.buildMenuHexPath(polyPath, b.rect.left, b.rect.top, b.rect.right, b.rect.bottom,
+                false, getWidth(), density);
 
         int ar = Color.red(b.accentColor);
         int ag = Color.green(b.accentColor);
@@ -1416,46 +1487,42 @@ public final class TouchOverlayView extends View {
         int fb = Color.blue(b.baseFill);
 
         if (pressed) {
-            fillPaint.setColor(Color.argb(Math.min(255, (scale * 225) / 255),
-                    Math.min(255, (fr + ar) / 2), Math.min(255, (fg + ag) / 2), Math.min(255, (fb + ab) / 2)));
-            strokePaint.setColor(Color.argb(scale, Math.min(255, ar + 30), Math.min(255, ag + 30), Math.min(255, ab + 30)));
+            fillPaint.setColor(blendPressFlash(b.baseFill, Math.min(255, (scale * 240) / 255)));
+            strokePaint.setColor(Color.argb(scale, 255, 255, 255));
         } else {
-            fillPaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 215 : 125)) / 255), fr, fg, fb));
-            strokePaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 155 : 125)) / 255),
-                    b.id == ControlId.BTN_BRAKE ? ar : 62,
+            fillPaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 240 : 140)) / 255), fr, fg, fb));
+            strokePaint.setColor(Color.argb(Math.min(255, (scale * (solidDeck ? 185 : 155)) / 255),
+                    b.id == ControlId.BTN_BRAKE ? ar : 68,
                     b.id == ControlId.BTN_BRAKE ? ag : 68,
-                    b.id == ControlId.BTN_BRAKE ? ab : 156));
+                    b.id == ControlId.BTN_BRAKE ? ab : 136));
         }
-        strokePaint.setStrokeWidth(dp(pressed ? 1.4f : 1.0f));
-        canvas.drawRoundRect(b.rect, rad, rad, fillPaint);
-        canvas.drawRoundRect(b.rect, rad, rad, strokePaint);
+        strokePaint.setStrokeWidth(dp(pressed ? 1.5f : 1.05f));
+        canvas.drawPath(polyPath, fillPaint);
+        canvas.drawPath(polyPath, strokePaint);
 
         int fgCol = pressed
                 ? Color.argb(scale, 255, 255, 255)
-                : Color.argb(Math.min(255, (scale * 225) / 255),
-                        b.id == ControlId.BTN_BRAKE ? 240 : 196,
-                        b.id == ControlId.BTN_BRAKE ? 186 : 202,
-                        b.id == ControlId.BTN_BRAKE ? 128 : 246);
+                : Color.argb(Math.min(255, (scale * 240) / 255), ar, ag, ab);
 
         if (b.id == ControlId.BTN_SETTINGS) {
-            drawGearIcon(canvas, b.rect.centerX(), b.rect.centerY(), dp(7.0f), fgCol);
+            drawGearIcon(canvas, b.rect.centerX(), b.rect.centerY(), dp(6.6f), fgCol);
         } else if (b.id == ControlId.BTN_SOFT_R) {
             float cy = b.rect.centerY();
-            boolean compact = b.rect.width() < dp(72);
+            boolean compact = b.rect.width() < dp(74);
             textPaint.setColor(fgCol);
-            textPaint.setTextSize(dp(compact ? 10.5f : 11.5f));
+            textPaint.setTextSize(dp(compact ? 10.0f : 11.2f));
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             float textY = cy - (fm.ascent + fm.descent) * 0.5f;
-            float iconX = b.rect.centerX() - dp(compact ? 19f : 22f);
+            float iconX = b.rect.centerX() - dp(compact ? 17.5f : 21f);
             fillPaint.setColor(fgCol);
-            float barH = dp(8.5f);
+            float barH = dp(8.0f);
             float barW = dp(2.0f);
-            canvas.drawRect(iconX - dp(2.8f), cy - barH * 0.5f, iconX - dp(2.8f) + barW, cy + barH * 0.5f, fillPaint);
+            canvas.drawRect(iconX - dp(2.6f), cy - barH * 0.5f, iconX - dp(2.6f) + barW, cy + barH * 0.5f, fillPaint);
             canvas.drawRect(iconX + dp(1.0f), cy - barH * 0.5f, iconX + dp(1.0f) + barW, cy + barH * 0.5f, fillPaint);
             canvas.drawText(b.label, b.rect.centerX() + dp(5f), textY, textPaint);
         } else {
             textPaint.setColor(fgCol);
-            textPaint.setTextSize(dp(b.rect.width() < dp(60) ? 10.8f : 11.5f));
+            textPaint.setTextSize(dp(b.rect.width() < dp(62) ? 10.2f : 11.2f));
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             float textY = b.rect.centerY() - (fm.ascent + fm.descent) * 0.5f;
             canvas.drawText(b.label, b.rect.centerX(), textY, textPaint);
@@ -1464,11 +1531,11 @@ public final class TouchOverlayView extends View {
 
     private void drawGearIcon(Canvas canvas, float cx, float cy, float r, int color) {
         iconPaint.setColor(color);
-        iconPaint.setStrokeWidth(dp(2.0f));
-        canvas.drawCircle(cx, cy, r * 0.56f, iconPaint);
-        float innerR = r * 0.64f;
-        float outerR = r * 0.98f;
-        iconPaint.setStrokeWidth(dp(2.3f));
+        iconPaint.setStrokeWidth(dp(1.9f));
+        canvas.drawCircle(cx, cy, r * 0.54f, iconPaint);
+        float innerR = r * 0.62f;
+        float outerR = r * 0.96f;
+        iconPaint.setStrokeWidth(dp(2.2f));
         iconPaint.setStrokeCap(Paint.Cap.BUTT);
         for (int i = 0; i < 8; i++) {
             double ang = Math.toRadians(i * 45.0);

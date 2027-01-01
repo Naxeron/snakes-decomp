@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="snakes_bg">#000000</color>
-    <color name="snakes_surface">#090924</color>
-    <color name="snakes_surface_alt">#120E68</color>
-    <color name="snakes_hex_fill">#120E68</color>
-    <color name="snakes_hex_fill_active">#1E18A0</color>
-    <color name="snakes_hex_stroke">#3F45B5</color>
-    <color name="snakes_hex_glow">#9BA2FF</color>
-    <color name="snakes_accent">#3EE87C</color>
-    <color name="snakes_accent_dark">#159C43</color>
-    <color name="snakes_cyan">#26C4D8</color>
-    <color name="snakes_amber">#F5A623</color>
-    <color name="snakes_error">#FF4B5C</color>
-    <color name="snakes_crimson">#9E1822</color>
-    <color name="snakes_text">#F2F4FF</color>
-    <color name="snakes_text_periwinkle">#BEC4FF</color>
-    <color name="snakes_text_muted">#7E84BE</color>
+    <color name="snakes_surface">#06041A</color>
+    <color name="snakes_surface_alt">#110066</color>
+    <color name="snakes_hex_fill">#110066</color>
+    <color name="snakes_hex_fill_active">#1A0A88</color>
+    <color name="snakes_hex_stroke">#444488</color>
+    <color name="snakes_hex_glow">#AAAAFF</color>
+    <color name="snakes_accent">#66FFAA</color>
+    <color name="snakes_accent_dark">#128C48</color>
+    <color name="snakes_cyan">#66E0FF</color>
+    <color name="snakes_amber">#FFBB66</color>
+    <color name="snakes_error">#FF7777</color>
+    <color name="snakes_crimson">#771111</color>
+    <color name="snakes_text">#FFFFFF</color>
+    <color name="snakes_text_periwinkle">#AAAAFF</color>
+    <color name="snakes_text_muted">#666699</color>
 </resources>

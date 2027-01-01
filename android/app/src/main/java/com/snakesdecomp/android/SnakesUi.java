@@ -1,21 +1,17 @@
 package com.snakesdecomp.android;
 
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -23,41 +19,42 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Refined UI kit modeled directly on Nokia N-Gage / Symbian S60 Snakes' real menu aesthetic:
- *   - Pure pitch-black backdrop with the user's own mainlogo.spt tiled dimly in motion
- *     (and a quiet dark-indigo wireframe fallback before game files are imported)
- *   - Disciplined cobalt-indigo (#140F6E) + crisp white/periwinkle palette
- *   - True edge-to-edge full-bleed pointed-hexagon menu bars with razor-thin active outline
- *   - Clean smooth animated pill switches and minimal Evolver-bar sliders
+ * 1:1 clean-room UI kit modeled directly on Nokia N-Gage / Symbian S60 Snakes' real
+ * CRenderer3D & CMenuItem visual specification (src/decomp/camera3d.c & ui_menu_mgr.c):
+ *   - Exact RGB444 palette: #110066 bar fill (0x0106), #AAAAFF pulsing rim & active text (0x0AAF),
+ *     #666699 unselected text (0x0669), #444466 disabled text (0x0446), #771111/#FFBBBB crimson.
+ *   - Exact CMenuItem geometry: pointed wings (0.30 * h) & continuous edge-to-edge rails (0.20 * h).
+ *   - Authentic pulsing highlight wave (50%..100% brightness) on active selection.
+ *   - Snakes-styled segmented progress bar for file import operations.
  */
 public final class SnakesUi {
 
+    // Exact Snakes CRenderer3D light profile A (camera3d.c:21-26)
     public static final int BG_BLACK           = Color.rgb(0, 0, 0);
-    public static final int PANEL_FILL         = Color.argb(232, 7, 8, 24);
-    public static final int PANEL_BORDER       = Color.rgb(38, 43, 122);
+    public static final int HEX_FILL           = Color.rgb(17, 0, 102);    // #110066 (exact 0x0106)
+    public static final int HEX_FILL_ACTIVE    = Color.rgb(21, 5, 118);
+    public static final int HEX_FILL_PRESSED   = Color.rgb(112, 104, 178); // lerp_rgb444_white flash
+    public static final int HEX_FILL_DISABLED  = Color.rgb(10, 0, 56);
 
-    public static final int HEX_FILL           = Color.rgb(20, 15, 110);   // #140F6E (exact Snakes menu cobalt)
-    public static final int HEX_FILL_ACTIVE    = Color.rgb(28, 21, 146);   // #1C1592
-    public static final int HEX_FILL_PRESSED   = Color.rgb(42, 34, 186);   // #2A22BA
-    public static final int HEX_FILL_DISABLED  = Color.rgb(12, 10, 56);
-    public static final int HEX_OUTLINE_ACTIVE = Color.rgb(196, 204, 255); // #C4CCFF razor rim
-    public static final int HEX_OUTLINE_SUBTLE = Color.rgb(46, 52, 146);
+    public static final int HEX_OUTLINE_ACTIVE = Color.rgb(170, 170, 255); // #AAAAFF (exact 0x0AAF)
+    public static final int HEX_OUTLINE_SUBTLE = Color.rgb(68, 68, 136);   // #444488
 
-    public static final int TEXT_WHITE         = Color.rgb(244, 246, 255);
-    public static final int TEXT_PERIWINKLE    = Color.rgb(174, 182, 238);
-    public static final int TEXT_MUTED         = Color.rgb(112, 118, 168);
-    public static final int TEXT_DISABLED      = Color.rgb(66, 70, 118);
+    public static final int TEXT_WHITE         = Color.rgb(255, 255, 255); // #FFFFFF (exact 0x0FFF)
+    public static final int TEXT_SELECTED      = Color.rgb(170, 170, 255); // #AAAAFF (exact 0x0AAF)
+    public static final int TEXT_PERIWINKLE    = Color.rgb(102, 102, 153); // #666699 (exact 0x0669)
+    public static final int TEXT_MUTED         = Color.rgb(116, 120, 178);
+    public static final int TEXT_DISABLED      = Color.rgb(68, 68, 102);   // #444466 (exact 0x0446)
 
-    public static final int ACCENT_CRIMSON     = Color.rgb(220, 62, 78);
-    public static final int ACCENT_GREEN       = Color.rgb(68, 214, 126);
-    public static final int ACCENT_CYAN        = Color.rgb(74, 198, 224);
-    public static final int EVOLVER_BLUE       = Color.rgb(38, 78, 224);
-    public static final int EVOLVER_HI         = Color.rgb(118, 158, 255);
+    // Exact Snakes CRenderer3D light profile B (camera3d.c:29-34) & crystal accents
+    public static final int CRIMSON_FILL       = Color.rgb(119, 17, 17);   // #771111 (exact 0x0711)
+    public static final int CRIMSON_RIM        = Color.rgb(255, 187, 187); // #FFBBBB (exact 0x0FBB)
+    public static final int ACCENT_CRIMSON     = Color.rgb(255, 119, 119); // #FF7777 (0x0F77)
+    public static final int ACCENT_GREEN       = Color.rgb(102, 255, 170); // #66FFAA (0x06FA)
+    public static final int ACCENT_CYAN        = Color.rgb(102, 224, 255);
 
     private static Typeface sMediumTypeface;
     private static Typeface sBoldTypeface;
@@ -89,11 +86,64 @@ public final class SnakesUi {
     }
 
     /**
-     * Authentic Snakes menu backdrop:
-     *   - When the user's real mainlogo.spt bitmap is available, tiles it subtly at low opacity
-     *     in a smooth diagonal scroll — mirroring the real game's menu background.
-     *   - Before game files are imported, displays a quiet pitch-black + whisper-subtle deep
-     *     indigo radial ambiance and low-contrast perspective horizon grid.
+     * Exact Snakes pulse brightness multiplier matching CMenuItem::Update (0x800..0x1000 wave).
+     */
+    public static float menuPulseFactor(long nowMs) {
+        float phase = (nowMs % 1400L) / 1400.0f;
+        float tri = (phase < 0.5f) ? (phase * 2.0f) : (2.0f - phase * 2.0f);
+        return 0.52f + 0.48f * tri;
+    }
+
+    public static int scaleRgb(int color, float factor) {
+        int r = Math.min(255, Math.max(0, Math.round(Color.red(color) * factor)));
+        int g = Math.min(255, Math.max(0, Math.round(Color.green(color) * factor)));
+        int b = Math.min(255, Math.max(0, Math.round(Color.blue(color) * factor)));
+        return Color.argb(Color.alpha(color), r, g, b);
+    }
+
+    /**
+     * Builds an exact CMenuItem pointed-hexagon path with optional edge-to-edge horizontal rails.
+     * Proportions match ui_menu_mgr.c: bevel = 0.30 * h (6/20), railHalfH = 0.10 * h (2/20).
+     */
+    public static void buildMenuHexPath(Path out, float left, float top, float right, float bottom,
+                                        boolean withRails, float fullW, float density) {
+        float h = bottom - top;
+        float midY = (top + bottom) * 0.5f;
+        float bevel = Math.min(h * 0.30f, (right - left) * 0.28f);
+        float railHalfH = Math.max(1.8f * density, h * 0.10f);
+
+        out.reset();
+        if (withRails) {
+            float bleed = 2.0f * density;
+            out.moveTo(-bleed, midY - railHalfH);
+            out.lineTo(left, midY - railHalfH);
+            out.lineTo(left + bevel, top);
+            out.lineTo(right - bevel, top);
+            out.lineTo(right, midY - railHalfH);
+            out.lineTo(fullW + bleed, midY - railHalfH);
+            out.lineTo(fullW + bleed, midY + railHalfH);
+            out.lineTo(right, midY + railHalfH);
+            out.lineTo(right - bevel, bottom);
+            out.lineTo(left + bevel, bottom);
+            out.lineTo(left, midY + railHalfH);
+            out.lineTo(-bleed, midY + railHalfH);
+            out.close();
+        } else {
+            out.moveTo(left, midY);
+            out.lineTo(left + bevel, top);
+            out.lineTo(right - bevel, top);
+            out.lineTo(right, midY);
+            out.lineTo(right - bevel, bottom);
+            out.lineTo(left + bevel, bottom);
+            out.close();
+        }
+    }
+
+    /**
+     * Authentic Snakes pitch-black menu backdrop:
+     *   - Before game files are imported: pure black with a crisp, understated 3D Snakes
+     *     perspective arena grid gliding slowly beneath the horizon.
+     *   - If the user's real mainlogo.spt bitmap is available, tiles it subtly in diagonal motion.
      */
     public static final class BackdropView extends View {
         private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -107,12 +157,12 @@ public final class SnakesUi {
         private final long startMs = SystemClock.uptimeMillis();
         private int lastW = -1, lastH = -1;
         private Shader vignetteShader;
-        private Shader ambientShader;
+        private Shader horizonGlow;
 
         public BackdropView(Context context) {
             super(context);
             this.density = context.getResources().getDisplayMetrics().density;
-            bmpPaint.setAlpha(46); // Subtle, authentic low-contrast wallpaper
+            bmpPaint.setAlpha(44);
             gridPaint.setStyle(Paint.Style.STROKE);
             gridPaint.setStrokeWidth(0.9f * density);
         }
@@ -155,26 +205,25 @@ public final class SnakesUi {
             if (lastW != w || lastH != h) {
                 lastW = w;
                 lastH = h;
-                ambientShader = new RadialGradient(
-                        w * 0.5f, h * 0.24f, Math.max(w, h) * 0.65f,
-                        new int[] { Color.argb(46, 26, 24, 128), Color.TRANSPARENT },
+                horizonGlow = new RadialGradient(
+                        w * 0.5f, h * 0.54f, Math.max(w, h) * 0.55f,
+                        new int[] { Color.argb(36, 28, 12, 148), Color.TRANSPARENT },
                         null, Shader.TileMode.CLAMP);
                 vignetteShader = new LinearGradient(
                         0f, 0f, 0f, h,
                         new int[] {
-                                Color.argb(145, 0, 0, 0),
-                                Color.argb(30, 0, 0, 0),
-                                Color.argb(50, 0, 0, 0),
-                                Color.argb(175, 0, 0, 0)
+                                Color.argb(150, 0, 0, 0),
+                                Color.argb(12, 0, 0, 0),
+                                Color.argb(24, 0, 0, 0),
+                                Color.argb(170, 0, 0, 0)
                         },
-                        new float[] { 0f, 0.22f, 0.78f, 1f },
+                        new float[] { 0f, 0.24f, 0.80f, 1f },
                         Shader.TileMode.CLAMP);
             }
 
             long elapsed = SystemClock.uptimeMillis() - startMs;
 
             if (logoTile != null && !logoTile.isRecycled()) {
-                // Authentic Snakes scrolling tiled logo wallpaper
                 float tileW = Math.min(w * 0.52f, 220f * density);
                 float tileH = tileW * ((float) logoTile.getHeight() / Math.max(1, logoTile.getWidth()));
                 float stepX = tileW * 1.18f;
@@ -192,22 +241,21 @@ public final class SnakesUi {
                     }
                 }
             } else {
-                // Quiet, refined pre-import ambiance: subtle midnight-indigo glow + low-contrast floor
-                shadePaint.setShader(ambientShader);
+                shadePaint.setShader(horizonGlow);
                 canvas.drawRect(0f, 0f, w, h, shadePaint);
 
-                float scroll = ((elapsed % 6000L) / 6000.0f);
+                float scroll = (elapsed % 5600L) / 5600.0f;
                 float horizonY = h * 0.56f;
                 float floorH = h - horizonY;
                 float cx = w * 0.5f;
                 if (floorH > 20f) {
-                    int numRows = 10;
+                    int numRows = 11;
                     for (int i = 0; i < numRows; i++) {
                         float depth = (i + (1.0f - scroll)) / (float) numRows;
-                        if (depth <= 0.06f) continue;
+                        if (depth <= 0.05f) continue;
                         float y = horizonY + floorH * (depth * depth);
-                        int alpha = Math.min(48, Math.max(4, Math.round(depth * depth * 52f)));
-                        gridPaint.setColor(Color.argb(alpha, 82, 92, 186));
+                        int alpha = Math.min(54, Math.max(4, Math.round(depth * depth * 58f)));
+                        gridPaint.setColor(Color.argb(alpha, 102, 102, 186));
                         canvas.drawLine(0f, y, w, y, gridPaint);
                     }
                     int halfCols = 7;
@@ -215,14 +263,13 @@ public final class SnakesUi {
                     for (int c = -halfCols; c <= halfCols; c++) {
                         float xTop = cx + c * (spread * 0.22f);
                         float xBot = cx + c * (spread * 1.95f);
-                        int alpha = Math.max(8, 38 - Math.abs(c) * 4);
-                        gridPaint.setColor(Color.argb(alpha, 76, 86, 178));
+                        int alpha = Math.max(8, 42 - Math.abs(c) * 4);
+                        gridPaint.setColor(Color.argb(alpha, 96, 96, 178));
                         canvas.drawLine(xTop, horizonY, xBot, h, gridPaint);
                     }
                 }
             }
 
-            // Soft top/bottom vignette so the logo and menu bars sit cleanly
             shadePaint.setShader(vignetteShader);
             canvas.drawRect(0f, 0f, w, h, shadePaint);
             shadePaint.setShader(null);
@@ -234,10 +281,10 @@ public final class SnakesUi {
     }
 
     /**
-     * Hero header view:
-     *   - Displays the real mainlogo.spt sprite decoded from the user's game files when ready.
-     *   - Before import, displays a clean, restrained geometric monogram + crisp typographic wordmark
-     *     (zero fake-stroked Roboto or noisy arcs).
+     * Clean-room Snakes title header:
+     *   - Uses real mainlogo.spt if decoded from the user's game files.
+     *   - Before import, renders a clean 3D faceted isometric crimson snake + emerald crystal
+     *     mark above crisp Snakes-style white typography.
      */
     public static final class LogoHeaderView extends View {
         private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -246,7 +293,7 @@ public final class SnakesUi {
         private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF dstRect = new RectF();
-        private final Path glyphPath = new Path();
+        private final Path polyPath = new Path();
         private final float density;
 
         private Bitmap logoBitmap;
@@ -257,10 +304,11 @@ public final class SnakesUi {
 
             fillPaint.setStyle(Paint.Style.FILL);
             strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeJoin(Paint.Join.MITER);
 
             titlePaint.setTypeface(boldTypeface());
             titlePaint.setTextAlign(Paint.Align.CENTER);
-            titlePaint.setLetterSpacing(0.26f);
+            titlePaint.setLetterSpacing(0.24f);
 
             subPaint.setTypeface(mediumTypeface());
             subPaint.setTextAlign(Paint.Align.CENTER);
@@ -276,8 +324,45 @@ public final class SnakesUi {
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int w = MeasureSpec.getSize(widthMeasureSpec);
-            int h = Math.round((logoBitmap != null ? 116f : 104f) * density);
+            int h = Math.round((logoBitmap != null ? 114f : 122f) * density);
             setMeasuredDimension(w, resolveSize(h, heightMeasureSpec));
+        }
+
+        private void drawIsoBlock(Canvas canvas, float cx, float cy, float rx, float ry, float depth,
+                                  int topCol, int leftCol, int rightCol, int edgeCol) {
+            // Left face
+            polyPath.reset();
+            polyPath.moveTo(cx - rx, cy);
+            polyPath.lineTo(cx, cy + ry);
+            polyPath.lineTo(cx, cy + ry + depth);
+            polyPath.lineTo(cx - rx, cy + depth);
+            polyPath.close();
+            fillPaint.setColor(leftCol);
+            canvas.drawPath(polyPath, fillPaint);
+
+            // Right face
+            polyPath.reset();
+            polyPath.moveTo(cx + rx, cy);
+            polyPath.lineTo(cx, cy + ry);
+            polyPath.lineTo(cx, cy + ry + depth);
+            polyPath.lineTo(cx + rx, cy + depth);
+            polyPath.close();
+            fillPaint.setColor(rightCol);
+            canvas.drawPath(polyPath, fillPaint);
+
+            // Top diamond face
+            polyPath.reset();
+            polyPath.moveTo(cx, cy - ry);
+            polyPath.lineTo(cx + rx, cy);
+            polyPath.lineTo(cx, cy + ry);
+            polyPath.lineTo(cx - rx, cy);
+            polyPath.close();
+            fillPaint.setColor(topCol);
+            canvas.drawPath(polyPath, fillPaint);
+
+            strokePaint.setStrokeWidth(0.95f * density);
+            strokePaint.setColor(edgeCol);
+            canvas.drawPath(polyPath, strokePaint);
         }
 
         @Override
@@ -289,7 +374,6 @@ public final class SnakesUi {
             float cx = w * 0.5f;
 
             if (logoBitmap != null && !logoBitmap.isRecycled()) {
-                // Draw authentic Snakes mainlogo.spt scaled cleanly with generous breathing room
                 float maxW = Math.min(w * 0.72f, 268f * density);
                 float maxH = h * 0.86f;
                 float aspect = (float) logoBitmap.getWidth() / Math.max(1, logoBitmap.getHeight());
@@ -299,121 +383,64 @@ public final class SnakesUi {
                     drawH = maxH;
                     drawW = drawH * aspect;
                 }
-                float left = cx - drawW * 0.5f;
-                float top = (h - drawH) * 0.5f;
-                dstRect.set(left, top, left + drawW, top + drawH);
+                dstRect.set(cx - drawW * 0.5f, (h - drawH) * 0.5f,
+                        cx + drawW * 0.5f, (h + drawH) * 0.5f);
                 canvas.drawBitmap(logoBitmap, null, dstRect, bmpPaint);
                 return;
             }
 
-            // Clean-room pre-import header: crisp geometric crimson-faceted chevron emblem + refined white wordmark
-            float emblemCy = h * 0.28f;
-            float r = 14f * density;
-            glyphPath.reset();
-            glyphPath.moveTo(cx - r * 1.45f, emblemCy + r * 0.45f);
-            glyphPath.lineTo(cx - r * 0.35f, emblemCy - r * 0.65f);
-            glyphPath.lineTo(cx + r * 0.45f, emblemCy + r * 0.15f);
-            glyphPath.lineTo(cx + r * 1.45f, emblemCy - r * 0.55f);
-            strokePaint.setStrokeWidth(3.2f * density);
-            strokePaint.setStrokeCap(Paint.Cap.SQUARE);
-            strokePaint.setStrokeJoin(Paint.Join.MITER);
-            strokePaint.setColor(Color.rgb(208, 36, 48));
-            canvas.drawPath(glyphPath, strokePaint);
+            // Clean-room 3D isometric crimson polygonal snake segments + emerald crystal pickup
+            float rx = 7.4f * density;
+            float ry = 4.4f * density;
+            float depth = 5.4f * density;
+            float baseY = h * 0.34f;
+            int topRed   = Color.rgb(236, 31, 50);
+            int leftRed  = Color.rgb(168, 15, 30);
+            int rightRed = Color.rgb(120, 10, 22);
+            int hiEdge   = Color.rgb(255, 214, 220);
 
-            // Tiny bright green crystal dot ahead of the snake vector
+            // Tail -> body zig-zag -> head (back-to-front painter's order)
+            drawIsoBlock(canvas, cx - rx * 2.1f, baseY + ry * 0.1f, rx, ry, depth, topRed, leftRed, rightRed, hiEdge);
+            drawIsoBlock(canvas, cx - rx * 1.0f, baseY + ry * 1.15f, rx, ry, depth, topRed, leftRed, rightRed, hiEdge);
+            drawIsoBlock(canvas, cx + rx * 0.1f, baseY + ry * 0.1f, rx, ry, depth, topRed, leftRed, rightRed, hiEdge);
+            drawIsoBlock(canvas, cx + rx * 1.2f, baseY - ry * 0.95f, rx, ry, depth,
+                    Color.rgb(255, 56, 74), Color.rgb(186, 18, 36), rightRed, TEXT_WHITE);
+
+            // Glowing emerald octahedron crystal ahead of the snake
+            float gx = cx + rx * 2.85f;
+            float gy = baseY - ry * 1.85f;
+            float gr = 5.4f * density;
+            polyPath.reset();
+            polyPath.moveTo(gx, gy - gr * 1.25f);
+            polyPath.lineTo(gx + gr * 0.95f, gy);
+            polyPath.lineTo(gx, gy + gr * 1.15f);
+            polyPath.lineTo(gx - gr * 0.95f, gy);
+            polyPath.close();
             fillPaint.setColor(ACCENT_GREEN);
-            float dx = cx + r * 2.05f;
-            float dy = emblemCy - r * 0.68f;
-            float dr = 3.2f * density;
-            glyphPath.reset();
-            glyphPath.moveTo(dx, dy - dr);
-            glyphPath.lineTo(dx + dr, dy);
-            glyphPath.lineTo(dx, dy + dr);
-            glyphPath.lineTo(dx - dr, dy);
-            glyphPath.close();
-            canvas.drawPath(glyphPath, fillPaint);
+            canvas.drawPath(polyPath, fillPaint);
+            strokePaint.setStrokeWidth(0.95f * density);
+            strokePaint.setColor(Color.rgb(230, 255, 240));
+            canvas.drawPath(polyPath, strokePaint);
 
-            // Crisp modern wordmark
+            // Crisp Snakes white wordmark
             titlePaint.setTextSize(28f * density);
             titlePaint.setColor(TEXT_WHITE);
-            canvas.drawText("SNAKES", cx, h * 0.72f, titlePaint);
+            canvas.drawText("SNAKES", cx, h * 0.74f, titlePaint);
 
-            // Quiet, understated subtitle
             subPaint.setTextSize(11.5f * density);
-            subPaint.setColor(TEXT_MUTED);
-            canvas.drawText("N-GAGE & SYMBIAN S60", cx, h * 0.93f, subPaint);
+            subPaint.setColor(TEXT_SELECTED);
+            canvas.drawText("N-GAGE  /  SYMBIAN S60", cx, h * 0.94f, subPaint);
         }
     }
 
     /**
-     * Clean dark-indigo panel with subtle chamfered corners and a single hairline border
-     * (zero busy corner ticks or double borders).
-     */
-    public static final class ChamferedPanelDrawable extends Drawable {
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private final float chamferPx;
-        private final float strokePx;
-
-        public ChamferedPanelDrawable(Context ctx, int fillColor, int borderColor, float chamferDp) {
-            this.chamferPx = dpf(ctx, chamferDp);
-            this.strokePx = dpf(ctx, 1.0f);
-
-            fillPaint.setStyle(Paint.Style.FILL);
-            fillPaint.setColor(fillColor);
-
-            strokePaint.setStyle(Paint.Style.STROKE);
-            strokePaint.setColor(borderColor);
-            strokePaint.setStrokeWidth(strokePx);
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            Rect b = getBounds();
-            if (b.isEmpty()) return;
-            float ins = strokePx * 0.5f;
-            float l = b.left + ins;
-            float t = b.top + ins;
-            float r = b.right - ins;
-            float bot = b.bottom - ins;
-            float c = Math.min(chamferPx, Math.min((r - l) * 0.18f, (bot - t) * 0.18f));
-
-            path.reset();
-            path.moveTo(l + c, t);
-            path.lineTo(r - c, t);
-            path.lineTo(r, t + c);
-            path.lineTo(r, bot - c);
-            path.lineTo(r - c, bot);
-            path.lineTo(l + c, bot);
-            path.lineTo(l, bot - c);
-            path.lineTo(l, t + c);
-            path.close();
-
-            canvas.drawPath(path, fillPaint);
-            if (strokePaint.getColor() != 0) {
-                canvas.drawPath(path, strokePaint);
-            }
-        }
-
-        @Override public void setAlpha(int alpha) { fillPaint.setAlpha(alpha); strokePaint.setAlpha(alpha); }
-        @Override public void setColorFilter(ColorFilter cf) { fillPaint.setColorFilter(cf); strokePaint.setColorFilter(cf); }
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    }
-
-    /**
-     * Authentic Snakes pointed-hexagon menu bar modeled directly after CMenuItem::Draw():
-     *   - Full-bleed mode (showRails = true): thin cobalt rails span 100% edge-to-edge across the screen,
-     *     connecting cleanly into the centered pointed-hexagon body.
-     *   - Unselected (SECONDARY): flat deep cobalt (#140F6E), NO noisy outline — clean & authentic!
-     *   - Selected / Primary (PRIMARY) or pressed: subtle brighter cobalt + razor-sharp 1.3dp
-     *     periwinkle-white outline along the entire silhouette + bright white text.
+     * Exact 1:1 Snakes pointed-hexagon CMenuItem bar with edge-to-edge rails and real pulsing highlight.
      */
     public static final class HexBarButton extends View {
         public enum Style {
-            PRIMARY,    // Highlighted Snakes menu bar with razor-sharp periwinkle-white rim
-            SECONDARY,  // Standard flat Snakes cobalt menu bar (clean, borderless until pressed)
-            DANGER      // Standard cobalt bar with restrained crimson text for destructive actions
+            PRIMARY,    // Selected Snakes menu item: #110066 fill + pulsing #AAAAFF outline & text
+            SECONDARY,  // Unselected Snakes menu item: #110066 fill + #666699 text (no border until pressed)
+            DANGER      // Profile-B crimson menu bar (#771111 fill + #FFBBBB rim)
         }
 
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -427,7 +454,8 @@ public final class SnakesUi {
         private boolean showRails = true;
         private boolean pressedVisual = false;
         private float barHeightDp = 46f;
-        private float maxBodyWidthDp = 310f;
+        private float maxBodyWidthDp = 304f;
+        private boolean pulseRunning = false;
 
         public HexBarButton(Context context, String label, Style style) {
             super(context);
@@ -454,6 +482,7 @@ public final class SnakesUi {
 
         public void setStyle(Style style) {
             this.style = style;
+            syncPulse();
             invalidate();
         }
 
@@ -465,6 +494,37 @@ public final class SnakesUi {
         public void setBarHeightDp(float hDp) {
             this.barHeightDp = hDp;
             requestLayout();
+        }
+
+        private boolean shouldPulse() {
+            return isEnabled() && isAttachedToWindow() && getVisibility() == VISIBLE
+                    && (style == Style.PRIMARY || isFocused());
+        }
+
+        private void syncPulse() {
+            pulseRunning = shouldPulse();
+            if (pulseRunning) {
+                postInvalidateOnAnimation();
+            }
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            syncPulse();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            pulseRunning = false;
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        public void setEnabled(boolean enabled) {
+            super.setEnabled(enabled);
+            syncPulse();
+            invalidate();
         }
 
         @Override
@@ -479,6 +539,7 @@ public final class SnakesUi {
         @Override
         protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
             super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+            syncPulse();
             invalidate();
         }
 
@@ -534,45 +595,22 @@ public final class SnakesUi {
             float bot = h - padY;
             float midY = h * 0.5f;
             float barH = bot - top;
-            float bevel = Math.min(barH * 0.44f, 19f * density);
-            float railHalfH = Math.max(2.6f * density, barH * 0.125f);
+            float bevel = barH * 0.30f;
 
             float bodyL;
             float bodyR;
             if (showRails) {
-                float desiredBodyW = Math.min(w * 0.74f, maxBodyWidthDp * density);
-                bodyL = Math.max(12f * density, (w - desiredBodyW) * 0.5f);
+                float desiredBodyW = Math.min(w * 0.78f, maxBodyWidthDp * density);
+                bodyL = Math.max(14f * density, (w - desiredBodyW) * 0.5f);
                 bodyR = w - bodyL;
             } else {
                 bodyL = 1.5f * density;
                 bodyR = w - 1.5f * density;
             }
 
-            shapePath.reset();
-            if (showRails) {
-                shapePath.moveTo(-2f * density, midY - railHalfH);
-                shapePath.lineTo(bodyL, midY - railHalfH);
-                shapePath.lineTo(bodyL + bevel, top);
-                shapePath.lineTo(bodyR - bevel, top);
-                shapePath.lineTo(bodyR, midY - railHalfH);
-                shapePath.lineTo(w + 2f * density, midY - railHalfH);
-                shapePath.lineTo(w + 2f * density, midY + railHalfH);
-                shapePath.lineTo(bodyR, midY + railHalfH);
-                shapePath.lineTo(bodyR - bevel, bot);
-                shapePath.lineTo(bodyL + bevel, bot);
-                shapePath.lineTo(bodyL, midY + railHalfH);
-                shapePath.lineTo(-2f * density, midY + railHalfH);
-                shapePath.close();
-            } else {
-                shapePath.moveTo(bodyL, midY);
-                shapePath.lineTo(bodyL + bevel, top);
-                shapePath.lineTo(bodyR - bevel, top);
-                shapePath.lineTo(bodyR, midY);
-                shapePath.lineTo(bodyR - bevel, bot);
-                shapePath.lineTo(bodyL + bevel, bot);
-                shapePath.close();
-            }
+            buildMenuHexPath(shapePath, bodyL, top, bodyR, bot, showRails, w, density);
 
+            float pulse = menuPulseFactor(SystemClock.uptimeMillis());
             int fillCol;
             int strokeCol = 0;
             int txtCol;
@@ -580,18 +618,20 @@ public final class SnakesUi {
             if (!enabled) {
                 fillCol = HEX_FILL_DISABLED;
                 txtCol = TEXT_DISABLED;
-            } else if (style == Style.PRIMARY) {
-                fillCol = (pressedVisual || focused) ? HEX_FILL_PRESSED : HEX_FILL_ACTIVE;
-                strokeCol = focused ? ACCENT_CYAN : (pressedVisual ? TEXT_WHITE : HEX_OUTLINE_ACTIVE);
-                txtCol = TEXT_WHITE;
             } else if (style == Style.DANGER) {
-                fillCol = (pressedVisual || focused) ? Color.rgb(92, 16, 28) : Color.rgb(34, 12, 34);
-                strokeCol = focused ? ACCENT_CYAN : (pressedVisual ? ACCENT_CRIMSON : Color.argb(120, 190, 56, 72));
-                txtCol = (pressedVisual || focused) ? TEXT_WHITE : Color.rgb(236, 134, 146);
+                fillCol = pressedVisual ? Color.rgb(164, 70, 70) : CRIMSON_FILL;
+                strokeCol = (pressedVisual || focused)
+                        ? TEXT_WHITE
+                        : scaleRgb(CRIMSON_RIM, 0.75f);
+                txtCol = pressedVisual ? TEXT_WHITE : CRIMSON_RIM;
+            } else if (style == Style.PRIMARY || focused) {
+                fillCol = pressedVisual ? HEX_FILL_PRESSED : HEX_FILL;
+                strokeCol = pressedVisual ? TEXT_WHITE : scaleRgb(HEX_OUTLINE_ACTIVE, pulse);
+                txtCol = pressedVisual ? TEXT_WHITE : TEXT_SELECTED;
             } else {
-                fillCol = (pressedVisual || focused) ? HEX_FILL_PRESSED : HEX_FILL;
-                strokeCol = focused ? ACCENT_CYAN : (pressedVisual ? HEX_OUTLINE_ACTIVE : (showRails ? 0 : HEX_OUTLINE_SUBTLE));
-                txtCol = (pressedVisual || focused) ? TEXT_WHITE : TEXT_PERIWINKLE;
+                fillCol = pressedVisual ? HEX_FILL_PRESSED : HEX_FILL;
+                strokeCol = pressedVisual ? HEX_OUTLINE_ACTIVE : (showRails ? 0 : HEX_OUTLINE_SUBTLE);
+                txtCol = pressedVisual ? TEXT_WHITE : TEXT_PERIWINKLE;
             }
 
             fillPaint.setColor(fillCol);
@@ -599,13 +639,13 @@ public final class SnakesUi {
 
             if (strokeCol != 0) {
                 strokePaint.setColor(strokeCol);
-                strokePaint.setStrokeWidth((focused ? 2.0f : (style == Style.PRIMARY || pressedVisual ? 1.4f : 1.0f)) * density);
+                strokePaint.setStrokeWidth((pressedVisual ? 1.7f : 1.3f) * density);
                 canvas.drawPath(shapePath, strokePaint);
             }
 
             float baseTextPx = (showRails ? 15.5f : 13.5f) * density;
             textPaint.setTextSize(baseTextPx);
-            float availTextW = Math.max(24f * density, (bodyR - bodyL) - bevel * 2f - 8f * density);
+            float availTextW = Math.max(24f * density, (bodyR - bodyL) - bevel * 2f - 10f * density);
             float measuredW = textPaint.measureText(text);
             if (measuredW > availTextW) {
                 textPaint.setTextSize(Math.max(10.5f * density, baseTextPx * (availTextW / measuredW)));
@@ -614,59 +654,35 @@ public final class SnakesUi {
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             float textY = midY - (fm.ascent + fm.descent) * 0.5f;
             canvas.drawText(text, w * 0.5f, textY, textPaint);
+
+            if (pulseRunning && shouldPulse()) {
+                postInvalidateDelayed(33L);
+            }
         }
     }
 
     /**
-     * Smooth animated modern pill switch styled in Snakes' cobalt-periwinkle palette.
+     * Authentic Snakes segmented progress bar modeled on CSliderWidget / CProgressBarWidget
+     * (pointed-hexagon cobalt bar with scanning blue-to-lavender segments).
      */
-    public static final class SnakesSwitch extends View {
-        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF trackRect = new RectF();
+    public static final class SegmentedProgressView extends View {
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path barPath = new Path();
         private final float density;
 
-        private boolean checked;
-        private float progress; // 0f = OFF, 1f = ON
-        private ValueAnimator anim;
-
-        public SnakesSwitch(Context context, boolean initial) {
+        public SegmentedProgressView(Context context) {
             super(context);
             this.density = context.getResources().getDisplayMetrics().density;
-            this.checked = initial;
-            this.progress = initial ? 1f : 0f;
-            trackPaint.setStyle(Paint.Style.FILL);
-            borderPaint.setStyle(Paint.Style.STROKE);
-            borderPaint.setStrokeWidth(1.1f * density);
-            thumbPaint.setStyle(Paint.Style.FILL);
-        }
-
-        public void setChecked(boolean val, boolean animate) {
-            if (this.checked == val && (!animate || Math.abs(progress - (val ? 1f : 0f)) < 0.01f)) {
-                return;
-            }
-            this.checked = val;
-            float target = val ? 1f : 0f;
-            if (anim != null) anim.cancel();
-            if (!animate) {
-                progress = target;
-                invalidate();
-                return;
-            }
-            anim = ValueAnimator.ofFloat(progress, target);
-            anim.setDuration(150L);
-            anim.setInterpolator(new DecelerateInterpolator());
-            anim.addUpdateListener(a -> {
-                progress = (float) a.getAnimatedValue();
-                invalidate();
-            });
-            anim.start();
+            fillPaint.setStyle(Paint.Style.FILL);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(1.1f * density);
+            strokePaint.setColor(HEX_OUTLINE_ACTIVE);
         }
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            int w = Math.round(44f * density);
+            int w = MeasureSpec.getSize(widthMeasureSpec);
             int h = Math.round(24f * density);
             setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize(h, heightMeasureSpec));
         }
@@ -677,122 +693,47 @@ public final class SnakesUi {
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            float ins = 1.0f * density;
-            trackRect.set(ins, ins, w - ins, h - ins);
-            float rad = (h - ins * 2f) * 0.5f;
+            float bodyW = Math.min(w * 0.72f, 260f * density);
+            float bodyL = (w - bodyW) * 0.5f;
+            float bodyR = w - bodyL;
+            float top = 3f * density;
+            float bot = h - 3f * density;
 
-            trackPaint.setColor(lerpColor(Color.rgb(18, 20, 52), Color.rgb(34, 28, 168), progress));
-            canvas.drawRoundRect(trackRect, rad, rad, trackPaint);
+            buildMenuHexPath(barPath, bodyL, top, bodyR, bot, true, w, density);
+            fillPaint.setColor(HEX_FILL);
+            canvas.drawPath(barPath, fillPaint);
+            canvas.drawPath(barPath, strokePaint);
 
-            borderPaint.setColor(lerpColor(Color.rgb(54, 58, 118), HEX_OUTLINE_ACTIVE, progress));
-            canvas.drawRoundRect(trackRect, rad, rad, borderPaint);
+            // Scanning Snakes segments inside the bar
+            int segs = 12;
+            float bevel = (bot - top) * 0.30f;
+            float innerL = bodyL + bevel + 4f * density;
+            float innerR = bodyR - bevel - 4f * density;
+            float innerW = Math.max(10f, innerR - innerL);
+            float gap = 3f * density;
+            float segW = (innerW - gap * (segs - 1)) / segs;
+            float phase = ((SystemClock.uptimeMillis() % 1100L) / 1100.0f) * segs;
 
-            float thumbR = rad - 3.2f * density;
-            float leftCx = ins + rad;
-            float rightCx = w - ins - rad;
-            float cx = leftCx + (rightCx - leftCx) * progress;
-            float cy = h * 0.5f;
+            for (int i = 0; i < segs; i++) {
+                float dist = Math.abs(i - phase);
+                if (dist > segs * 0.5f) dist = segs - dist;
+                float lit = Math.max(0f, 1.0f - dist / 2.6f);
+                int r = Math.round(34 + lit * 216);
+                int g = Math.round(34 + lit * 218);
+                int b = Math.round(136 + lit * 119);
+                fillPaint.setColor(Color.rgb(r, g, b));
+                float sx = innerL + i * (segW + gap);
+                canvas.drawRect(sx, top + 3.5f * density, sx + segW, bot - 3.5f * density, fillPaint);
+            }
 
-            thumbPaint.setColor(lerpColor(Color.rgb(132, 138, 192), TEXT_WHITE, progress));
-            canvas.drawCircle(cx, cy, thumbR, thumbPaint);
-        }
-
-        private static int lerpColor(int a, int b, float t) {
-            int r = Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * t);
-            int g = Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * t);
-            int bl = Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t);
-            return Color.rgb(r, g, bl);
+            if (getVisibility() == VISIBLE && isAttachedToWindow()) {
+                postInvalidateDelayed(33L);
+            }
         }
     }
 
     /**
-     * Clean, spacious option row with smooth animated SnakesSwitch.
-     */
-    public static final class ToggleRow extends LinearLayout {
-        public interface OnToggleListener {
-            void onToggled(boolean checked);
-        }
-
-        private boolean checked;
-        private final SnakesSwitch switchView;
-        private final TextView titleView;
-
-        public ToggleRow(Context context, String title, String subtitle, boolean initial, OnToggleListener listener) {
-            super(context);
-            this.checked = initial;
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(dp(context, 4), dp(context, 10), dp(context, 4), dp(context, 10));
-            setClickable(true);
-            setFocusable(true);
-
-            LinearLayout labels = new LinearLayout(context);
-            labels.setOrientation(VERTICAL);
-            LayoutParams lblLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lblLp.setMarginEnd(dp(context, 14));
-            addView(labels, lblLp);
-
-            titleView = new TextView(context);
-            titleView.setText(title);
-            titleView.setTextSize(14.5f);
-            titleView.setTypeface(mediumTypeface());
-            labels.addView(titleView);
-
-            if (subtitle != null && !subtitle.isEmpty()) {
-                TextView subView = new TextView(context);
-                subView.setText(subtitle);
-                subView.setTextSize(12f);
-                subView.setTextColor(TEXT_MUTED);
-                subView.setPadding(0, dp(context, 1.5f), 0, 0);
-                labels.addView(subView);
-            }
-
-            switchView = new SnakesSwitch(context, initial);
-            addView(switchView);
-            syncVisual(false);
-
-            setOnClickListener(v -> {
-                checked = !checked;
-                syncVisual(true);
-                if (listener != null) listener.onToggled(checked);
-            });
-        }
-
-        public void setChecked(boolean val) {
-            this.checked = val;
-            syncVisual(false);
-        }
-
-        @Override
-        protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
-            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
-            if (gainFocus) {
-                setBackground(new ChamferedPanelDrawable(
-                        getContext(), Color.argb(110, 32, 46, 150), ACCENT_CYAN, 6f));
-            } else {
-                setBackground(null);
-            }
-        }
-
-        @Override
-        public boolean onKeyUp(int keyCode, KeyEvent event) {
-            if (keyCode == KeyEvent.KEYCODE_BUTTON_A
-                    || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
-                    || keyCode == KeyEvent.KEYCODE_ENTER) {
-                performClick();
-                return true;
-            }
-            return super.onKeyUp(keyCode, event);
-        }
-
-        private void syncVisual(boolean animate) {
-            titleView.setTextColor(checked ? TEXT_WHITE : TEXT_PERIWINKLE);
-            switchView.setChecked(checked, animate);
-        }
-    }
-
-    /**
-     * Clean centered screen title matching Snakes' real menu headings (e.g., "Options", "Single Player").
+     * Clean centered white heading matching Snakes' CLabelWidget titles.
      */
     public static TextView makePageTitle(Context ctx, String text) {
         TextView tv = new TextView(ctx);
@@ -808,177 +749,5 @@ public final class SnakesUi {
         lp.bottomMargin = dp(ctx, 14);
         tv.setLayoutParams(lp);
         return tv;
-    }
-
-    /**
-     * Hairline divider between rows.
-     */
-    public static View makeDivider(Context ctx) {
-        View v = new View(ctx);
-        v.setBackgroundColor(Color.argb(72, 74, 84, 186));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(ctx, 0.75f)));
-        v.setLayoutParams(lp);
-        return v;
-    }
-
-    /**
-     * Quiet uppercase-spaced section label for settings panels.
-     */
-    public static TextView makeSectionLabel(Context ctx, String text, int topPadDp, int bottomPadDp) {
-        TextView tv = new TextView(ctx);
-        tv.setText(text);
-        tv.setTextColor(TEXT_PERIWINKLE);
-        tv.setTextSize(12f);
-        tv.setTypeface(boldTypeface());
-        tv.setLetterSpacing(0.08f);
-        tv.setPadding(dp(ctx, 4), dp(ctx, topPadDp), dp(ctx, 4), dp(ctx, bottomPadDp));
-        return tv;
-    }
-
-    /**
-     * Minimal Evolver-bar styled opacity/tuning slider with D-pad/gamepad support.
-     */
-    public static final class EvolverSlider extends View {
-        public interface OnValueListener {
-            void onChanged(int value, boolean finalCommit);
-        }
-
-        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fillPaint  = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF trackRect = new RectF();
-        private final RectF fillRect  = new RectF();
-        private final float density;
-
-        private final int minVal;
-        private final int maxVal;
-        private int value;
-        private final OnValueListener listener;
-
-        public EvolverSlider(Context ctx, int minVal, int maxVal, int initial, OnValueListener listener) {
-            super(ctx);
-            this.density = ctx.getResources().getDisplayMetrics().density;
-            this.minVal = minVal;
-            this.maxVal = maxVal;
-            this.value = Math.max(minVal, Math.min(maxVal, initial));
-            this.listener = listener;
-            setFocusable(true);
-
-            trackPaint.setStyle(Paint.Style.FILL);
-            trackPaint.setColor(Color.rgb(16, 18, 52));
-
-            fillPaint.setStyle(Paint.Style.FILL);
-            fillPaint.setColor(EVOLVER_BLUE);
-
-            thumbPaint.setStyle(Paint.Style.FILL);
-            thumbPaint.setColor(TEXT_WHITE);
-
-            strokePaint.setStyle(Paint.Style.STROKE);
-            strokePaint.setStrokeWidth(1.0f * density);
-            strokePaint.setColor(Color.rgb(66, 74, 166));
-        }
-
-        public void setValue(int val) {
-            int clamped = Math.max(minVal, Math.min(maxVal, val));
-            if (clamped != this.value) {
-                this.value = clamped;
-                invalidate();
-            }
-        }
-
-        @Override
-        protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
-            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
-            invalidate();
-        }
-
-        @Override
-        public boolean onKeyDown(int keyCode, KeyEvent event) {
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                int step = Math.max(1, (maxVal - minVal) / 14);
-                int delta = (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) ? step : -step;
-                int nv = Math.max(minVal, Math.min(maxVal, value + delta));
-                if (nv != value) {
-                    value = nv;
-                    invalidate();
-                    if (listener != null) listener.onChanged(value, true);
-                }
-                return true;
-            }
-            return super.onKeyDown(keyCode, event);
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            int w = MeasureSpec.getSize(widthMeasureSpec);
-            int h = Math.round(34f * density);
-            setMeasuredDimension(resolveSize(w, widthMeasureSpec), resolveSize(h, heightMeasureSpec));
-        }
-
-        private void updateFromX(float x, boolean commit) {
-            float pad = 12f * density;
-            float usable = Math.max(1f, getWidth() - pad * 2f);
-            float frac = Math.max(0f, Math.min(1f, (x - pad) / usable));
-            int nv = minVal + Math.round(frac * (maxVal - minVal));
-            if (nv != value || commit) {
-                value = nv;
-                invalidate();
-                if (listener != null) listener.onChanged(value, commit);
-            }
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                    updateFromX(event.getX(), false);
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    updateFromX(event.getX(), false);
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    updateFromX(event.getX(), true);
-                    getParent().requestDisallowInterceptTouchEvent(false);
-                    return true;
-                default:
-                    return super.onTouchEvent(event);
-            }
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            int w = getWidth();
-            int h = getHeight();
-            if (w <= 0 || h <= 0) return;
-
-            float pad = 12f * density;
-            float midY = h * 0.5f;
-            float trackH = 6f * density;
-            float r = trackH * 0.5f;
-            float left = pad;
-            float right = w - pad;
-            float frac = (float) (value - minVal) / Math.max(1, maxVal - minVal);
-            float thumbX = left + (right - left) * frac;
-
-            trackRect.set(left, midY - r, right, midY + r);
-            canvas.drawRoundRect(trackRect, r, r, trackPaint);
-            strokePaint.setColor(isFocused() ? ACCENT_CYAN : Color.rgb(66, 74, 166));
-            strokePaint.setStrokeWidth((isFocused() ? 1.6f : 1.0f) * density);
-            canvas.drawRoundRect(trackRect, r, r, strokePaint);
-
-            if (thumbX > left + 1f) {
-                fillRect.set(left, midY - r, thumbX, midY + r);
-                canvas.drawRoundRect(fillRect, r, r, fillPaint);
-            }
-
-            if (isFocused()) {
-                canvas.drawCircle(thumbX, midY, 10.5f * density, strokePaint);
-            }
-            canvas.drawCircle(thumbX, midY, 8f * density, thumbPaint);
-        }
     }
 }

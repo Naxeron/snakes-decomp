@@ -149,16 +149,42 @@ public final class GameDataManager {
         return false;
     }
 
-    public static String getSaveSummary(Context ctx) {
+    public static int getSaveCount(Context ctx) {
         File saveDir = getSaveDir(ctx);
-        if (!saveDir.isDirectory()) return "No save data yet";
+        if (!saveDir.isDirectory()) return 0;
         File[] files = saveDir.listFiles();
-        if (files == null || files.length == 0) return "No save data yet";
+        if (files == null) return 0;
         int count = 0;
         for (File f : files) {
             if (f.isFile() && f.length() > 0 && !f.getName().endsWith(".tmp")) count++;
         }
+        return count;
+    }
+
+    public static String getSaveSummary(Context ctx) {
+        int count = getSaveCount(ctx);
         return count == 0 ? "No save data yet" : (count + " save file(s) stored in app data");
+    }
+
+    /**
+     * Compact status string (<= 24 chars) designed to fit cleanly inside Snakes' native 176px menu label.
+     */
+    public static String getCompactStatusLine(Context ctx) {
+        File appDir = getAppDir(ctx);
+        String ed = "Snakes";
+        if (appDir.isDirectory()) {
+            Validation v = validateDirectory(appDir);
+            if (v.editionLabel.contains("3rd")) {
+                ed = "S60 3rd";
+            } else if (v.editionLabel.contains("N-Gage")) {
+                ed = "N-Gage";
+            } else {
+                ed = "Symbian S60";
+            }
+        }
+        int saves = getSaveCount(ctx);
+        String saveStr = (saves == 0) ? "No saves" : (saves == 1 ? "1 save" : (saves + " saves"));
+        return ed + " - " + saveStr;
     }
 
     /**

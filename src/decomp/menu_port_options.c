@@ -28,6 +28,7 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define IMP_VEC_NEW_L                0x10092E3Cu
 #define IMP_CBASE_NEW_L              0x1009317Cu
 
+#define FN_ENGINE_LOAD_SETTINGS_TRAP 0x10020660u
 #define FN_ENGINE_SAVE_SETTINGS_L    0x10020948u
 #define FN_ENGINE_OPEN_PAUSE_MENU    0x100212A4u
 #define FN_ENGINE_REQUEST_PAUSE      0x1002145Cu
@@ -69,9 +70,11 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define LOC_OK                       0x5DED8063u
 #define LOC_SETTINGS_TITLE           0x5DED81F8u
 #define LOC_BACK                     0x5DED81FCu
+#define LOC_YES                      0x5DED81FDu
+#define LOC_NO                       0x5DED81FEu
 #define LOC_BLUETOOTH                0x5DED8258u
 
-/* Port Widget IDs (0x0210..0x024F) */
+/* Port Widget IDs (0x0210..0x025F) */
 #define ITEM_VIS_PRESET              0x0210u
 #define ITEM_VIS_RENDERER            0x0211u
 #define ITEM_VIS_ASPECT              0x0212u
@@ -110,6 +113,14 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define ITEM_DECK_SIZE               0x0247u
 #define ITEM_DECK_ALPHA              0x0248u
 
+#define ITEM_FILES_EXPORT_SAVES      0x0251u
+#define ITEM_FILES_IMPORT_SAVES      0x0252u
+#define ITEM_FILES_IMPORT_PKG        0x0253u
+#define ITEM_FILES_IMPORT_FOLDER     0x0254u
+#define ITEM_FILES_REMOVE            0x0255u
+#define ITEM_FILES_REMOVE_YES        0x0256u
+#define ITEM_FILES_REMOVE_NO         0x0257u
+
 /* ================= Symbian Guest EBufC String Pool ================= */
 /* Symbian TDesC16 EBufC (type 0): uint32_t len; uint16_t utf16[len+1]; */
 enum {
@@ -121,6 +132,13 @@ enum {
     STR_TUNING,
     STR_CONTROL_TUNING,
     STR_DECK_STYLE,
+    STR_EXPORT_SAVES,
+    STR_IMPORT_SAVES,
+    STR_IMPORT_PKG,
+    STR_IMPORT_FOLDER,
+    STR_REMOVE_FILES,
+    STR_REMOVE_TITLE,
+    STR_REMOVE_SUB,
 
     /* Dynamic Sound page selectors */
     STR_DYN_HD_AUDIO,
@@ -162,6 +180,9 @@ enum {
     STR_DYN_DECK_SIZE,
     STR_DYN_DECK_ALPHA,
 
+    /* Dynamic Game Files status line */
+    STR_DYN_FILES_STATUS,
+
     STR_SLOT_COUNT
 };
 
@@ -171,6 +192,7 @@ enum {
 /* ================= Module State ================= */
 static uint32_t s_str_pool_va        = 0;
 static uint32_t s_eng_va             = 0;
+static uint32_t s_files_status_lbl   = 0;
 static bool     s_force_enable       = false;
 static bool     s_cfg_changed        = false;
 static AndroidTouchConfig s_touch_cfg;
@@ -282,6 +304,13 @@ static void init_static_strings(void) {
     str_slot_set(STR_TUNING,         "Tuning");
     str_slot_set(STR_CONTROL_TUNING, "Control Tuning");
     str_slot_set(STR_DECK_STYLE,     "Deck Style");
+    str_slot_set(STR_EXPORT_SAVES,   "Export Saves");
+    str_slot_set(STR_IMPORT_SAVES,   "Import Saves");
+    str_slot_set(STR_IMPORT_PKG,     "Import ZIP / SIS");
+    str_slot_set(STR_IMPORT_FOLDER,  "Import Folder");
+    str_slot_set(STR_REMOVE_FILES,   "Remove Files");
+    str_slot_set(STR_REMOVE_TITLE,   "Remove Game Files?");
+    str_slot_set(STR_REMOVE_SUB,     "Saves will be kept.");
 }
 
 /* ================= Native Widget Builders (1:1 Symbian) ================= */
@@ -289,7 +318,8 @@ static uint32_t get_loc_str(Cpu *cpu, uint32_t menu_sys, uint32_t loc_id) {
     return gcall2(cpu, FN_LOC_GET_STR, mem_r32(menu_sys + 0x28Cu), loc_id);
 }
 
-static uint32_t make_label(Cpu *cpu, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t str_va) {
+static uint32_t make_label_colored(Cpu *cpu, int32_t x, int32_t y, int32_t w, int32_t h,
+                                   uint32_t str_va, uint32_t rgb444) {
     uint32_t obj = gcall1(cpu, IMP_CBASE_NEW_L, 0x144u);
     if (obj == 0) return 0;
     uint32_t s[16];
@@ -299,7 +329,7 @@ static uint32_t make_label(Cpu *cpu, int32_t x, int32_t y, int32_t w, int32_t h,
     mem_w32(cpu->r[13] + 0x00u, (uint32_t)h);
     mem_w32(cpu->r[13] + 0x04u, str_va);
     mem_w32(cpu->r[13] + 0x08u, 0x1000u); /* scale 1.0 */
-    mem_w32(cpu->r[13] + 0x0Cu, 0x0FFFu); /* white */
+    mem_w32(cpu->r[13] + 0x0Cu, rgb444);
     mem_w32(cpu->r[13] + 0x10u, 1u);      /* center align */
     mem_w32(cpu->r[13] + 0x14u, 0u);
     cpu->r[0] = obj;
@@ -311,6 +341,10 @@ static uint32_t make_label(Cpu *cpu, int32_t x, int32_t y, int32_t w, int32_t h,
     cpu->r[13] = sp_save;
     memcpy(cpu->r, s, sizeof(s));
     return obj;
+}
+
+static uint32_t make_label(Cpu *cpu, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t str_va) {
+    return make_label_colored(cpu, x, y, w, h, str_va, 0x0FFFu);
 }
 
 static uint32_t make_button(Cpu *cpu, uint32_t id, int32_t x, int32_t y, int32_t w, int32_t h,
@@ -425,14 +459,15 @@ static void add_page(Cpu *cpu, uint32_t menu_sys, uint32_t page_id, uint32_t lay
 
 /* ================= Public Lifecycle ================= */
 void menu_port_init(void) {
-    s_str_pool_va     = 0;
-    s_eng_va          = 0;
-    s_cfg_changed     = false;
-    s_ptr_page        = 0;
-    s_ptr_item        = 0;
-    s_ptr_slider      = 0;
-    s_ptr_empty_page  = 0;
-    s_ptr_splash_down = false;
+    s_str_pool_va      = 0;
+    s_eng_va           = 0;
+    s_files_status_lbl = 0;
+    s_cfg_changed      = false;
+    s_ptr_page         = 0;
+    s_ptr_item         = 0;
+    s_ptr_slider       = 0;
+    s_ptr_empty_page   = 0;
+    s_ptr_splash_down  = false;
     android_bridge_get_touch_config(&s_touch_cfg);
 }
 
@@ -459,6 +494,19 @@ bool menu_port_is_menu_active(Cpu *cpu) {
     uint32_t mgr = mem_r32(s_eng_va + ENG_OFF_MENU_MGR);
     if (mgr == 0) return false;
     return (gcall1(cpu, FN_MENU_IS_ACTIVE, mgr) & 0xFFu) != 0;
+}
+
+static void update_files_status_string(void) {
+    char status_buf[64];
+    int tone = ANDROID_FILES_TONE_NORMAL;
+    android_bridge_get_files_status(status_buf, sizeof(status_buf), &tone);
+    str_slot_set(STR_DYN_FILES_STATUS, status_buf);
+    if (s_files_status_lbl != 0) {
+        uint32_t col = 0x0AAFu; /* Snakes periwinkle */
+        if (tone == ANDROID_FILES_TONE_OK)    col = 0x06FAu; /* emerald */
+        if (tone == ANDROID_FILES_TONE_ERROR) col = 0x0F77u; /* soft coral */
+        mem_w32(s_files_status_lbl + 0x134u, col);
+    }
 }
 
 /* ================= Dynamic Label Formatting ================= */
@@ -529,6 +577,9 @@ static void update_all_dynamic_strings(void) {
     str_slot_set(STR_DYN_DECK_SIZE, buf);
     snprintf(buf, sizeof(buf), "Alpha %d%%", s_touch_cfg.touch_opacity);
     str_slot_set(STR_DYN_DECK_ALPHA, buf);
+
+    /* Game Files live status */
+    update_files_status_string();
 }
 
 /* ================= Native Menu Page Creation ================= */
@@ -544,6 +595,14 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
     uint32_t s_ctrl = str_slot_va(STR_CONTROLS);
     uint32_t s_snd  = get_loc_str(cpu, menu_sys, LOC_SOUND);
     uint32_t s_lang = get_loc_str(cpu, menu_sys, LOC_LANGUAGE);
+    uint32_t s_yes  = get_loc_str(cpu, menu_sys, LOC_YES);
+    uint32_t s_no   = get_loc_str(cpu, menu_sys, LOC_NO);
+
+#ifdef __ANDROID__
+    bool show_mobile = true;
+#else
+    bool show_mobile = s_force_enable;
+#endif
 
     /* ---- 1. Enhanced 0x03EB (Settings) ---- */
     {
@@ -553,15 +612,15 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         w[n++] = make_button(cpu, MENU_ITEM_PORT_VISUALS, 37, 55, 100, 20, str_slot_va(STR_VISUALS));
         w[n++] = make_button(cpu, 0x10u, 37, 80, 100, 20, s_ctrl);
         w[n++] = make_button(cpu, 0x11u, 37, 105, 100, 20, s_snd);
-#ifdef __ANDROID__
-        w[n++] = make_button(cpu, MENU_ITEM_PORT_TOUCH, 37, 130, 100, 20, str_slot_va(STR_TOUCH));
-#else
-        w[n++] = make_button(cpu, 0xADu, 37, 130, 100, 20, get_loc_str(cpu, menu_sys, LOC_BLUETOOTH));
-#endif
+        if (show_mobile) {
+            w[n++] = make_button(cpu, MENU_ITEM_PORT_TOUCH, 37, 130, 100, 20, str_slot_va(STR_TOUCH));
+        } else {
+            w[n++] = make_button(cpu, 0xADu, 37, 130, 100, 20, get_loc_str(cpu, menu_sys, LOC_BLUETOOTH));
+        }
         w[n++] = make_button(cpu, 0x12u, 37, 155, 100, 20, s_lang);
-#ifdef __ANDROID__
-        w[n++] = make_button(cpu, MENU_ITEM_PORT_GAME_FILES, 37, 180, 100, 20, str_slot_va(STR_GAME_FILES));
-#endif
+        if (show_mobile) {
+            w[n++] = make_button(cpu, MENU_ITEM_PORT_GAME_FILES, 37, 180, 100, 20, str_slot_va(STR_GAME_FILES));
+        }
         w[n++] = make_button(cpu, 7u, 37, 180, 100, 20, s_back);
         add_page(cpu, menu_sys, 0x03EBu, 2u, w, n);
     }
@@ -574,9 +633,9 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         w[n++] = make_button(cpu, MENU_ITEM_PORT_VISUALS, 37, 55, 100, 20, str_slot_va(STR_VISUALS));
         w[n++] = make_button(cpu, 0x10u, 37, 80, 100, 20, s_ctrl);
         w[n++] = make_button(cpu, 0x11u, 37, 105, 100, 20, s_snd);
-#ifdef __ANDROID__
-        w[n++] = make_button(cpu, MENU_ITEM_PORT_TOUCH, 37, 130, 100, 20, str_slot_va(STR_TOUCH));
-#endif
+        if (show_mobile) {
+            w[n++] = make_button(cpu, MENU_ITEM_PORT_TOUCH, 37, 130, 100, 20, str_slot_va(STR_TOUCH));
+        }
         w[n++] = make_button(cpu, 7u, 37, 155, 100, 20, s_back);
         add_page(cpu, menu_sys, 0x040Au, 2u, w, n);
     }
@@ -691,6 +750,35 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         w[n++] = make_button(cpu,   7u,                   37, 154, 100, 20, s_back);
         add_page(cpu, menu_sys, MENU_PAGE_PORT_DECK_STYLE, 2u, w, n);
     }
+
+    /* ---- 10. 0x0507: Game Files & Save Backups (8 items, layout=2, y=10..178) ---- */
+    {
+        uint32_t w[8];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu, 0, 10, 176, 20, str_slot_va(STR_GAME_FILES));
+        s_files_status_lbl = make_label_colored(cpu, 0, 34, 176, 20,
+                                                str_slot_va(STR_DYN_FILES_STATUS), 0x0AAFu);
+        w[n++] = s_files_status_lbl;
+        w[n++] = make_button(cpu, ITEM_FILES_EXPORT_SAVES,  18,  58, 140, 20, str_slot_va(STR_EXPORT_SAVES));
+        w[n++] = make_button(cpu, ITEM_FILES_IMPORT_SAVES,  18,  82, 140, 20, str_slot_va(STR_IMPORT_SAVES));
+        w[n++] = make_button(cpu, ITEM_FILES_IMPORT_PKG,    18, 106, 140, 20, str_slot_va(STR_IMPORT_PKG));
+        w[n++] = make_button(cpu, ITEM_FILES_IMPORT_FOLDER, 18, 130, 140, 20, str_slot_va(STR_IMPORT_FOLDER));
+        w[n++] = make_button(cpu, ITEM_FILES_REMOVE,        18, 154, 140, 20, str_slot_va(STR_REMOVE_FILES));
+        w[n++] = make_button(cpu, 7u,                       37, 178, 100, 20, s_back);
+        add_page(cpu, menu_sys, MENU_PAGE_PORT_GAME_FILES, 2u, w, n);
+        update_files_status_string();
+    }
+
+    /* ---- 11. 0x0508: Remove Game Files Confirm (4 items, layout=2, y=58..130) ---- */
+    {
+        uint32_t w[4];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu, 0, 58, 176, 20, str_slot_va(STR_REMOVE_TITLE));
+        w[n++] = make_label_colored(cpu, 0, 82, 176, 20, str_slot_va(STR_REMOVE_SUB), 0x0AAFu);
+        w[n++] = make_button(cpu, ITEM_FILES_REMOVE_NO,  37, 106, 100, 20, s_no);
+        w[n++] = make_button(cpu, ITEM_FILES_REMOVE_YES, 37, 130, 100, 20, s_yes);
+        add_page(cpu, menu_sys, MENU_PAGE_PORT_REMOVE_CONFIRM, 2u, w, n);
+    }
 }
 
 /* ================= Page Refresh ================= */
@@ -699,7 +787,7 @@ void menu_port_refresh_page(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t page
     if (!menu_port_is_enabled() || page == 0) return;
 
     if (page_id != 0x03F0u &&
-        (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_DECK_STYLE)) {
+        (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_REMOVE_CONFIRM)) {
         return;
     }
 
@@ -788,7 +876,7 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
             return true;
         }
         if (item_id == MENU_ITEM_PORT_GAME_FILES) {
-            android_bridge_request_open_files();
+            push_page_id(cpu, eng, MENU_PAGE_PORT_GAME_FILES);
             return true;
         }
         return false;
@@ -827,7 +915,7 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
         return false;
     }
 
-    if (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_DECK_STYLE) {
+    if (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_REMOVE_CONFIRM) {
         return false;
     }
 
@@ -1044,15 +1132,67 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
         return true;
     }
 
+    case MENU_PAGE_PORT_GAME_FILES: {
+        if (item_id == ITEM_FILES_EXPORT_SAVES) {
+            gcall1(cpu, FN_ENGINE_SAVE_SETTINGS_L, eng);
+            android_bridge_request_file_action(ANDROID_FILE_ACT_EXPORT_SAVES);
+            return true;
+        }
+        if (item_id == ITEM_FILES_IMPORT_SAVES) {
+            android_bridge_request_file_action(ANDROID_FILE_ACT_IMPORT_SAVES);
+            return true;
+        }
+        if (item_id == ITEM_FILES_IMPORT_PKG) {
+            android_bridge_request_file_action(ANDROID_FILE_ACT_IMPORT_PKG);
+            return true;
+        }
+        if (item_id == ITEM_FILES_IMPORT_FOLDER) {
+            android_bridge_request_file_action(ANDROID_FILE_ACT_IMPORT_FOLDER);
+            return true;
+        }
+        if (item_id == ITEM_FILES_REMOVE) {
+            push_page_id(cpu, eng, MENU_PAGE_PORT_REMOVE_CONFIRM);
+            return true;
+        }
+        return true;
+    }
+
+    case MENU_PAGE_PORT_REMOVE_CONFIRM: {
+        if (item_id == ITEM_FILES_REMOVE_YES) {
+            android_bridge_request_file_action(ANDROID_FILE_ACT_REMOVE_FILES);
+            return true;
+        }
+        pop_page(cpu, eng);
+        return true;
+    }
+
     default:
         return false;
+    }
+}
+
+/* ================= Async Platform Bridge Sync ================= */
+void menu_port_poll_bridge(Cpu *cpu) {
+    if (!menu_port_is_enabled()) return;
+    bool dirty = false;
+
+    if (android_bridge_poll_reload_saves() && s_eng_va != 0) {
+        gcall1(cpu, FN_ENGINE_LOAD_SETTINGS_TRAP, s_eng_va);
+        dirty = true;
+    }
+    if (android_bridge_poll_files_status_dirty()) {
+        update_files_status_string();
+        dirty = true;
+    }
+    if (dirty) {
+        g_rt.frame_dirty = true;
     }
 }
 
 /* ================= Gear Button / F2 Shortcut ================= */
 static bool is_settings_page_id(uint32_t id) {
     return id == 0x03EBu || id == 0x040Au || id == 0x03F0u || id == 0x03EEu ||
-           (id >= MENU_PAGE_PORT_VISUALS && id <= MENU_PAGE_PORT_DECK_STYLE);
+           (id >= MENU_PAGE_PORT_VISUALS && id <= MENU_PAGE_PORT_REMOVE_CONFIRM);
 }
 
 void menu_port_open_settings(Cpu *cpu) {

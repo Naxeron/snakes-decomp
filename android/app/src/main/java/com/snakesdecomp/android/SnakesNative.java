@@ -55,6 +55,17 @@ public final class SnakesNative {
     public static final int HAPTIC_WALL   = 4;
     public static final int HAPTIC_DEATH  = 5;
 
+    public static final int FILE_ACT_NONE          = 0;
+    public static final int FILE_ACT_EXPORT_SAVES  = 1;
+    public static final int FILE_ACT_IMPORT_SAVES  = 2;
+    public static final int FILE_ACT_IMPORT_PKG    = 3;
+    public static final int FILE_ACT_IMPORT_FOLDER = 4;
+    public static final int FILE_ACT_REMOVE_FILES  = 5;
+
+    public static final int FILES_TONE_NORMAL      = 0;
+    public static final int FILES_TONE_OK          = 1;
+    public static final int FILES_TONE_ERROR       = 2;
+
     private SnakesNative() {}
 
     public static native void nativeSendKey(int scanCode, int keyCode, boolean pressed);
@@ -101,6 +112,7 @@ public final class SnakesNative {
             boolean touchMirror,
             boolean haptics
     );
-    public static native int[]   nativePollSavedPrefs();
-    public static native boolean nativePollOpenFilesRequest();
+    public static native int[] nativePollSavedPrefs();
+    public static native int   nativePollFileActionRequest();
+    public static native void  nativeSetFilesStatus(String status, int tone, boolean reloadSaves);
 }
