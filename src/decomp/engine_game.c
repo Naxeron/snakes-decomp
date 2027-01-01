@@ -817,6 +817,9 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
     uint32_t win_sp = mem_r32(eng_va + ENG_OFF_WINDOW_SPRITE);
     int32_t win_frame = (int32_t)mem_r32(win_sp + 0x28u);
 
+    int32_t pt_top = gl_portrait_hud_top_shift();
+    int32_t pt_bot = gl_portrait_hud_bot_shift();
+
     if (held != -1 || win_frame > 0) {
         int32_t ws = gl_widescreen_hud_shift();
         call_guest_fn(cpu, 0x1002D0E8u, rend_va, (uint32_t)-3000, 0, 0);
@@ -831,7 +834,7 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
             if (icon_idx >= 0) {
                 uint32_t icon_sp = mem_r32(mem_r32(eng_va + ENG_OFF_POWERUP_SPRITES) + (uint32_t)icon_idx * 4u);
                 uint32_t stk[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 12u };
-                call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)(0x23 - ws), 0xB8u, icon_sp, stk, 3);
+                call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)(0x23 - ws), (uint32_t)(0xB8 + pt_bot), icon_sp, stk, 3);
                 if (!g_interp_subframe)
                     call_guest_fn(cpu, 0x1008D280u, icon_sp, 0, 0, 0);
             } else {
@@ -841,7 +844,7 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
             adv_win = 1;
         }
         uint32_t stk[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 12u };
-        call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)(0x23 - ws), 0xB8u, win_sp, stk, 3);
+        call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)(0x23 - ws), (uint32_t)(0xB8 + pt_bot), win_sp, stk, 3);
         if (adv_win && !g_interp_subframe)
             call_guest_fn(cpu, 0x1008D280u, win_sp, 0, 0, 0);
     }
@@ -859,21 +862,21 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
 
             call_guest_fn(cpu, 0x1002D0E8u, rend_va, (uint32_t)-3000, 0, 0);
             uint32_t stk3[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-            call_guest_fn_stack(cpu, 0x10038B98u, rend_va, 0x2Au, 0x11u,
+            call_guest_fn_stack(cpu, 0x10038B98u, rend_va, 0x2Au, (uint32_t)(0x11 + pt_top),
                                 mem_r32(eng_va + ENG_OFF_EVOLVER_EMPTY), stk3, 3);
             uint32_t stk4[4] = { mem_r32(eng_va + ENG_OFF_EVOLVER_FULL), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-            call_guest_fn_stack(cpu, 0x10038A70u, rend_va, 0x2Au, 0x11u, (uint32_t)crop, stk4, 4);
+            call_guest_fn_stack(cpu, 0x10038A70u, rend_va, 0x2Au, (uint32_t)(0x11 + pt_top), (uint32_t)crop, stk4, 4);
         }
 
         call_guest_fn(cpu, 0x1002D0E8u, rend_va, (uint32_t)-1000, 0, 0);
         r->iOverrideColor = 0x0FFFu;
         r->iUseOverrideColor = 1u;
-        call_guest_fn(cpu, 0x10016F70u, eng_va, 5u, 3u, 1u);
+        call_guest_fn(cpu, 0x10016F70u, eng_va, 5u, (uint32_t)(3 + pt_top), 1u);
 
         call_guest_fn(cpu, 0x1002D0E8u, rend_va, (uint32_t)-3000, 0, 0);
         {
             uint32_t stk[4] = { mem_r32(local_snake + 0xC40u), 6u, 0xFFFFFFFFu, 12u };
-            call_guest_fn_stack(cpu, 0x10038C98u, rend_va, 0x32u, 8u,
+            call_guest_fn_stack(cpu, 0x10038C98u, rend_va, 0x32u, (uint32_t)(8 + pt_top),
                                 mem_r32(eng_va + ENG_OFF_BIGFATNUMBERS), stk, 4);
         }
 
@@ -886,7 +889,7 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
         uint32_t vec_font = mem_r32(mem_r32(eng_va + ENG_OFF_MENU_MGR) + 0x284u);
         {
             uint32_t stk[4] = { vec_font, str_va, 0x0FFFu, 0u };
-            call_guest_fn_stack(cpu, 0x10038508u, rend_va, 0x90u, 3u, (uint32_t)FX_ONE, stk, 4);
+            call_guest_fn_stack(cpu, 0x10038508u, rend_va, 0x90u, (uint32_t)(3 + pt_top), (uint32_t)FX_ONE, stk, 4);
         }
 
         if (mem_r8(local_snake + 0xC5Du) != 0) {
@@ -942,10 +945,10 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
         int32_t ws = gl_widescreen_hud_shift();
         {
             uint32_t stk[5] = { vec_font, local_score, 5u, 0xFFFFu, 0u };
-            call_guest_fn_stack(cpu, 0x10038700u, rend_va, (uint32_t)(4 - ws), 5u, 0x2000u, stk, 5);
+            call_guest_fn_stack(cpu, 0x10038700u, rend_va, (uint32_t)(4 - ws), (uint32_t)(5 + pt_top), 0x2000u, stk, 5);
         }
 
-        int32_t y_opp = ((30 - (int32_t)(opp_cnt * 10u)) >> 1) + 5;
+        int32_t y_opp = ((30 - (int32_t)(opp_cnt * 10u)) >> 1) + 5 + pt_top;
         for (uint32_t i = 0; i < opp_cnt; i++) {
             if (opp_scores[i] == -1) continue;
             uint32_t col = mem_r32(eng_va + 0x1850u + (uint32_t)opp_ids[i] * 4u);
@@ -954,7 +957,7 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
                                 mem_r32(eng_va + ENG_OFF_FATNUMBERS), stk, 4);
             y_opp += 10;
         }
-        call_guest_fn(cpu, 0x10016F70u, eng_va, (uint32_t)(5 - ws), 0x1Eu, 0u);
+        call_guest_fn(cpu, 0x10016F70u, eng_va, (uint32_t)(5 - ws), (uint32_t)(0x1E + pt_top), 0u);
     }
 
     r->iField24C = 0;

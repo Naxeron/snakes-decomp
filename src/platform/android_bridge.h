@@ -63,6 +63,14 @@ typedef struct AndroidTouchConfig {
 #define ANDROID_FILES_TONE_OK          1
 #define ANDROID_FILES_TONE_ERROR       2
 
+typedef struct AndroidSafeInsets {
+    int   left;
+    int   top;
+    int   right;
+    int   bottom;
+    float density;
+} AndroidSafeInsets;
+
 struct PortConfig;
 
 #ifdef __ANDROID__
@@ -83,16 +91,23 @@ void android_bridge_get_files_status(char *out_buf, size_t buf_sz, int *out_tone
 bool android_bridge_poll_files_status_dirty(void);
 bool android_bridge_poll_reload_saves(void);
 bool android_bridge_get_viewport(int *x, int *y, int *w, int *h);
+void android_bridge_get_safe_insets(AndroidSafeInsets *out);
+bool android_bridge_has_java_gamepad(void);
 bool android_bridge_quit_requested(void);
 bool android_bridge_is_settings_paused(void);
 void android_bridge_get_audio_focus(bool *out_paused, float *out_duck);
 void android_bridge_set_gamepad_count(int count);
+int  android_bridge_get_gamepad_count(void);
 void android_bridge_set_runtime_flags(int flags);
 int  android_bridge_get_runtime_flags(void);
 void android_bridge_push_haptic(int event_id);
 #else
 #include <stddef.h>
 #include <string.h>
+
+extern AndroidTouchConfig g_desktop_touch_cfg;
+extern int                g_desktop_runtime_flags;
+extern int                g_desktop_gamepad_count;
 
 static inline void android_bridge_init(void) {}
 static inline void android_bridge_shutdown(void) {}
@@ -101,19 +116,14 @@ static inline bool android_bridge_poll_config(AndroidConfigUpdate *out) { (void)
 static inline bool android_bridge_poll_controls(AndroidControlConfig *out) { (void)out; return false; }
 static inline bool android_bridge_poll_open_options(void) { return false; }
 static inline void android_bridge_get_touch_config(AndroidTouchConfig *out) {
-    if (!out) return;
-    out->touch_mode    = 0;
-    out->touch_layout  = 0;
-    out->smart_dpad    = true;
-    out->extra_buttons = true;
-    out->touch_scale   = 100;
-    out->touch_opacity = 72;
-    out->touch_mirror  = false;
-    out->haptics       = true;
+    if (out) *out = g_desktop_touch_cfg;
 }
-static inline void android_bridge_set_touch_config(const AndroidTouchConfig *cfg) { (void)cfg; }
+static inline void android_bridge_set_touch_config(const AndroidTouchConfig *cfg) {
+    if (cfg) g_desktop_touch_cfg = *cfg;
+}
 static inline void android_bridge_notify_prefs_changed(const struct PortConfig *cfg, const AndroidTouchConfig *touch) {
-    (void)cfg; (void)touch;
+    (void)cfg;
+    if (touch) g_desktop_touch_cfg = *touch;
 }
 static inline void android_bridge_request_file_action(int action) { (void)action; }
 static inline void android_bridge_get_files_status(char *out_buf, size_t buf_sz, int *out_tone) {
@@ -132,15 +142,21 @@ static inline bool android_bridge_get_viewport(int *x, int *y, int *w, int *h) {
     (void)x; (void)y; (void)w; (void)h;
     return false;
 }
+static inline void android_bridge_get_safe_insets(AndroidSafeInsets *out) {
+    if (!out) return;
+    out->left = 0; out->top = 0; out->right = 0; out->bottom = 0; out->density = 0.0f;
+}
+static inline bool android_bridge_has_java_gamepad(void) { return false; }
 static inline bool android_bridge_quit_requested(void) { return false; }
 static inline bool android_bridge_is_settings_paused(void) { return false; }
 static inline void android_bridge_get_audio_focus(bool *out_paused, float *out_duck) {
     if (out_paused) *out_paused = false;
     if (out_duck)   *out_duck   = 1.0f;
 }
-static inline void android_bridge_set_gamepad_count(int count) { (void)count; }
-static inline void android_bridge_set_runtime_flags(int flags) { (void)flags; }
-static inline int  android_bridge_get_runtime_flags(void) { return 0; }
+static inline void android_bridge_set_gamepad_count(int count) { g_desktop_gamepad_count = count; }
+static inline int  android_bridge_get_gamepad_count(void) { return g_desktop_gamepad_count; }
+static inline void android_bridge_set_runtime_flags(int flags) { g_desktop_runtime_flags = flags; }
+static inline int  android_bridge_get_runtime_flags(void) { return g_desktop_runtime_flags; }
 static inline void android_bridge_push_haptic(int event_id) { (void)event_id; }
 #endif
 

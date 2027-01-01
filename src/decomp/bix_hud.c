@@ -1203,11 +1203,12 @@ bool decomp_spritebar_draw(Cpu *cpu) {
     const CSpriteBar *sb = GUEST_PTR(const CSpriteBar, cpu->r[0]);
     uint32_t rend_va = cpu->r[1];
     int32_t ws = gl_widescreen_hud_shift();
+    int32_t yb = gl_portrait_hud_bot_shift();
     if (sb->iGlowSprite != 0 && sb->iFlashFrames != 0) {
-        submit_dl_sprite(cpu, rend_va, sb->iX + ws + 19, sb->iY + 1,
+        submit_dl_sprite(cpu, rend_va, sb->iX + ws + 19, sb->iY + yb + 1,
                          sb->iGlowSpriteRef, -1, -1, -1);
     }
-    submit_dl_sprite(cpu, rend_va, sb->iX + ws, sb->iY,
+    submit_dl_sprite(cpu, rend_va, sb->iX + ws, sb->iY + yb,
                      sb->iMainSpriteRef, -1, -1, 12);
     return true;
 }
@@ -1297,7 +1298,8 @@ bool decomp_timer_draw(Cpu *cpu) {
     uint32_t elapsed = (t->iNowTicks - t->iStartTicks) >> 6;
     int32_t alpha = (elapsed <= 5u) ? -1 : 12;
     int32_t ws = gl_widescreen_hud_shift();
-    submit_dl_sprite(cpu, cpu->r[1], t->iX - ws, t->iY, t->iSprite, -1, -1, alpha);
+    int32_t yb = gl_portrait_hud_bot_shift();
+    submit_dl_sprite(cpu, cpu->r[1], t->iX - ws, t->iY + yb, t->iSprite, -1, -1, alpha);
     return true;
 }
 

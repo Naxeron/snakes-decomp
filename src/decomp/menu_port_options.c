@@ -522,7 +522,7 @@ static void update_all_dynamic_strings(void) {
     snprintf(buf, sizeof(buf), "Preset: %s", hooks_visual_preset_name(hooks_get_visual_preset()));
     str_slot_set(STR_DYN_VIS_PRESET, buf);
     str_slot_set(STR_DYN_RENDERER,   g_cfg.hd_renderer  ? "Renderer: OpenGL" : "Renderer: 176x208");
-    str_slot_set(STR_DYN_ASPECT,     g_cfg.widescreen   ? "Aspect: Wide"     : "Aspect: 4:5");
+    str_slot_set(STR_DYN_ASPECT,     g_cfg.widescreen   ? "Aspect: Full"     : "Aspect: 4:5");
     str_slot_set(STR_DYN_MOTION,     g_cfg.interp_60fps ? "Motion: High FPS" : "Motion: 21 FPS");
     str_slot_set(STR_DYN_SKIP_INTRO, g_cfg.skip_intro   ? "Skip Intro: On"   : "Skip Intro: Off");
 
@@ -1349,10 +1349,12 @@ bool menu_port_handle_pointer(Cpu *cpu, int ev_type, float norm_x, float norm_y,
     uint32_t top_node = (stack != 0) ? mem_r32(stack + 4u) : 0u;
     uint32_t page     = (top_node != 0) ? mem_r32(top_node + 0x10u) : 0u;
 
-    /* No menu active -> allow tap-to-continue on Boot Splash / Game Over / Credits / Attract Demo */
+    /* No menu active -> allow tap-to-continue on Boot Splash / Level Intro / Complete / Life Lost / Game Over / Credits / Attract Demo */
     if (exiting == 0 && page == 0) {
         uint32_t state = mem_r32(s_eng_va + ENG_OFF_STATE);
-        bool tap_screen = (state == 0u || state == 7u || state == 18u || state == 19u);
+        bool tap_screen = (state == 0u || state == 5u || state == 6u || state == 7u ||
+                           state == 10u || state == 14u || state == 15u ||
+                           state == 18u || state == 19u);
         if (!tap_screen) {
             clear_pointer_state();
             return false;

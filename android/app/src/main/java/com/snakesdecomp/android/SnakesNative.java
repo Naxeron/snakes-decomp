@@ -54,6 +54,7 @@ public final class SnakesNative {
     public static final int HAPTIC_COMBO  = 3;
     public static final int HAPTIC_WALL   = 4;
     public static final int HAPTIC_DEATH  = 5;
+    public static final int HAPTIC_UI_TAP = 6;
 
     public static final int FILE_ACT_NONE          = 0;
     public static final int FILE_ACT_EXPORT_SAVES  = 1;
@@ -95,6 +96,8 @@ public final class SnakesNative {
             boolean lowLatency
     );
     public static native void nativeSetViewportRect(int x, int y, int w, int h);
+    public static native void nativeSetSafeInsets(int left, int top, int right, int bottom, float density);
+    public static native void nativeSetJavaGamepadPresent(boolean present);
     public static native void nativeSetSettingsPaused(boolean paused);
     public static native void nativeSetAudioFocus(boolean paused, float duckGain);
     public static native void nativeRequestQuit();

@@ -53,6 +53,7 @@ set(SNAKES_SOURCES
     src/decomp/rasterizer_sw.c
     src/decomp/platform_stubs.c
     src/decomp/decomp_dispatch.c
+    src/platform/touch_controls.c
 )
 
 if(ANDROID)

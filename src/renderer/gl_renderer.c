@@ -5,6 +5,8 @@
 #include "../runtime/hooks.h"
 #include "../runtime/font.h"
 #include "../runtime/interp.h"
+#include "../platform/android_bridge.h"
+#include "../platform/touch_controls.h"
 
 #if defined(__ANDROID__) || defined(SNAKES_USE_GLES3)
 #define SNAKES_GLES3 1
@@ -322,62 +324,6 @@ static const char *FS_BLOOM_BLUR =
     "  FragColor = vec4(sum, 1.0);\n"
     "}\n";
 
-static const char *FS_SKY =
-    GLSL_FS_HDR
-    "in vec2 vUV;\n"
-    "uniform vec4 uSkyParams;\n"
-    "uniform vec4 uSkyTint;\n"
-    "out vec4 FragColor;\n"
-    "float hash21(vec2 p) {\n"
-    "  p = fract(p * vec2(123.34, 456.21));\n"
-    "  p += dot(p, p + 45.32);\n"
-    "  return fract(p.x * p.y);\n"
-    "}\n"
-    "void main() {\n"
-    "  float y = 1.0 - vUV.y;\n"
-    "  float hY = uSkyParams.x;\n"
-    "  float t  = uSkyParams.y;\n"
-    "  float asp = uSkyParams.z;\n"
-    "  vec3 tint = uSkyTint.rgb;\n"
-    "  vec3 zenith = vec3(0.008, 0.014, 0.036) + tint * 0.025;\n"
-    "  vec3 deep   = vec3(0.005, 0.008, 0.020);\n"
-    "  vec3 mist   = vec3(0.018, 0.030, 0.068) + tint * 0.14;\n"
-    "  float dy = y - hY;\n"
-    "  vec3 col = (dy < 0.0)\n"
-    "    ? mix(mist, zenith, clamp((-dy) / max(hY + 0.05, 0.15), 0.0, 1.0))\n"
-    "    : mix(mist, deep,   clamp(dy / max(1.0 - hY + 0.05, 0.15), 0.0, 1.0));\n"
-    "  float band = exp(-dy * dy * 48.0);\n"
-    "  float wave = 0.72 + 0.28 * sin(vUV.x * 5.2 + t * 0.45) * cos(vUV.x * 2.7 - t * 0.25);\n"
-    "  col += tint * band * (0.14 * wave);\n"
-    "  float upperMask = smoothstep(hY + 0.04, hY - 0.10, y);\n"
-    "  if (upperMask > 0.01) {\n"
-    "    vec2 p1 = vec2(vUV.x * asp, y) * 34.0;\n"
-    "    vec2 id1 = floor(p1);\n"
-    "    vec2 f1  = fract(p1) - 0.5;\n"
-    "    float r1 = hash21(id1);\n"
-    "    if (r1 > 0.90) {\n"
-    "      vec2 off = vec2(hash21(id1 + 11.3), hash21(id1 + 27.9)) - 0.5;\n"
-    "      float d = length(f1 - off * 0.62);\n"
-    "      float tw = 0.65 + 0.35 * sin(t * (1.8 + 2.4 * fract(r1 * 37.0)) + r1 * 62.8);\n"
-    "      float star = smoothstep(0.16, 0.02, d) * tw * (0.45 + 0.55 * fract(r1 * 91.0));\n"
-    "      vec3 scol = mix(vec3(0.82, 0.92, 1.0), tint * 0.5 + vec3(0.55), 0.35);\n"
-    "      col += scol * star * upperMask;\n"
-    "    }\n"
-    "    vec2 p2 = vec2(vUV.x * asp, y) * 68.0 + vec2(17.3, 9.1);\n"
-    "    vec2 id2 = floor(p2);\n"
-    "    vec2 f2  = fract(p2) - 0.5;\n"
-    "    float r2 = hash21(id2);\n"
-    "    if (r2 > 0.93) {\n"
-    "      vec2 off = vec2(hash21(id2 + 5.7), hash21(id2 + 19.1)) - 0.5;\n"
-    "      float d = length(f2 - off * 0.60);\n"
-    "      float tw = 0.70 + 0.30 * sin(t * (2.5 + 3.0 * fract(r2 * 53.0)) + r2 * 41.0);\n"
-    "      float star = smoothstep(0.18, 0.03, d) * tw * 0.42;\n"
-    "      col += vec3(0.75, 0.88, 1.0) * star * upperMask;\n"
-    "    }\n"
-    "  }\n"
-    "  FragColor = vec4(col * uSkyParams.w, 1.0);\n"
-    "}\n";
-
 static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = p_glCreateShader(type);
     p_glShaderSource(s, 1, &src, NULL);
@@ -486,8 +432,6 @@ static GLuint s_prog_bloom_extract = 0;
 static GLint  s_loc_bext_proj = -1, s_loc_bext_sam = -1;
 static GLuint s_prog_bloom_blur = 0;
 static GLint  s_loc_bblur_proj = -1, s_loc_bblur_sam = -1, s_loc_bblur_step = -1;
-static GLuint s_prog_sky = 0;
-static GLint  s_loc_sky_proj = -1, s_loc_sky_params = -1, s_loc_sky_tint = -1;
 
 static GLuint s_vao_color = 0, s_vbo_color = 0;
 static GLuint s_vao_tex = 0,   s_vbo_tex = 0;
@@ -513,11 +457,8 @@ static float  s_proj_l = 0.0f, s_proj_r = 176.0f, s_proj_t = 0.0f, s_proj_b = 20
 static bool   s_clear_override = false;
 static float  s_clear_ovr_r = 0.0f, s_clear_ovr_g = 0.0f, s_clear_ovr_b = 0.0f;
 static float  s_fog_r = 0.0f, s_fog_g = 0.0f, s_fog_b = 0.0f, s_fog_active = 0.0f;
-static float  s_fog_std_start = 3.65f, s_fog_std_end = 10.22f;
-static float  s_fog_em_start  = 6.57f, s_fog_em_end  = 10.04f;
-static bool   s_sky_inited = false;
-static float  s_sky_horizon = 0.34f;
-static float  s_sky_tint_r = 0.14f, s_sky_tint_g = 0.62f, s_sky_tint_b = 0.96f;
+static float  s_fog_std_start = 3.10f, s_fog_std_end = 8.21f;
+static float  s_fog_em_start  = 4.75f, s_fog_em_end  = 8.58f;
 
 /* ================= Helpers ================= */
 static inline void unpack_4k(uint32_t c, float *r, float *g, float *b) {
@@ -560,6 +501,11 @@ void gl_renderer_get_proj_x(float *out_l, float *out_r) {
     if (out_r) *out_r = s_proj_r;
 }
 
+void gl_renderer_get_proj_y(float *out_t, float *out_b) {
+    if (out_t) *out_t = s_proj_t;
+    if (out_b) *out_b = s_proj_b;
+}
+
 void gl_renderer_get_proj_rect(int vp_w, int vp_h,
                                float *out_l, float *out_r,
                                float *out_t, float *out_b) {
@@ -589,13 +535,62 @@ bool gl_widescreen_active(void) {
     return s_ready && g_cfg.hd_renderer && g_cfg.widescreen && (s_proj_l < -1.0f);
 }
 
+bool gl_portrait_tall_active(void) {
+    return s_ready && g_cfg.hd_renderer && g_cfg.widescreen && (s_proj_t < -1.0f);
+}
+
+bool gl_full_aspect_active(void) {
+    return s_ready && g_cfg.hd_renderer && g_cfg.widescreen &&
+           (s_proj_l < -1.0f || s_proj_t < -1.0f);
+}
+
 int32_t gl_widescreen_hud_shift(void) {
     if (!gl_widescreen_active()) return 0;
+    if (touch_controls_is_gameplay_visible(s_fb_w, s_fb_h)) return 0;
     float extra = -s_proj_l;
     if (extra <= 1.0f) return 0;
     float shift = extra * 0.78f;
     if (shift > 180.0f) shift = 180.0f;
     return (int32_t)lroundf(shift);
+}
+
+int32_t gl_portrait_hud_top_shift(void) {
+    if (!gl_portrait_tall_active() || s_fb_w <= 0 || s_fb_h <= 0) return 0;
+    float px_per_virt = (float)s_fb_w / (float)SCREEN_W;
+    if (px_per_virt < 0.1f) return 0;
+    float res_top = touch_controls_get_reserved_top_px(s_fb_w, s_fb_h);
+    if (res_top <= 0.0f) {
+        AndroidSafeInsets ins;
+        android_bridge_get_safe_insets(&ins);
+        float dens = (ins.density > 0.5f) ? ins.density : ((float)s_fb_w / 390.0f);
+        if (dens < 1.0f) dens = 1.0f;
+        res_top = (float)ins.top + 8.0f * dens;
+    }
+    float target_y = s_proj_t + (res_top / px_per_virt) + 2.0f;
+    int32_t shift = (int32_t)lroundf(target_y - 3.0f);
+    int32_t min_shift = (int32_t)ceilf(s_proj_t);
+    if (shift > 0) shift = 0;
+    if (shift < min_shift) shift = min_shift;
+    return shift;
+}
+
+int32_t gl_portrait_hud_bot_shift(void) {
+    if (!gl_portrait_tall_active() || s_fb_w <= 0 || s_fb_h <= 0) return 0;
+    float px_per_virt = (float)s_fb_w / (float)SCREEN_W;
+    if (px_per_virt < 0.1f) return 0;
+    float res_bot = touch_controls_get_reserved_bottom_px(s_fb_w, s_fb_h);
+    if (res_bot <= 0.0f) {
+        AndroidSafeInsets ins;
+        android_bridge_get_safe_insets(&ins);
+        float dens = (ins.density > 0.5f) ? ins.density : ((float)s_fb_w / 390.0f);
+        if (dens < 1.0f) dens = 1.0f;
+        res_bot = (float)ins.bottom + 10.0f * dens;
+    }
+    float target_bot = s_proj_b - (res_bot / px_per_virt) - 4.0f;
+    int32_t shift = (int32_t)lroundf(target_bot - 204.0f);
+    if (shift < -32) shift = -32;
+    if (shift > 140) shift = 140;
+    return shift;
 }
 
 void gl_renderer_set_clear_override(bool enable, float r, float g, float b) {
@@ -620,6 +615,11 @@ void gl_renderer_set_present_rect(int x, int y, int w, int h) {
 }
 
 static void apply_base_scissor(void) {
+    if (g_cfg.widescreen) {
+        /* Full-aspect mode fills 100% edge-to-edge in BOTH Landscape and Portrait! */
+        glDisable(GL_SCISSOR_TEST);
+        return;
+    }
     const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
     float aspect = (float)s_fb_w / (float)(s_fb_h > 0 ? s_fb_h : 1);
     if (aspect < orig_aspect - 0.002f) {
@@ -629,8 +629,6 @@ static void apply_base_scissor(void) {
         if (y < 0) { y = 0; h = s_fb_h; }
         glEnable(GL_SCISSOR_TEST);
         glScissor(0, y, s_fb_w, h);
-    } else if (g_cfg.widescreen) {
-        glDisable(GL_SCISSOR_TEST);
     } else {
         float scale = (float)s_fb_h / (float)SCREEN_H;
         int w = (int)roundf((float)SCREEN_W * scale);
@@ -1178,7 +1176,6 @@ static void gl_renderer_cleanup_internal(bool delete_gl_objects, bool reset_pres
         if (s_prog_tex)    p_glDeleteProgram(s_prog_tex);
         if (s_prog_bloom_extract) p_glDeleteProgram(s_prog_bloom_extract);
         if (s_prog_bloom_blur)    p_glDeleteProgram(s_prog_bloom_blur);
-        if (s_prog_sky)           p_glDeleteProgram(s_prog_sky);
     }
 
     memset(s_spr_cache, 0, sizeof(s_spr_cache));
@@ -1208,13 +1205,10 @@ static void gl_renderer_cleanup_internal(bool delete_gl_objects, bool reset_pres
     s_prog_tex = 0;
     s_prog_bloom_extract = 0;
     s_prog_bloom_blur = 0;
-    s_prog_sky = 0;
     s_loc_color_proj = s_loc_color_fog_col = s_loc_color_fog_params = s_loc_color_hd_shaders = -1;
     s_loc_tex_proj = s_loc_tex_tint = s_loc_tex_mode = s_loc_tex_sam = -1;
     s_loc_bext_proj = s_loc_bext_sam = -1;
     s_loc_bblur_proj = s_loc_bblur_sam = s_loc_bblur_step = -1;
-    s_loc_sky_proj = s_loc_sky_params = s_loc_sky_tint = -1;
-    s_sky_inited = false;
 
     for (int i = 0; i < 3; i++) {
         if (s_ft_faces[i]) { FT_Done_Face(s_ft_faces[i]); s_ft_faces[i] = NULL; }
@@ -1257,7 +1251,6 @@ bool gl_renderer_init(int fb_w, int fb_h) {
 
     s_prog_bloom_extract = create_program(VS_TEX, FS_BLOOM_EXTRACT);
     s_prog_bloom_blur    = create_program(VS_TEX, FS_BLOOM_BLUR);
-    s_prog_sky           = create_program(VS_TEX, FS_SKY);
 
     s_loc_color_proj       = p_glGetUniformLocation(s_prog_color, "uProj");
     s_loc_color_fog_col    = p_glGetUniformLocation(s_prog_color, "uFogColor");
@@ -1275,11 +1268,6 @@ bool gl_renderer_init(int fb_w, int fb_h) {
         s_loc_bblur_proj = p_glGetUniformLocation(s_prog_bloom_blur, "uProj");
         s_loc_bblur_sam  = p_glGetUniformLocation(s_prog_bloom_blur, "uTex");
         s_loc_bblur_step = p_glGetUniformLocation(s_prog_bloom_blur, "uStep");
-    }
-    if (s_prog_sky) {
-        s_loc_sky_proj   = p_glGetUniformLocation(s_prog_sky, "uProj");
-        s_loc_sky_params = p_glGetUniformLocation(s_prog_sky, "uSkyParams");
-        s_loc_sky_tint   = p_glGetUniformLocation(s_prog_sky, "uSkyTint");
     }
 
     p_glGenVertexArrays(1, &s_vao_color);
@@ -1327,7 +1315,6 @@ bool gl_renderer_init(int fb_w, int fb_h) {
     s_checked_err = false;
     s_spr_cache_evict = 0;
     s_spr_cache_mode = -1;
-    s_sky_inited = false;
 
     if (!create_fbos(fb_w, fb_h)) {
         gl_renderer_cleanup_internal(true, false);
@@ -1341,10 +1328,9 @@ bool gl_renderer_init(int fb_w, int fb_h) {
 #else
     const char *gl_api = "OpenGL 3.3";
 #endif
-    GL_LOG("[GL] HD %s Renderer initialized (%dx%d, %dx MSAA, bloom=%s, sky=%s)\n",
+    GL_LOG("[GL] HD %s Renderer initialized (%dx%d, %dx MSAA, bloom=%s)\n",
            gl_api, s_fb_w, s_fb_h, s_msaa_samples,
-           (s_prog_bloom_extract && s_prog_bloom_blur && s_bloom_fbo[0]) ? (s_bloom2_fbo[0] ? "dual" : "single") : "off",
-           s_prog_sky ? "ready" : "off");
+           (s_prog_bloom_extract && s_prog_bloom_blur && s_bloom_fbo[0]) ? (s_bloom2_fbo[0] ? "dual" : "single") : "off");
     return true;
 }
 
@@ -1574,74 +1560,6 @@ static void apply_preshaded_tri_sheen(ColorVert *v0, ColorVert *v1, ColorVert *v
     }
 }
 
-typedef struct ScenePrescan {
-    int   total_3d_prims;
-    bool  has_horizon;
-    float horizon_norm;
-    bool  has_tint;
-    float tint_r, tint_g, tint_b;
-} ScenePrescan;
-
-static ScenePrescan prescan_display_list(uint32_t list, float base_far) {
-    ScenePrescan ps;
-    memset(&ps, 0, sizeof(ps));
-    int32_t far_thresh = (int32_t)(base_far * 0.45f * 4096.0f);
-    float min_far_y = 1e9f;
-    float tr = 0.0f, tg = 0.0f, tb = 0.0f, tw = 0.0f;
-
-    while (list) {
-        uint32_t pkt = mem_r32(list);
-        if (!pkt) break;
-        list += 4;
-        uint32_t op = mem_r32(pkt + 4) - 0x70000001u;
-        if (op > 24u) continue;
-        uint32_t pay = pkt + 8;
-        uint32_t clip = mem_r32(pay + 0x10u);
-        if ((clip & 0x20000000u) == 0u) continue;
-
-        ps.total_3d_prims++;
-        int32_t z_raw = (int32_t)mem_r32(pay + 0x08u);
-        if (z_raw > far_thresh) {
-            float vy = (float)(int32_t)mem_r32(pay + 0x04u) / 4096.0f;
-            if (vy >= s_proj_t - 40.0f && vy <= s_proj_b && vy < min_far_y) {
-                min_far_y = vy;
-                ps.has_horizon = true;
-            }
-        }
-        float cr, cg, cb;
-        unpack_4k(mem_r32(pay + 0x0Cu), &cr, &cg, &cb);
-        float mx = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
-        float mn = cr < cg ? (cr < cb ? cr : cb) : (cg < cb ? cg : cb);
-        float sat = (mx > 0.05f) ? ((mx - mn) / mx) : 0.0f;
-        if (sat > 0.25f && mx > 0.25f) {
-            tr += cr * sat;
-            tg += cg * sat;
-            tb += cb * sat;
-            tw += sat;
-        }
-    }
-
-    if (ps.has_horizon) {
-        float h = (min_far_y - s_proj_t) / (s_proj_b - s_proj_t);
-        if (h < 0.16f) h = 0.16f;
-        if (h > 0.62f) h = 0.62f;
-        ps.horizon_norm = h;
-    }
-    if (tw > 0.5f) {
-        tr /= tw; tg /= tw; tb /= tw;
-        float mx = tr > tg ? (tr > tb ? tr : tb) : (tg > tb ? tg : tb);
-        if (mx > 0.05f) {
-            float s = 0.92f / mx;
-            tr *= s; tg *= s; tb *= s;
-        }
-        ps.has_tint = true;
-        ps.tint_r = tr;
-        ps.tint_g = tg;
-        ps.tint_b = tb;
-    }
-    return ps;
-}
-
 static void capture_3d_bloom(const float *fs_verts) {
     batch_flush();
     glDisable(GL_SCISSOR_TEST);
@@ -1843,13 +1761,12 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     s_fog_active = g_cfg.hd_fog ? 1.0f : 0.0f;
     float base_far = (float)(int32_t)mem_r32(rend + 0x160u) / 4096.0f;
     if (base_far < 2.0f) base_far = 9.125f;
-    s_fog_std_start = base_far * 0.40f; /* ~3.65: foreground & immediate tiles 100% vivid */
-    s_fog_std_end   = base_far * 1.12f; /* ~10.22: 100% faded strictly before 1.375x far clip */
-    s_fog_em_start  = base_far * 0.72f; /* ~6.57: pickups & glowing tiles stay bright in mid-field */
-    s_fog_em_end    = base_far * 1.10f; /* ~10.04: glowing objects smoothly dissolve before clip */
+    s_fog_std_start = base_far * 0.34f; /* ~3.10: foreground & snake 100% vivid */
+    s_fog_std_end   = base_far * 0.90f; /* ~8.21: 100% faded strictly before iFarZ (9.125) & 1.375x clip */
+    s_fog_em_start  = base_far * 0.52f; /* ~4.75: pickups & glowing tiles stay vivid through mid-field */
+    s_fog_em_end    = base_far * 0.94f; /* ~8.58: glowing objects dissolve seamlessly to black before clip */
 
     uint32_t list_head = mem_r32(rend + 0x240u);
-    ScenePrescan ps = prescan_display_list(list_head, base_far);
 
     if (s_clear_override && cm == 1u && !clear_white) {
         s_fog_r = s_clear_ovr_r; s_fog_g = s_clear_ovr_g; s_fog_b = s_clear_ovr_b;
@@ -1926,49 +1843,6 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     }
 
     apply_base_scissor();
-
-    /* 1b. Atmospheric Cyber-Horizon Backdrop & Starfield on dark 3D gameplay frames */
-    if (g_cfg.hd_shaders && s_prog_sky && cm == 1u && !clear_white && !s_clear_override &&
-        ps.total_3d_prims >= 12) {
-        if (ps.has_horizon) {
-            s_sky_horizon = s_sky_inited ? (s_sky_horizon * 0.85f + ps.horizon_norm * 0.15f) : ps.horizon_norm;
-        }
-        if (ps.has_tint) {
-            if (!s_sky_inited) {
-                s_sky_tint_r = ps.tint_r; s_sky_tint_g = ps.tint_g; s_sky_tint_b = ps.tint_b;
-            } else {
-                s_sky_tint_r = s_sky_tint_r * 0.90f + ps.tint_r * 0.10f;
-                s_sky_tint_g = s_sky_tint_g * 0.90f + ps.tint_g * 0.10f;
-                s_sky_tint_b = s_sky_tint_b * 0.90f + ps.tint_b * 0.10f;
-            }
-        }
-        s_sky_inited = true;
-
-        float sky_t = interp_is_active()
-                    ? (float)fmod((double)rt_now_us() * 1e-6, 3600.0)
-                    : (float)(g_rt.frame_count % 60000u) * 0.047f;
-        float asp = (float)s_fb_w / (float)(s_fb_h > 0 ? s_fb_h : 1);
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_FALSE);
-        glDisable(GL_BLEND);
-        p_glUseProgram(s_prog_sky);
-        p_glUniform4f(s_loc_sky_proj, 0.0f, 1.0f, 0.0f, 1.0f);
-        p_glUniform4f(s_loc_sky_params, s_sky_horizon, sky_t, asp, 1.0f);
-        p_glUniform4f(s_loc_sky_tint, s_sky_tint_r, s_sky_tint_g, s_sky_tint_b, 1.0f);
-        p_glBindVertexArray(s_vao_tex);
-        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
-        p_glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(kFullscreenVerts), kFullscreenVerts);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
-        /* Match horizon fog mist seamlessly to the cyber-horizon band */
-        if (g_cfg.hd_fog) {
-            s_fog_r = 0.018f + s_sky_tint_r * 0.24f;
-            s_fog_g = 0.030f + s_sky_tint_g * 0.24f;
-            s_fog_b = 0.068f + s_sky_tint_b * 0.24f;
-        }
-    }
 
     bool bloom_eligible = (g_cfg.hd_bloom && !clear_white && cm != 3u &&
                            s_prog_bloom_extract != 0 && s_prog_bloom_blur != 0 &&
@@ -2381,7 +2255,10 @@ static void draw_fps_overlay(int dst_w, int dst_h) {
     float cx = (s_proj_l + s_proj_r) * 0.5f;
     float x0 = cx - pill_w * 0.5f;
     float x1 = cx + pill_w * 0.5f;
-    float y1 = s_proj_b - 2.5f;
+    AndroidSafeInsets fps_ins;
+    android_bridge_get_safe_insets(&fps_ins);
+    float bot_safe_v = (dst_h > 0) ? ((float)fps_ins.bottom * (s_proj_b - s_proj_t) / (float)dst_h) : 0.0f;
+    float y1 = s_proj_b - 2.5f - bot_safe_v;
     float y0 = y1 - pill_h;
 
     float old_fog = s_fog_active;
@@ -2415,6 +2292,237 @@ static void draw_fps_overlay(int dst_w, int dst_h) {
 
     draw_text_prim(u16, len, 1, 0, x0, pill_w, y0, pill_h, 0.0f, 0.52f, 1.0f, 0.86f);
     s_fog_active = old_fog;
+}
+
+/* ================= Native 2D Pixel-Space UI Primitives (Touch Controls) ================= */
+static float s_ui_saved_l, s_ui_saved_r, s_ui_saved_t, s_ui_saved_b, s_ui_saved_fog;
+static bool  s_ui_active = false;
+
+void gl_ui_begin(int win_w, int win_h) {
+    if (!s_ready || win_w <= 0 || win_h <= 0) return;
+    batch_flush();
+    s_ui_saved_l   = s_proj_l;
+    s_ui_saved_r   = s_proj_r;
+    s_ui_saved_t   = s_proj_t;
+    s_ui_saved_b   = s_proj_b;
+    s_ui_saved_fog = s_fog_active;
+    s_proj_l = 0.0f;
+    s_proj_r = (float)win_w;
+    s_proj_t = 0.0f;
+    s_proj_b = (float)win_h;
+    s_fog_active = 0.0f;
+    glViewport(0, 0, win_w, win_h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    s_ui_active = true;
+}
+
+void gl_ui_end(void) {
+    if (!s_ui_active) return;
+    batch_flush();
+    s_proj_l     = s_ui_saved_l;
+    s_proj_r     = s_ui_saved_r;
+    s_proj_t     = s_ui_saved_t;
+    s_proj_b     = s_ui_saved_b;
+    s_fog_active = s_ui_saved_fog;
+    s_ui_active  = false;
+}
+
+void gl_ui_fill_poly(const float *xy, int count, float r, float g, float b, float a, bool cyber_sheen) {
+    if (!s_ui_active || !xy || count < 3 || a <= 0.002f) return;
+    float cx = 0.0f, cy = 0.0f;
+    float ymin = xy[1], ymax = xy[1];
+    for (int i = 0; i < count; i++) {
+        float px = xy[i * 2 + 0];
+        float py = xy[i * 2 + 1];
+        cx += px;
+        cy += py;
+        if (py < ymin) ymin = py;
+        if (py > ymax) ymax = py;
+    }
+    cx /= (float)count;
+    cy /= (float)count;
+    float span = ymax - ymin;
+    float inv_span = (span > 1.0f) ? (1.0f / span) : 0.0f;
+    float mat = (cyber_sheen && g_cfg.hd_shaders) ? 6.0f : 0.0f;
+
+    ColorVert vc = { cx, cy, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, (cy - ymin) * inv_span, mat };
+    for (int i = 0; i < count; i++) {
+        int j = (i + 1) % count;
+        float x0 = xy[i * 2 + 0], y0 = xy[i * 2 + 1];
+        float x1 = xy[j * 2 + 0], y1 = xy[j * 2 + 1];
+        ColorVert v0 = { x0, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 1.0f, (y0 - ymin) * inv_span, mat };
+        ColorVert v1 = { x1, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 1.0f, (y1 - ymin) * inv_span, mat };
+        batch_tri(vc, v0, v1, false);
+    }
+}
+
+void gl_ui_stroke_poly(const float *xy, int count, float thickness, float r, float g, float b, float a) {
+    if (!s_ui_active || !xy || count < 3 || count > 32 || thickness <= 0.05f || a <= 0.002f) return;
+    float half_t = thickness * 0.5f;
+    float ox[32], oy[32], ix[32], iy[32];
+
+    for (int i = 0; i < count; i++) {
+        int prev = (i + count - 1) % count;
+        int next = (i + 1) % count;
+        float px = xy[i * 2 + 0], py = xy[i * 2 + 1];
+        float d0x = px - xy[prev * 2 + 0], d0y = py - xy[prev * 2 + 1];
+        float d1x = xy[next * 2 + 0] - px, d1y = xy[next * 2 + 1] - py;
+        float l0 = sqrtf(d0x * d0x + d0y * d0y);
+        float l1 = sqrtf(d1x * d1x + d1y * d1y);
+        if (l0 < 1e-4f || l1 < 1e-4f) {
+            ox[i] = ix[i] = px;
+            oy[i] = iy[i] = py;
+            continue;
+        }
+        d0x /= l0; d0y /= l0;
+        d1x /= l1; d1y /= l1;
+        /* Outward normals (works consistently for either CW or CCW polygon) */
+        float n0x = -d0y, n0y = d0x;
+        float n1x = -d1y, n1y = d1x;
+        float mx = n0x + n1x;
+        float my = n0y + n1y;
+        float mlen = sqrtf(mx * mx + my * my);
+        if (mlen < 1e-3f) {
+            mx = n0x; my = n0y;
+        } else {
+            mx /= mlen; my /= mlen;
+        }
+        float denom = mx * n0x + my * n0y;
+        float scale = (fabsf(denom) > 0.35f) ? (half_t / denom) : (half_t * 1.6f);
+        if (scale > half_t * 2.1f)  scale = half_t * 2.1f;
+        if (scale < -half_t * 2.1f) scale = -half_t * 2.1f;
+        ox[i] = px + mx * scale;
+        oy[i] = py + my * scale;
+        ix[i] = px - mx * scale;
+        iy[i] = py - my * scale;
+    }
+
+    for (int i = 0; i < count; i++) {
+        int j = (i + 1) % count;
+        ColorVert a0 = { ox[i], oy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        ColorVert a1 = { ox[j], oy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        ColorVert b1 = { ix[j], iy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        ColorVert b0 = { ix[i], iy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        batch_tri(a0, a1, b1, false);
+        batch_tri(a0, b1, b0, false);
+    }
+}
+
+void gl_ui_fill_rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
+    if (!s_ui_active || a <= 0.002f) return;
+    ColorVert v0 = { x0, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ColorVert v1 = { x1, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ColorVert v2 = { x1, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ColorVert v3 = { x0, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    batch_tri(v0, v1, v2, false);
+    batch_tri(v0, v2, v3, false);
+}
+
+void gl_ui_gradient_rect_h(float x0, float y0, float x1, float y1,
+                           float r, float g, float b, float a_left, float a_right) {
+    if (!s_ui_active) return;
+    ColorVert v0 = { x0, y0, 0.0f, r, g, b, a_left,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ColorVert v1 = { x1, y0, 0.0f, r, g, b, a_right, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ColorVert v2 = { x1, y1, 0.0f, r, g, b, a_right, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ColorVert v3 = { x0, y1, 0.0f, r, g, b, a_left,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    batch_tri(v0, v1, v2, false);
+    batch_tri(v0, v2, v3, false);
+}
+
+void gl_ui_line(float x0, float y0, float x1, float y1, float thickness, float r, float g, float b, float a) {
+    if (!s_ui_active || thickness <= 0.05f || a <= 0.002f) return;
+    ColorVert p0 = { x0, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    ColorVert p1 = { x1, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    batch_line(&p0, &p1, thickness, false, false);
+}
+
+void gl_ui_radial_glow(float cx, float cy, float radius, float r, float g, float b, float a) {
+    if (!s_ui_active || radius <= 0.5f || a <= 0.002f) return;
+    const int segs = 20;
+    ColorVert vc = { cx, cy, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < segs; i++) {
+        float ang0 = (float)i * (6.283185307f / (float)segs);
+        float ang1 = (float)(i + 1) * (6.283185307f / (float)segs);
+        ColorVert v0 = { cx + cosf(ang0) * radius, cy + sinf(ang0) * radius, 0.0f,
+                         r, g, b, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        ColorVert v1 = { cx + cosf(ang1) * radius, cy + sinf(ang1) * radius, 0.0f,
+                         r, g, b, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        batch_tri(vc, v0, v1, false);
+    }
+}
+
+void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
+                         float r, float g, float b, float a) {
+    if (!s_ui_active || !ascii || ascii[0] == '\0' || px_height <= 1.0f || a <= 0.002f) return;
+    int len = (int)strlen(ascii);
+    if (len > 48) len = 48;
+
+    if (g_cfg.hd_font && s_ft_ready) {
+        /* Use Snakes' 4x-oversampled bold title FreeType atlas (style 2: 64px crisp glyphs) */
+        const int style = 2;
+        const float cap_ref = 11.4f;
+        float sc = px_height / cap_ref;
+        float total_w = 0.0f;
+        float max_top = 0.0f, max_bot = 0.0f;
+        for (int i = 0; i < len; i++) {
+            const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
+            total_w += ag->adv * sc;
+            if (ag->bh > 0.0f) {
+                float top = ag->bt * sc;
+                float bot = (ag->bh - ag->bt) * sc;
+                if (top > max_top) max_top = top;
+                if (bot > max_bot) max_bot = bot;
+            }
+        }
+        if (max_top < 1.0f) max_top = px_height;
+        float x = cx - total_w * 0.5f;
+        float base_y = cy + (max_top - max_bot) * 0.5f;
+        batch_flush();
+        for (int i = 0; i < len; i++) {
+            const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
+            if (ag->bw > 0.0f && ag->bh > 0.0f) {
+                float gx0 = x + ag->bl * sc;
+                float gy0 = base_y - ag->bt * sc;
+                draw_tex_quad(s_atlas_tex, gx0, gy0, gx0 + ag->bw * sc, gy0 + ag->bh * sc,
+                              ag->u0, ag->v0, ag->u1, ag->v1, r, g, b, a, 3);
+            }
+            x += ag->adv * sc;
+        }
+        return;
+    }
+
+    /* Authentic Symbian bitmap pixel font (used in Vanilla mode) */
+    const int style = 1;
+    float sc = px_height / 7.5f;
+    if (sc < 1.0f) sc = 1.0f;
+    int total_adv = 0;
+    for (int i = 0; i < len; i++) {
+        total_adv += font_char_advance((uint16_t)(unsigned char)ascii[i], style);
+    }
+    float x = cx - ((float)total_adv * sc) * 0.5f;
+    float top_y = cy - (8.0f * sc) * 0.5f;
+    for (int i = 0; i < len; i++) {
+        uint16_t ch = (uint16_t)(unsigned char)ascii[i];
+        const BitmapGlyph *bg = font_get_glyph(ch);
+        const BitmapGlyph *bo = font_get_bold_override(ch);
+        for (int ry = 0; ry < 9; ry++) {
+            uint8_t bits = bo ? bo->rows[ry] : bg->rows[ry];
+            if (!bits) continue;
+            uint16_t row = (!bo) ? ((uint16_t)bits | ((uint16_t)bits >> 1)) : (uint16_t)bits;
+            for (int rx = 0; rx < 8; rx++) {
+                if (row & (0x80u >> rx)) {
+                    float px0 = x + (float)rx * sc;
+                    float py0 = top_y + (float)ry * sc;
+                    gl_ui_fill_rect(px0, py0, px0 + sc, py0 + sc, r, g, b, a);
+                }
+            }
+        }
+        x += (float)font_char_advance(ch, style) * sc;
+    }
 }
 
 /* ================= Presentation & Screenshot ================= */
@@ -2477,6 +2585,9 @@ void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use
         draw_fps_overlay(dst_w, dst_h);
     }
     s_proj_l = old_l; s_proj_r = old_r; s_proj_t = old_t; s_proj_b = old_b;
+
+    /* Native in-game touch controls rendered directly on top at crisp native display resolution */
+    touch_controls_render(win_w, win_h);
 }
 
 static bool write_fbo_ppm(GLuint read_fbo, int w, int h, const char *path) {

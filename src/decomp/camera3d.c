@@ -235,6 +235,18 @@ static inline void get_effective_x_bounds(const CRenderer3D *r, TFixed *out_min_
     }
 }
 
+static inline void get_effective_y_bounds(const CRenderer3D *r, TFixed *out_min_y, TFixed *out_max_y) {
+    if (g_cfg.hd_renderer && g_cfg.widescreen && gl_renderer_is_ready()) {
+        float pt, pb;
+        gl_renderer_get_proj_y(&pt, &pb);
+        *out_min_y = (TFixed)((pt - 48.0f) * 4096.0f);
+        *out_max_y = (TFixed)((pb + 48.0f) * 4096.0f);
+    } else {
+        *out_min_y = r->iClipMinY;
+        *out_max_y = r->iClipMaxY;
+    }
+}
+
 static inline TFixed get_effective_far_z(const CRenderer3D *r) {
     if (g_cfg.hd_renderer && g_cfg.hd_fog && gl_renderer_is_ready()) {
         return r->iFarZ + (r->iFarZ >> 2) + (r->iFarZ >> 3); /* 1.375x: clip strictly past 100% fog */
@@ -244,12 +256,13 @@ static inline TFixed get_effective_far_z(const CRenderer3D *r) {
 
 /* sub_1002CD34 */
 uint32_t rend_compute_outcode_3d(const CRenderer3D *r, const TVector4 *pt) {
-    TFixed min_x, max_x;
+    TFixed min_x, max_x, min_y, max_y;
     get_effective_x_bounds(r, &min_x, &max_x);
+    get_effective_y_bounds(r, &min_y, &max_y);
     TFixed far_z = get_effective_far_z(r);
     uint32_t code = 0;
-    if (pt->y < r->iClipMinY)      code |= 0x08u;
-    else if (pt->y > r->iClipMaxY) code |= 0x04u;
+    if (pt->y < min_y)             code |= 0x08u;
+    else if (pt->y > max_y)        code |= 0x04u;
     if (pt->x < min_x)             code |= 0x02u;
     else if (pt->x > max_x)        code |= 0x01u;
     if (pt->w > far_z)             code |= 0x20u;
@@ -259,13 +272,14 @@ uint32_t rend_compute_outcode_3d(const CRenderer3D *r, const TVector4 *pt) {
 
 /* sub_1002CDB8 */
 uint32_t rend_compute_outcode_2d(const CRenderer3D *r, TFixed x, TFixed y) {
-    TFixed min_x, max_x;
+    TFixed min_x, max_x, min_y, max_y;
     get_effective_x_bounds(r, &min_x, &max_x);
+    get_effective_y_bounds(r, &min_y, &max_y);
     uint32_t code = 0;
-    if (y < r->iClipMinY)      code |= 0x08u;
-    else if (y > r->iClipMaxY) code |= 0x04u;
-    if (x < min_x)             code |= 0x02u;
-    else if (x > max_x)        code |= 0x01u;
+    if (y < min_y)                 code |= 0x08u;
+    else if (y > max_y)            code |= 0x04u;
+    if (x < min_x)                 code |= 0x02u;
+    else if (x > max_x)            code |= 0x01u;
     return code;
 }
 

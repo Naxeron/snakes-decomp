@@ -5,7 +5,7 @@
 
 A standalone clean-room C11 decompilation and native HD PC / Android port of **Snakes** (`6r45_1.app`, Nokia / IOMO, Symbian OS 6.1 / N-Gage).
 
-All original game logic, 3D math, camera/frustum pipeline, display-list builder, software rasterizer, audio groove synth, arena/snake/BIX gameplay, and Symbian UI are implemented in C (~57k LOC across `src/`), paired with an optional OpenGL 3.3 / OpenGL ES 3.0 HD renderer (24-bit smooth Blinn-Phong lighting, cyber-glass floor tiles, dynamic cyber-horizon & starfield backdrop, depth-tapered AA neon lines, glowing plasma orb particles, alpha-aware 4xBRZ HD sprite upscaling, dual-scale Screen-Blended Neon Bloom, FreeType HD typography, true 3D high-FPS interpolation, widescreen support) and a 15-voice 44.1 kHz floating-point stereo DSP audio engine.
+All original game logic, 3D math, camera/frustum pipeline, display-list builder, software rasterizer, audio groove synth, arena/snake/BIX gameplay, native multi-touch controls, and Symbian UI are implemented in C (~58k LOC across `src/`), paired with an optional OpenGL 3.3 / OpenGL ES 3.0 HD renderer (24-bit smooth Blinn-Phong lighting, cyber-glass floor tiles, smooth pure-black GPU horizon fog, depth-tapered AA neon lines, glowing plasma orb particles, alpha-aware 4xBRZ HD sprite upscaling, dual-scale Screen-Blended Neon Bloom, FreeType HD typography, true 3D high-FPS interpolation, full edge-to-edge widescreen & portrait support) and a 15-voice 44.1 kHz floating-point stereo DSP audio engine.
 
 ## Downloads
 
@@ -58,7 +58,7 @@ Run from the project root (or from `build/` — the executable automatically sea
 | `--pixel-font` | Use original bitmap pixel font instead of FreeType HD font |
 | `--no-high-fps` | Run at original ~21.3 FPS game tick cadence without 3D interpolation |
 | `--no-fog` | Disable GPU horizon fog & seamless toroidal wrapping |
-| `--no-hd-shaders` / `--hd-shaders` | Disable or enable HD 24-bit lighting, cyber-glass tiles, starfield backdrop & AA lines |
+| `--no-hd-shaders` / `--hd-shaders` | Disable or enable HD 24-bit lighting, cyber-glass tiles & depth-tapered AA lines |
 | `--no-bloom` / `--bloom` | Disable or enable dual-scale Screen-Blended 3D Neon Bloom |
 | `--msaa <0\|2\|4>` | Select MSAA sample count (`0` = off, `2` = 2x, `4` = 4x) |
 | `--fps` | Show compact FPS & frame-time HUD badge |
@@ -101,14 +101,14 @@ Gamepads with force feedback receive live rumble cues on pickups, boosts, combos
 | `F4` | Toggle compact FPS & frame-time HUD badge |
 | `F5` | Toggle Visual Preset (`Vanilla` authentic 2005 `176x208` vs `Upgraded` HD remaster) |
 | `Shift+F5` | Cycle MSAA anti-aliasing (`4x` / `2x` / `Off`) |
-| `F6` | Toggle Widescreen (`16:9` / dynamic aspect) vs `4:5` portrait |
+| `F6` | Toggle Full Aspect (full-screen edge-to-edge Widescreen & Portrait) vs original `4:5` |
 | `F7` | Toggle 44.1 kHz 15-voice stereo DSP audio vs original 4-ch 8 kHz mono |
 | `Shift+F7` | Toggle Studio Space stereo room reverb (HQ audio mode) |
 | `F8` | Toggle FreeType HD font vs original bitmap pixel font |
 | `Shift+F8` | Cycle 2D sprite upscaling (`4xBRZ` / `Smooth` / `Pixel`) |
 | `F9` | Toggle true 3D High-FPS (`60/120/144+ Hz` VSync) vs original ~21 FPS |
 | `F10` | Toggle per-pixel GPU horizon fog & seamless toroidal arena wrapping |
-| `Shift+F10` | Toggle HD Lighting & Backdrop (24-bit sheen, cyber-glass tiles, starfield & AA lines) |
+| `Shift+F10` | Toggle HD Lighting (24-bit sheen, cyber-glass tiles & depth-tapered AA lines) |
 | `F11` / `Alt+Enter` | Toggle fullscreen |
 | `F12` | Toggle dual-scale Screen-Blended 3D Neon Bloom |
 
@@ -117,7 +117,8 @@ Gamepads with force feedback receive live rumble cues on pickups, boosts, combos
 - `src/main.c` — Portable SDL3 window/input/audio/rumble loop, INI config, CLI flags, headless driver
 - `src/decomp/` — Clean-room C decompilation of `6r45_1.app` (engine, 3D math/camera/mesh, arena/level loader, snake/BIX/entities, audio synth, UI, native port options & touch menu input in `menu_port_options.c`, software rasterizer, dispatch)
 - `src/runtime/` — Symbian E32/EUSER/Cone/FS/Gfx HLE runtime, virtual memory, feature hooks, INI persistence, 3D scene interpolation (`interp.c`)
-- `src/renderer/` — OpenGL 3.3 Core / OpenGL ES 3.0 MSAA HD renderer with 24-bit lighting, cyber-glass shaders, starfield backdrop, dual-scale Screen-Blended Bloom, alpha-aware 4xBRZ sprite upscaler (`xbrz_lite.c`), FreeType atlas & FPS HUD
+- `src/renderer/` — OpenGL 3.3 Core / OpenGL ES 3.0 MSAA HD renderer with 24-bit lighting, cyber-glass shaders, pure-black horizon fog, dual-scale Screen-Blended Bloom, alpha-aware 4xBRZ sprite upscaler (`xbrz_lite.c`), FreeType atlas, native touch UI primitives & FPS HUD
+- `src/platform/` — Native in-game C/OpenGL/SDL3 multi-touch controls (`touch_controls.c`) & Android JNI bridge (`android_bridge.c`)
 - `src/audio/` — 44.1 kHz 15-voice (3 Groove music stems + 12 polyphonic SFX) floating-point stereo DSP engine with harmonic exciter, bass warmth, stereo room reverb, seam de-clicking & peak limiter
 - `tools/` & `recomp/` — Reverse-engineering, dispatch-generation, and parity-verification utilities
 
@@ -131,10 +132,10 @@ python3 tools/verify_parity.py
 
 ## Android Port
 
-The `android/` directory contains a native Android Gradle/NDK port using SDL3, OpenGL ES 3.0 MSAA, FreeType HD fonts, and both portrait & landscape layouts:
+The `android/` directory contains a native Android Gradle/NDK port using SDL3, OpenGL ES 3.0 MSAA, FreeType HD fonts, and true edge-to-edge portrait & landscape rendering:
 
 - **User-supplied game files & save backups (100% in-game)**: On first launch, a clean-room 1:1 Snakes-styled setup screen imports your own **Snakes** package via Android's file picker — supporting N-Gage `6R45_1` `.zip` archives, Symbian S60 3rd Edition `.sis`/`.sisx` installers (standalone or inside a `.zip`, with automatic Blowfish `.pakc` decryption and compressed Unicode `.rXX` decoding), Symbian S60 2nd Edition (e.g. Nokia N70) `.sis` installers, or an extracted game folder — and boots directly into the game. Once imported, the app launches straight into Snakes every time, and **Options → Settings → Game Files** runs natively as a 1:1 Snakes `CMenuPage` with live save backup export, hot-reloading save restore, edition switching, and native asset removal confirmation.
-- **1:1 Snakes-styled touch deck, direct menu touch & full gamepad navigation**: Every in-game menu supports direct touch (tap buttons, tap left/right selector arrows, live-drag sliders). In Landscape, gameplay controls automatically step aside during menus for an unobstructed touch screen; in Portrait, the top viewport is directly touchable while the Snakes-styled pointed-hexagon rail strip, faceted octagonal D-pad, and hexagonal cobalt/crimson action buttons sit seamlessly underneath on pitch black. Switch between **D-Pad**, **L/R Pads**, and **Swipe/Tap** layouts, mirror the deck for left-handed play, adjust control size (`80%–125%`) and opacity, and play seamlessly with Bluetooth/USB gamepads.
+- **True full-screen Portrait & Landscape + 100% native in-game touch controls**: Both Portrait and Landscape render edge-to-edge across the entire display (including behind display cutouts, with full-bleed 2D scrolling menu wallpaper and extended vertical 3D frustum). All touch controls are rendered natively inside Snakes' own OpenGL renderer (using the exact Symbian RGB444 palette, cyber-glass sheen, and HD FreeType / Vanilla Symbian pixel font) and driven directly by SDL3 multi-touch with zero Android view overlay. Gameplay controls automatically hide during menus (leaving direct touch on every button, selector, and slider), adapt HUD positioning to stay clear of cutouts and thumb zones, support **D-Pad**, **L/R Pads**, and **Swipe/Tap** layouts, left-handed mirroring, size (`80%–125%`) & opacity sliders, UI/gameplay haptics, and automatic hide when Bluetooth/USB gamepads are connected.
 - **1:1 Native In-Game Settings with Vanilla & Upgraded presets**: All Visuals (**Vanilla** authentic 2005 `176x208` vs **Upgraded** HD remaster + **HD Effects**), Controls (**Original** / **Crisp** / **Arcade** + **Control Tuning** + classic **Key Bindings**), **Sound** (native **Sounds** / **Music** / **Volume** sliders + **HD Audio** & **Reverb**), **Touch** & **Deck Style**, **Language**, and **Game Files** are built directly out of Snakes' own native `CMenuPage` widgets inside the real Settings and Pause Options menus. Android **Audio Focus** smoothly ducks notifications and pauses cleanly for calls or other media (muting Volume to minimum releases focus so background music/podcasts keep playing).
 
 ### Building the APK

@@ -851,15 +851,24 @@ bool decomp_engine_draw_menu_bg(Cpu *cpu) {
             g_gl_sprite_subpx_x = sub_x;
             g_gl_sprite_subpx_y = sub_y;
         }
-        if (gl_widescreen_active()) {
-            float pl, pr;
+        if (gl_full_aspect_active()) {
+            float pl, pr, pt, pb;
             gl_renderer_get_proj_x(&pl, &pr);
+            gl_renderer_get_proj_y(&pt, &pb);
             int32_t start_x = x + 0x58;
             while (start_x - 0x58 > (int32_t)floorf(pl) - 2) start_x -= 0xB0;
             int32_t end_x = (int32_t)ceilf(pr) + 0x58 + 2;
-            for (int32_t tx = start_x; tx <= end_x; tx += 0xB0) {
-                call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)tx, (uint32_t)(y + 0x67),  sp_top, stk, 3);
-                call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)tx, (uint32_t)(y + 0x135), sp_bot, stk, 3);
+
+            int32_t start_row = 0;
+            while (y + start_row * 0xCE > (int32_t)floorf(pt) - 2) start_row--;
+            int32_t end_y_edge = (int32_t)ceilf(pb) + 2;
+
+            for (int32_t row = start_row; y + row * 0xCE <= end_y_edge; row++) {
+                uint32_t sp = ((row & 1) == 0) ? sp_top : sp_bot;
+                int32_t ty = (y + 0x67) + row * 0xCE;
+                for (int32_t tx = start_x; tx <= end_x; tx += 0xB0) {
+                    call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)tx, (uint32_t)ty, sp, stk, 3);
+                }
             }
         } else {
             call_guest_fn_stack(cpu, 0x10038B98u, rend_va, (uint32_t)(x + 0x58),  (uint32_t)(y + 0x67),  sp_top, stk, 3);

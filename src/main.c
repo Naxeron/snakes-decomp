@@ -13,6 +13,7 @@
 #include "renderer/gl_renderer.h"
 #include "audio/audio_hq.h"
 #include "platform/android_bridge.h"
+#include "platform/touch_controls.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -629,6 +630,9 @@ int main(int argc, char **argv) {
     int gl_headless = 0;
     int demo_keys = 0;
     int trace = 0;
+    int cli_win_w = 0;
+    int cli_win_h = 0;
+    bool cli_touch_overlay = false;
     bool vsync = true;
     bool use_ini = true;
 
@@ -676,6 +680,21 @@ int main(int argc, char **argv) {
             headless_steps = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--gl-headless") == 0) {
             gl_headless = 1;
+        } else if (strcmp(argv[i], "--win-w") == 0 && i + 1 < argc) {
+            cli_win_w = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--win-h") == 0 && i + 1 < argc) {
+            cli_win_h = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--touch-overlay") == 0) {
+            cli_touch_overlay = true;
+            touch_controls_set_force_enable(true);
+        } else if (strcmp(argv[i], "--touch-layout") == 0 && i + 1 < argc) {
+            int tl = atoi(argv[++i]);
+            if (tl < 0) tl = 0;
+            if (tl > 2) tl = 2;
+            AndroidTouchConfig tc;
+            android_bridge_get_touch_config(&tc);
+            tc.touch_layout = tl;
+            android_bridge_set_touch_config(&tc);
         } else if (strcmp(argv[i], "--vanilla") == 0) {
             hooks_apply_visual_preset(VISUAL_PRESET_VANILLA);
         } else if (strcmp(argv[i], "--upgraded") == 0) {
@@ -775,14 +794,15 @@ int main(int argc, char **argv) {
     if (!mem_init(app_path)) return 1;
     hle_init(app_dir, save_dir);
     menu_port_init();
+    touch_controls_init();
     g_rt.trace_hle = trace;
 
     Cpu cpu;
     if (headless_steps > 0) {
         SDL_Window *hwin = NULL;
         SDL_GLContext hctx = NULL;
-        int cap_w = g_cfg.widescreen ? 1280 : (SCREEN_W * 3);
-        int cap_h = g_cfg.widescreen ? 720  : (SCREEN_H * 3);
+        int cap_w = (cli_win_w > 0) ? cli_win_w : (g_cfg.widescreen ? 1280 : (SCREEN_W * 3));
+        int cap_h = (cli_win_h > 0) ? cli_win_h : (g_cfg.widescreen ? 720  : (SCREEN_H * 3));
         if (gl_headless) {
             if (SDL_Init(SDL_INIT_VIDEO)) {
                 set_gl_attributes();
@@ -844,14 +864,20 @@ int main(int argc, char **argv) {
                 } else if (script[k].kind == 1) {
                     if (step == script[k].step) {
                         fprintf(stderr, "[SCRIPT] step=%d tap (%.3f, %.3f)\n", step, script[k].nx, script[k].ny);
-                        menu_port_handle_pointer(&cpu, 0, script[k].nx, script[k].ny, cap_w, cap_h);
+                        if (!touch_controls_handle_finger(&cpu, 0, (SDL_FingerID)1, script[k].nx, script[k].ny, cap_w, cap_h)) {
+                            menu_port_handle_pointer(&cpu, 0, script[k].nx, script[k].ny, cap_w, cap_h);
+                        }
                     } else if (step == script[k].step + 1) {
-                        menu_port_handle_pointer(&cpu, 2, script[k].nx, script[k].ny, cap_w, cap_h);
+                        if (!touch_controls_handle_finger(&cpu, 2, (SDL_FingerID)1, script[k].nx, script[k].ny, cap_w, cap_h)) {
+                            menu_port_handle_pointer(&cpu, 2, script[k].nx, script[k].ny, cap_w, cap_h);
+                        }
                     }
                 } else if (step == script[k].step) {
                     int ev_t = (script[k].kind == 2) ? 0 : (script[k].kind == 3 ? 1 : 2);
                     fprintf(stderr, "[SCRIPT] step=%d ptr ev=%d (%.3f, %.3f)\n", step, ev_t, script[k].nx, script[k].ny);
-                    menu_port_handle_pointer(&cpu, ev_t, script[k].nx, script[k].ny, cap_w, cap_h);
+                    if (!touch_controls_handle_finger(&cpu, ev_t, (SDL_FingerID)1, script[k].nx, script[k].ny, cap_w, cap_h)) {
+                        menu_port_handle_pointer(&cpu, ev_t, script[k].nx, script[k].ny, cap_w, cap_h);
+                    }
                 }
             }
             if (demo_keys) {
@@ -878,15 +904,23 @@ int main(int argc, char **argv) {
                 }
             }
             g_rt.virtual_time_us += 33333ull;
+            touch_controls_update(&cpu, cap_w, cap_h, g_rt.virtual_time_us);
             rt_pump_actives(&cpu);
             if (g_rt.frame_dirty && (step >= 900 ? (step % 40 == 0) : (step % 150 == 0))) {
                 char fn[256];
-                bool use_gl_dump = (gl_headless && g_cfg.hd_renderer && gl_renderer_is_ready() && g_rt.gl_frame_ready);
+                bool use_gl_dump = (gl_headless && gl_renderer_is_ready() &&
+                                    ((g_cfg.hd_renderer && g_rt.gl_frame_ready) || cli_touch_overlay));
                 snprintf(fn, sizeof(fn), "analysis/%s_%04d.ppm", use_gl_dump ? "hd" : "frame", step);
                 if (use_gl_dump) {
-                    gl_renderer_dump_ppm(fn);
+                    if (cli_touch_overlay) {
+                        gl_renderer_present(cap_w, cap_h, g_rt.screen_rgba,
+                                            g_cfg.hd_renderer && g_rt.gl_frame_ready);
+                        gl_renderer_dump_window_ppm(cap_w, cap_h, fn);
+                    } else {
+                        gl_renderer_dump_ppm(fn);
+                    }
                     /* Dump true 3D interpolated sub-frames at t=0.0, 0.5, 1.0 for visual inspection */
-                    if ((step == 1640 || step == 1760) && interp_has_snapshot()) {
+                    if (!cli_touch_overlay && (step == 1640 || step == 1760) && interp_has_snapshot()) {
                         char sfn[256];
                         interp_render_frame(&cpu, 0.0f);
                         snprintf(sfn, sizeof(sfn), "analysis/hd_%04d_t00.ppm", step);
@@ -934,8 +968,8 @@ int main(int argc, char **argv) {
      * chooses the exact same EGLConfig that onNativeSurfaceChanged() picks on resume. */
     set_gl_attributes();
 
-    int init_w = g_cfg.widescreen ? 1280 : (SCREEN_W * 4);
-    int init_h = g_cfg.widescreen ? 720  : (SCREEN_H * 4);
+    int init_w = (cli_win_w > 0) ? cli_win_w : (g_cfg.widescreen ? 1280 : (SCREEN_W * 4));
+    int init_h = (cli_win_h > 0) ? cli_win_h : (g_cfg.widescreen ? 720  : (SCREEN_H * 4));
     SDL_WindowFlags win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #ifdef __ANDROID__
     win_flags |= SDL_WINDOW_FULLSCREEN;
@@ -1002,6 +1036,7 @@ int main(int argc, char **argv) {
                         held_vkeys[i].held = false;
                     }
                 }
+                touch_controls_release_all(&cpu);
                 menu_finger_active = false;
                 /* Auto-pause active gameplay cleanly before backgrounding */
                 if (!android_bridge_is_settings_paused() &&
@@ -1022,6 +1057,9 @@ int main(int argc, char **argv) {
                 need_gl_rebind = true;
                 interp_reset_timing();
                 g_rt.frame_dirty = true;
+            } else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                touch_controls_release_all(&cpu);
+                menu_finger_active = false;
             } else if (ev.type == SDL_EVENT_RENDER_DEVICE_RESET || ev.type == SDL_EVENT_RENDER_TARGETS_RESET) {
                 APP_LOG("[GL] Received render reset event (type=0x%X)\n", ev.type);
                 need_gl_rebind = true;
@@ -1061,11 +1099,18 @@ int main(int argc, char **argv) {
                     float sy = (log_h > 0) ? ((float)draw_h / (float)log_h) : 1.0f;
                     float px = ev.button.x * sx;
                     float py = ev.button.y * sy;
-                    float nx = (px - (float)pres_x) / (float)pres_w;
-                    float ny = (py - (float)pres_y) / (float)pres_h;
-                    menu_port_handle_pointer(&cpu,
-                        ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 0 : 2,
-                        nx, ny, pres_w, pres_h);
+                    int ev_t = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) ? 0 : 2;
+                    bool handled = false;
+                    if (cli_touch_overlay && draw_w > 0 && draw_h > 0) {
+                        handled = touch_controls_handle_finger(&cpu, ev_t, (SDL_FingerID)0x7FFFFFFFu,
+                                                               px / (float)draw_w, py / (float)draw_h,
+                                                               draw_w, draw_h);
+                    }
+                    if (!handled) {
+                        float nx = (px - (float)pres_x) / (float)pres_w;
+                        float ny = (py - (float)pres_y) / (float)pres_h;
+                        menu_port_handle_pointer(&cpu, ev_t, nx, ny, pres_w, pres_h);
+                    }
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
                 if ((ev.motion.state & SDL_BUTTON_LMASK) &&
@@ -1076,15 +1121,35 @@ int main(int argc, char **argv) {
                     float sy = (log_h > 0) ? ((float)draw_h / (float)log_h) : 1.0f;
                     float px = ev.motion.x * sx;
                     float py = ev.motion.y * sy;
-                    float nx = (px - (float)pres_x) / (float)pres_w;
-                    float ny = (py - (float)pres_y) / (float)pres_h;
-                    menu_port_handle_pointer(&cpu, 1, nx, ny, pres_w, pres_h);
+                    bool handled = false;
+                    if (cli_touch_overlay && draw_w > 0 && draw_h > 0) {
+                        handled = touch_controls_handle_finger(&cpu, 1, (SDL_FingerID)0x7FFFFFFFu,
+                                                               px / (float)draw_w, py / (float)draw_h,
+                                                               draw_w, draw_h);
+                    }
+                    if (!handled) {
+                        float nx = (px - (float)pres_x) / (float)pres_w;
+                        float ny = (py - (float)pres_y) / (float)pres_h;
+                        menu_port_handle_pointer(&cpu, 1, nx, ny, pres_w, pres_h);
+                    }
                 }
             } else if (ev.type == SDL_EVENT_FINGER_DOWN ||
                        ev.type == SDL_EVENT_FINGER_MOTION ||
                        ev.type == SDL_EVENT_FINGER_UP ||
                        ev.type == SDL_EVENT_FINGER_CANCELED) {
-                if (pres_w > 0 && pres_h > 0) {
+                int ev_t = (ev.type == SDL_EVENT_FINGER_DOWN) ? 0
+                         : (ev.type == SDL_EVENT_FINGER_MOTION ? 1
+                         : (ev.type == SDL_EVENT_FINGER_UP ? 2 : 3));
+                bool handled_by_touch = false;
+                if (draw_w > 0 && draw_h > 0) {
+                    handled_by_touch = touch_controls_handle_finger(
+                        &cpu, ev_t, ev.tfinger.fingerID,
+                        ev.tfinger.x, ev.tfinger.y, draw_w, draw_h);
+                }
+                if (ev_t == 3 && menu_finger_active) {
+                    menu_finger_active = false;
+                    menu_port_handle_pointer(&cpu, 2, -10.0f, -10.0f, pres_w, pres_h);
+                } else if (!handled_by_touch && pres_w > 0 && pres_h > 0) {
                     float px = ev.tfinger.x * (float)draw_w;
                     float py = ev.tfinger.y * (float)draw_h;
                     float nx = (px - (float)pres_x) / (float)pres_w;
@@ -1099,10 +1164,7 @@ int main(int argc, char **argv) {
                             }
                         }
                     } else if (menu_finger_active && ev.tfinger.fingerID == menu_finger_id) {
-                        if (ev.type == SDL_EVENT_FINGER_CANCELED) {
-                            menu_finger_active = false;
-                            menu_port_handle_pointer(&cpu, 2, -10.0f, -10.0f, pres_w, pres_h);
-                        } else if (ev.type == SDL_EVENT_FINGER_UP) {
+                        if (ev.type == SDL_EVENT_FINGER_UP) {
                             menu_finger_active = false;
                             menu_port_handle_pointer(&cpu, 2, nx, ny, pres_w, pres_h);
                         } else {
@@ -1218,6 +1280,7 @@ int main(int argc, char **argv) {
         AndroidKeyEvent akev;
         while (android_bridge_poll_key(&akev)) {
             if (akev.release_all) {
+                touch_controls_release_all(&cpu);
                 for (int i = 0; i < 32; i++) {
                     if (held_vkeys[i].held) {
                         rt_send_key(&cpu, held_vkeys[i].scan, held_vkeys[i].key, 2);
@@ -1368,6 +1431,7 @@ int main(int argc, char **argv) {
         }
 
         uint64_t frame_us = rt_now_us();
+        touch_controls_update(&cpu, draw_w, draw_h, frame_us);
         rt_pump_actives_at(&cpu, frame_us);
         rt_drain_ready_actives(&cpu);
 

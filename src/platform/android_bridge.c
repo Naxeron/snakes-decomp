@@ -35,6 +35,8 @@ static int  s_saved_prefs[32];
 
 static int  s_vp_x = 0, s_vp_y = 0, s_vp_w = 0, s_vp_h = 0;
 static bool s_vp_dirty = false;
+static AndroidSafeInsets s_safe_insets = { 0, 0, 0, 0, 0.0f };
+static bool s_java_gamepad_present = false;
 
 static bool s_quit_req = false;
 static bool s_settings_paused = false;
@@ -57,7 +59,7 @@ void android_bridge_init(void) {
     s_gamepad_count = 0;
     s_runtime_flags = 0;
     s_pending_haptic = 0;
-    /* Keep any initial viewport/config/controls/touch/files-status/audio-focus pushed by Java before SDL_main started */
+    /* Keep any initial viewport/insets/config/controls/touch/files-status/audio-focus pushed by Java */
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -129,6 +131,20 @@ bool android_bridge_get_viewport(int *x, int *y, int *w, int *h) {
     return dirty;
 }
 
+void android_bridge_get_safe_insets(AndroidSafeInsets *out) {
+    if (!out) return;
+    pthread_mutex_lock(&s_lock);
+    *out = s_safe_insets;
+    pthread_mutex_unlock(&s_lock);
+}
+
+bool android_bridge_has_java_gamepad(void) {
+    pthread_mutex_lock(&s_lock);
+    bool gp = s_java_gamepad_present;
+    pthread_mutex_unlock(&s_lock);
+    return gp;
+}
+
 bool android_bridge_quit_requested(void) {
     pthread_mutex_lock(&s_lock);
     bool q = s_quit_req;
@@ -156,6 +172,13 @@ void android_bridge_set_gamepad_count(int count) {
     pthread_mutex_unlock(&s_lock);
 }
 
+int android_bridge_get_gamepad_count(void) {
+    pthread_mutex_lock(&s_lock);
+    int c = s_gamepad_count;
+    pthread_mutex_unlock(&s_lock);
+    return c;
+}
+
 void android_bridge_set_runtime_flags(int flags) {
     pthread_mutex_lock(&s_lock);
     s_runtime_flags = flags;
@@ -169,10 +192,16 @@ int android_bridge_get_runtime_flags(void) {
     return f;
 }
 
+static int haptic_priority(int event_id) {
+    if (event_id == HAPTIC_NONE)   return 0;
+    if (event_id == HAPTIC_UI_TAP) return 1;
+    return event_id + 1; /* Gameplay events (1..5) always win over light UI taps */
+}
+
 void android_bridge_push_haptic(int event_id) {
     if (event_id <= 0) return;
     pthread_mutex_lock(&s_lock);
-    if (event_id > s_pending_haptic) {
+    if (haptic_priority(event_id) > haptic_priority(s_pending_haptic)) {
         s_pending_haptic = event_id;
     }
     pthread_mutex_unlock(&s_lock);
@@ -549,6 +578,38 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetFilesStatus(
     if (utf != NULL) {
         (*env)->ReleaseStringUTFChars(env, status, utf);
     }
+}
+
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetSafeInsets(
+        JNIEnv *env, jclass clazz,
+        jint left, jint top, jint right, jint bottom, jfloat density) {
+    (void)env;
+    (void)clazz;
+    int l = (int)left;   if (l < 0) l = 0;
+    int t = (int)top;    if (t < 0) t = 0;
+    int r = (int)right;  if (r < 0) r = 0;
+    int b = (int)bottom; if (b < 0) b = 0;
+    float d = (float)density;
+    if (d < 0.75f) d = 0.75f;
+    if (d > 6.0f)  d = 6.0f;
+    pthread_mutex_lock(&s_lock);
+    s_safe_insets.left    = l;
+    s_safe_insets.top     = t;
+    s_safe_insets.right   = r;
+    s_safe_insets.bottom  = b;
+    s_safe_insets.density = d;
+    pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetJavaGamepadPresent(
+        JNIEnv *env, jclass clazz, jboolean present) {
+    (void)env;
+    (void)clazz;
+    pthread_mutex_lock(&s_lock);
+    s_java_gamepad_present = (present == JNI_TRUE);
+    pthread_mutex_unlock(&s_lock);
 }
 
 #endif /* __ANDROID__ */

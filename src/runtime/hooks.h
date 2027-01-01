@@ -15,7 +15,7 @@ typedef struct PortConfig {
     bool hd_font;         /* F8: FreeType native-HD TTF text vs crisp pixel font */
     bool interp_60fps;    /* F9: smooth 60/120/144+ Hz 3D engine-level high-FPS mode */
     bool hd_fog;          /* F10: smooth per-pixel GPU horizon fog & seamless toroidal wrap */
-    bool hd_shaders;      /* Shift+F10: 24-bit 3D lighting, specular/rim, cyber-glass tiles & horizon sky */
+    bool hd_shaders;      /* Shift+F10: 24-bit 3D lighting, specular/rim & cyber-glass tiles */
     bool hd_bloom;        /* F12: dual-scale neon bloom on 3D arena/wireframes */
     int  msaa_samples;    /* Shift+F5: 0 (Off), 2 (2x), or 4 (4x) MSAA on HD FBO */
     bool show_fps;        /* F4: compact FPS & frame-time HUD overlay */
@@ -48,14 +48,15 @@ typedef enum ControlsPreset {
     CTRL_PRESET_CUSTOM   = 3
 } ControlsPreset;
 
-/* Gameplay haptic / rumble events emitted by human snake actions (host-only) */
+/* Gameplay & touch haptic events emitted by native runtime (host-only) */
 enum {
     HAPTIC_NONE   = 0,
     HAPTIC_PICKUP = 1,
     HAPTIC_BOOST  = 2,
     HAPTIC_COMBO  = 3,
     HAPTIC_WALL   = 4,
-    HAPTIC_DEATH  = 5
+    HAPTIC_DEATH  = 5,
+    HAPTIC_UI_TAP = 6
 };
 
 extern PortConfig g_cfg;

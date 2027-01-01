@@ -231,24 +231,25 @@ static void draw_state_splash(Cpu *cpu, uint32_t eng_va) {
     uint32_t sub    = mem_r32(eng_va + 0x18E8u);
     uint32_t canvas = mem_r32(eng_va + 0x834Cu);
 
-    if (gl_widescreen_active() && state == 0u && sub >= 25u) {
+    if (gl_full_aspect_active() && state == 0u && sub >= 25u) {
         /* Snakes title splash: keep logo centered, anchor "ONLY ON N-GAGE" ribbon to top-right */
         uint32_t logo   = mem_r32(eng_va + 0x8354u);
         uint32_t corner = mem_r32(eng_va + 0x8370u);
         submit_sprite(cpu, rend_va, 0x58, 0x67, logo,
                       0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
         if (corner != 0) {
-            float pl, pr;
+            float pl, pr, pt, pb;
             gl_renderer_get_proj_x(&pl, &pr);
+            gl_renderer_get_proj_y(&pt, &pb);
             int32_t cw = (int32_t)mem_r32(corner + 0x1Cu);
             int32_t ch = (int32_t)mem_r32(corner + 0x20u);
             int32_t cx = (int32_t)ceilf(pr) - (cw >> 1);
-            int32_t cy = ch >> 1;
+            int32_t cy = (int32_t)floorf(pt) + (ch >> 1);
             submit_sprite(cpu, rend_va, cx, cy, corner,
                           0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
         }
     } else {
-        if (gl_widescreen_active() && canvas != 0) {
+        if (gl_full_aspect_active() && canvas != 0) {
             /* Extend uniform solid splash backdrop color (e.g. iomo blue 0x05C) edge-to-edge */
             uint32_t frms = mem_r32(canvas + 0x0Cu);
             int32_t  w    = (int32_t)mem_r32(canvas + 0x1Cu);
@@ -377,8 +378,9 @@ static void draw_state_tutorial_intro(Cpu *cpu, uint32_t eng_va) {
         } else {
             int32_t d = t - 16;
             int32_t ws = gl_widescreen_hud_shift();
+            int32_t yb = gl_portrait_hud_bot_shift();
             int32_t sx = 0x2F + ((d * (-44 - ws)) >> 4);
-            int32_t sy = 0x72 + ((d * 0x44) >> 4);
+            int32_t sy = 0x72 + ((d * (0x44 + yb)) >> 4);
             submit_sprite(cpu, rend_va, sx, sy, spr, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
         }
     }
@@ -522,11 +524,13 @@ static void draw_state_level_intro(Cpu *cpu, uint32_t eng_va) {
         } else {
             int32_t d = t - 16;
             int32_t ws = gl_widescreen_hud_shift();
+            int32_t yt = gl_portrait_hud_top_shift();
+            int32_t yb = gl_portrait_hud_bot_shift();
             int32_t sx = 0x2F + ((d * (-44 - ws)) >> 4);
-            int32_t sy = 0x72 + ((d * 0x44) >> 4);
+            int32_t sy = 0x72 + ((d * (0x44 + yb)) >> 4);
             submit_sprite(cpu, rend_va, sx, sy, timer_spr, 0xFFFFFFFFu, 0, 0xFFFFFFFFu);
 
-            int32_t by = 0x48 + ((d * -55) >> 4);
+            int32_t by = 0x48 + ((d * (-55 + yt)) >> 4);
             submit_sprite(cpu, rend_va, 0x2A, by, mem_r32(eng_va + ENG_OFF_EVOLVER_EMPTY),
                           0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
             submit_sprite(cpu, rend_va, 0x2A, by, mem_r32(eng_va + ENG_OFF_EVOLVER_FULL),
@@ -534,10 +538,10 @@ static void draw_state_level_intro(Cpu *cpu, uint32_t eng_va) {
 
             uint32_t fade_in = (~fade_out) & 0xFFFu;
             call_guest_fn(cpu, 0x1002D0E8u, rend_va, (uint32_t)-1000, 0, 0);
-            submit_sprite(cpu, rend_va, 0x80 + ws, 0xBE,
+            submit_sprite(cpu, rend_va, 0x80 + ws, 0xBE + yb,
                           mem_r32(mem_r32(eng_va + ENG_OFF_HEALTH_BAR) + 0x20u),
                           0xFFFFFFFFu, 0, fade_in);
-            submit_sprite(cpu, rend_va, 0x7D + ws, 0xBA,
+            submit_sprite(cpu, rend_va, 0x7D + ws, 0xBA + yb,
                           mem_r32(mem_r32(eng_va + ENG_OFF_BOOST_BAR) + 0x20u),
                           0xFFFFFFFFu, 0, fade_in);
         }
@@ -630,13 +634,15 @@ static void draw_state_level_complete(Cpu *cpu, uint32_t eng_va) {
         uint32_t hdr_id = (mem_r32(eng_va + ENG_OFF_STATE) == 6u) ? 0x5DED828Au : 0x5DED828Bu;
 
         int32_t ws = gl_widescreen_hud_shift();
+        int32_t yt = gl_portrait_hud_top_shift();
+        int32_t yb = gl_portrait_hud_bot_shift();
         if (t <= 15) {
             uint32_t inv_a = (uint32_t)(15 - t);
             call_guest_fn(cpu, 0x1002D0E8u, rend_va, (uint32_t)-1000, 0, 0);
-            submit_sprite(cpu, rend_va, 0x80 + ws, 0xBE,
+            submit_sprite(cpu, rend_va, 0x80 + ws, 0xBE + yb,
                           mem_r32(mem_r32(eng_va + ENG_OFF_HEALTH_BAR) + 0x20u),
                           0xFFFFFFFFu, 0xFFFFFFFFu, inv_a);
-            submit_sprite(cpu, rend_va, 0x7D + ws, 0xBA,
+            submit_sprite(cpu, rend_va, 0x7D + ws, 0xBA + yb,
                           mem_r32(mem_r32(eng_va + ENG_OFF_BOOST_BAR) + 0x20u),
                           0xFFFFFFFFu, 0xFFFFFFFFu, inv_a);
 
@@ -647,14 +653,14 @@ static void draw_state_level_complete(Cpu *cpu, uint32_t eng_va) {
             uint32_t local_idx = mem_r32(eng_va + 0x17A4u);
             uint32_t s_va = mem_r32(eng_va + ENG_OFF_SNAKES + local_idx * 4u);
             call_guest_fn(cpu, 0x10089BA0u, s_va, buf_va, 0, 0);
-            draw_vec_string(cpu, rend_va, 0x90, 3, 0x1000, font, buf_va, (~fade) & 0xFFFu, 0);
+            draw_vec_string(cpu, rend_va, 0x90, 3 + yt, 0x1000, font, buf_va, (~fade) & 0xFFFu, 0);
             cpu->r[13] = saved_sp;
 
             submit_text_des(cpu, rend_va, 0, 0x1C, loc_get(cpu, loc_va, hdr_id),
                             fade, 0xB0, 0x14, 1, 0, 0);
 
             int32_t sx = 0x28 + ((t * -13) >> 4);
-            int32_t sy = -1 + ((t * 0x4E) >> 4);
+            int32_t sy = (-1 + yt) + ((t * (0x4E - yt)) >> 4);
             TFixed scale = 0x1800 + ((t << 11) >> 4);
             draw_vec_number(cpu, rend_va, sx, sy, scale, font, mem_r32(eng_va + 0x8378u), 6, 0x0FFFu, 0);
         } else {
@@ -662,7 +668,7 @@ static void draw_state_level_complete(Cpu *cpu, uint32_t eng_va) {
             submit_text_des(cpu, rend_va, 0, 0x1C, loc_get(cpu, loc_va, hdr_id),
                             0x0FFFu, 0xB0, 0x14, 1, 0, 0);
         }
-        submit_sprite(cpu, rend_va, 3 - ws, 0xB6, timer_spr, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        submit_sprite(cpu, rend_va, 3 - ws, 0xB6 + yb, timer_spr, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
         return;
     }
 
@@ -679,8 +685,9 @@ static void draw_state_level_complete(Cpu *cpu, uint32_t eng_va) {
 
         if (t <= 15) {
             int32_t start_x = 3 - gl_widescreen_hud_shift();
+            int32_t start_y = 0xB6 + gl_portrait_hud_bot_shift();
             sx = start_x + ((t * (0x2F - start_x)) >> 4);
-            sy = 0xB6 + ((t * (0x82 - 0xB6)) >> 4);
+            sy = start_y + ((t * (0x82 - start_y)) >> 4);
             submit_sprite(cpu, rend_va, sx, sy, timer_spr, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
             hdr_col = fade;
         } else if (t <= 31) {

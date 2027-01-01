@@ -17,11 +17,9 @@ import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.RelativeLayout;
 
 import org.libsdl.app.SDLActivity;
 
@@ -31,12 +29,12 @@ import java.util.concurrent.Executors;
 /**
  * Native SDL3 gameplay activity running in an isolated ":game" process so relaunching
  * always starts with clean C runtime state.
- * Supports seamless Portrait <-> Landscape rotation, Snakes-styled multi-touch overlay,
- * Bluetooth/USB gamepads, gameplay haptics, Android Audio Focus, bidirectional sync
- * with the native in-game Options menu, and in-game SAF Game Files & Save Backups.
+ * Full edge-to-edge Portrait & Landscape gameplay with 100% native in-game C/OpenGL
+ * multi-touch controls, Bluetooth/USB gamepads, gameplay & UI haptics, Android Audio Focus,
+ * bidirectional sync with the in-game Options menu, and in-game SAF Game Files & Save Backups.
  */
 public final class SnakesGameActivity extends SDLActivity
-        implements TouchOverlayView.Listener, InputManager.InputDeviceListener {
+        implements InputManager.InputDeviceListener {
 
     private static final int REQ_EXPORT_SAVES  = 4101;
     private static final int REQ_IMPORT_SAVES  = 4102;
@@ -45,7 +43,6 @@ public final class SnakesGameActivity extends SDLActivity
 
     private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private GamePrefs prefs;
-    private TouchOverlayView touchOverlay;
     private InputManager inputManager;
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
@@ -94,7 +91,6 @@ public final class SnakesGameActivity extends SDLActivity
                     if (updatedPrefs != null) {
                         prefs.applyFromNativeArray(updatedPrefs);
                         prefs.save(SnakesGameActivity.this);
-                        syncTouchOverlay();
                         syncAudioFocus();
                     }
 
@@ -130,7 +126,11 @@ public final class SnakesGameActivity extends SDLActivity
         prefs = GamePrefs.load(this);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(lp);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
@@ -144,19 +144,16 @@ public final class SnakesGameActivity extends SDLActivity
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
 
         pushTouchConfigToNative();
+        pushFullScreenViewportToNative();
         pushFilesStatusToNative(GameDataManager.getCompactStatusLine(this), SnakesNative.FILES_TONE_NORMAL, false);
 
-        touchOverlay = new TouchOverlayView(this, this);
-        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT);
-        if (mLayout != null) {
-            mLayout.addView(touchOverlay, params);
-            mLayout.setOnApplyWindowInsetsListener((v, insets) -> {
+        View insetTarget = (mLayout != null) ? mLayout : getWindow().getDecorView();
+        if (insetTarget != null) {
+            insetTarget.setOnApplyWindowInsetsListener((v, insets) -> {
                 updateSafeInsets(insets);
                 return insets;
             });
-            mLayout.requestApplyInsets();
+            insetTarget.requestApplyInsets();
         }
 
         inputManager = (InputManager) getSystemService(INPUT_SERVICE);
@@ -164,13 +161,30 @@ public final class SnakesGameActivity extends SDLActivity
             inputManager.registerInputDeviceListener(this, null);
         }
         refreshGamepadPresence();
-        syncTouchOverlay();
     }
 
     private void pushTouchConfigToNative() {
         if (mBrokenLibraries || prefs == null) return;
         try {
             prefs.pushTouchToNative();
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void pushFullScreenViewportToNative() {
+        if (mBrokenLibraries) return;
+        try {
+            SnakesNative.nativeSetViewportRect(0, 0, 0, 0);
+            float density = getResources().getDisplayMetrics().density;
+            SnakesNative.nativeSetSafeInsets(0, 0, 0, 0, density);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void releaseAllNativeKeys() {
+        if (mBrokenLibraries) return;
+        try {
+            SnakesNative.nativeReleaseAllKeys();
         } catch (UnsatisfiedLinkError ignored) {
         }
     }
@@ -261,6 +275,9 @@ public final class SnakesGameActivity extends SDLActivity
         long ms;
         int amp;
         switch (event) {
+            case SnakesNative.HAPTIC_UI_TAP:
+                ms = 8L; amp = 55;
+                break;
             case SnakesNative.HAPTIC_PICKUP:
                 ms = 14L; amp = 82;
                 break;
@@ -305,9 +322,7 @@ public final class SnakesGameActivity extends SDLActivity
 
     private void handleNativeFileAction(int act) {
         if (fileIoBusy) return;
-        if (touchOverlay != null) {
-            touchOverlay.releaseAllTrackedKeys();
-        }
+        releaseAllNativeKeys();
         try {
             switch (act) {
                 case SnakesNative.FILE_ACT_EXPORT_SAVES: {
@@ -442,7 +457,7 @@ public final class SnakesGameActivity extends SDLActivity
     }
 
     private void updateSafeInsets(WindowInsets insets) {
-        if (touchOverlay == null || insets == null) return;
+        if (mBrokenLibraries || insets == null) return;
         int left = 0, top = 0, right = 0, bottom = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Insets cut = insets.getInsets(
@@ -459,7 +474,11 @@ public final class SnakesGameActivity extends SDLActivity
             right = dc.getSafeInsetRight();
             bottom = dc.getSafeInsetBottom();
         }
-        touchOverlay.setSafeInsets(left, top, right, bottom);
+        try {
+            float density = getResources().getDisplayMetrics().density;
+            SnakesNative.nativeSetSafeInsets(left, top, right, bottom, density);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
     }
 
     private void applyImmersiveMode() {
@@ -488,8 +507,8 @@ public final class SnakesGameActivity extends SDLActivity
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyImmersiveMode();
-        } else if (touchOverlay != null) {
-            touchOverlay.releaseAllTrackedKeys();
+        } else {
+            releaseAllNativeKeys();
         }
     }
 
@@ -497,8 +516,9 @@ public final class SnakesGameActivity extends SDLActivity
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         applyImmersiveMode();
-        if (mLayout != null) {
-            mLayout.requestApplyInsets();
+        View insetTarget = (mLayout != null) ? mLayout : getWindow().getDecorView();
+        if (insetTarget != null) {
+            insetTarget.requestApplyInsets();
         }
     }
 
@@ -508,11 +528,10 @@ public final class SnakesGameActivity extends SDLActivity
         activityResumed = true;
         applyImmersiveMode();
         pushTouchConfigToNative();
-        if (mLayout != null) {
-            mLayout.requestApplyInsets();
-        }
-        if (touchOverlay != null) {
-            touchOverlay.forceResyncLayout();
+        refreshGamepadPresence();
+        View insetTarget = (mLayout != null) ? mLayout : getWindow().getDecorView();
+        if (insetTarget != null) {
+            insetTarget.requestApplyInsets();
         }
         syncAudioFocus();
         startNativePolling();
@@ -523,9 +542,7 @@ public final class SnakesGameActivity extends SDLActivity
         activityResumed = false;
         abandonAudioFocus();
         stopNativePolling();
-        if (touchOverlay != null) {
-            touchOverlay.releaseAllTrackedKeys();
-        }
+        releaseAllNativeKeys();
         super.onPause();
     }
 
@@ -577,58 +594,26 @@ public final class SnakesGameActivity extends SDLActivity
             }
         }
         hasPhysicalGamepad = found;
-    }
-
-    private void syncTouchOverlay() {
-        if (touchOverlay == null || prefs == null) return;
-        boolean show;
-        if (GamePrefs.TOUCH_ALWAYS.equals(prefs.touchMode)) {
-            show = true;
-        } else if (GamePrefs.TOUCH_HIDDEN.equals(prefs.touchMode)) {
-            show = false;
-        } else {
-            show = !hasPhysicalGamepad;
+        if (!mBrokenLibraries) {
+            try {
+                SnakesNative.nativeSetJavaGamepadPresent(hasPhysicalGamepad);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
         }
-        touchOverlay.applyPrefs(show, prefs.touchOpacity, prefs.haptics,
-                prefs.touchLayout, prefs.smartDpad, prefs.extraButtons, prefs.ctrlSteerMode,
-                prefs.touchMirror, prefs.touchScale);
     }
 
     @Override
     public void onInputDeviceAdded(int deviceId) {
         refreshGamepadPresence();
-        syncTouchOverlay();
     }
 
     @Override
     public void onInputDeviceRemoved(int deviceId) {
         refreshGamepadPresence();
-        syncTouchOverlay();
     }
 
     @Override
     public void onInputDeviceChanged(int deviceId) {
         refreshGamepadPresence();
-        syncTouchOverlay();
-    }
-
-    @Override
-    public void onViewportChanged(int x, int y, int w, int h) {
-        if (!mBrokenLibraries) {
-            SnakesNative.nativeSetViewportRect(x, y, w, h);
-        }
-    }
-
-    @Override
-    public void onOpenSettings() {
-        if (touchOverlay != null) {
-            touchOverlay.releaseAllTrackedKeys();
-        }
-        if (!mBrokenLibraries) {
-            try {
-                SnakesNative.nativeRequestOpenOptions();
-            } catch (UnsatisfiedLinkError ignored) {
-            }
-        }
     }
 }

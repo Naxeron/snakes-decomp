@@ -1412,11 +1412,10 @@ static void arena_draw(Cpu *cpu, CArena *a, uint32_t arena_va, CRenderer3D *rend
     }
 
     /* HD Fog Seamless Toroidal Wrapping: render adjacent wrapped copies on flat toroidal arenas
-     * (16x16 / 24x24 / 32x32, shape == 2, excluding Arena Preview state 13) so widescreen sides
+     * (shape == 2, excluding Arena Preview state 13) so widescreen sides, tall portrait edges,
      * and the far horizon dissolve smoothly into fog with zero toroidal wrap seam pop-in. */
     if (g_cfg.hd_renderer && g_cfg.hd_fog && gl_renderer_is_ready() &&
         a->iArenaShape == 2 && a->iWidth > 0 && a->iHeight > 0 &&
-        (a->iWidth <= 32 || a->iHeight <= 32) &&
         mem_r32(a->iEngine + ENG_OFF_STATE) != 13u) {
         TFixed span_x = a->iWidth << 13;
         TFixed z_span = a->iHeight << 12;

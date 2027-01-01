@@ -311,13 +311,14 @@ bool hook_frustum_outcode3d(Cpu *cpu) {
     uint32_t cam = cpu->r[0];
     uint32_t pt  = cpu->r[1];
 
-    float pl, pr;
+    float pl, pr, pt_y, pb_y;
     gl_renderer_get_proj_x(&pl, &pr);
-    /* Expand X clip bounds to cover full live window aspect + small margin to prevent edge pop-in */
+    gl_renderer_get_proj_y(&pt_y, &pb_y);
+    /* Expand X and Y clip bounds to cover full live window aspect + margin to prevent edge pop-in */
     int32_t min_x = (int32_t)((pl - 48.0f) * 4096.0f);
     int32_t max_x = (int32_t)((pr + 48.0f) * 4096.0f);
-    int32_t min_y = (int32_t)mem_r32(cam + 0x158u);
-    int32_t max_y = (int32_t)mem_r32(cam + 0x150u);
+    int32_t min_y = (int32_t)((pt_y - 48.0f) * 4096.0f);
+    int32_t max_y = (int32_t)((pb_y + 48.0f) * 4096.0f);
     int32_t near_z = (int32_t)mem_r32(cam + 0x15Cu);
     int32_t far_z  = (int32_t)mem_r32(cam + 0x160u);
     if (g_cfg.hd_fog) {
@@ -340,19 +341,21 @@ bool hook_frustum_outcode3d(Cpu *cpu) {
     return true;
 }
 
-/* Native override for sub_1002CDB8: 2D point clip outcode with dynamic widescreen X bounds */
+/* Native override for sub_1002CDB8: 2D point clip outcode with dynamic full-aspect XY bounds */
 bool hook_frustum_outcode2d(Cpu *cpu) {
     if (!g_cfg.hd_renderer || !g_cfg.widescreen || !gl_renderer_is_ready()) return false;
     uint32_t cam = cpu->r[0];
     uint32_t px  = cpu->r[1];
     uint32_t py  = cpu->r[2];
+    (void)cam;
 
-    float pl, pr;
+    float pl, pr, pt_y, pb_y;
     gl_renderer_get_proj_x(&pl, &pr);
+    gl_renderer_get_proj_y(&pt_y, &pb_y);
     int32_t min_x = (int32_t)((pl - 48.0f) * 4096.0f);
     int32_t max_x = (int32_t)((pr + 48.0f) * 4096.0f);
-    int32_t min_y = (int32_t)mem_r32(cam + 0x158u);
-    int32_t max_y = (int32_t)mem_r32(cam + 0x150u);
+    int32_t min_y = (int32_t)((pt_y - 48.0f) * 4096.0f);
+    int32_t max_y = (int32_t)((pb_y + 48.0f) * 4096.0f);
 
     int32_t x = (int32_t)mem_r32(px);
     int32_t y = (int32_t)mem_r32(py);
