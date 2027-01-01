@@ -43,6 +43,7 @@ typedef int socklen_t_compat;
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/ip.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -247,6 +248,13 @@ static bool sock_set_nonblock(sock_t fd) {
 static void sock_configure_tcp(sock_t fd) {
     int one = 1;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+#ifdef TCP_QUICKACK
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, (const char *)&one, sizeof(one));
+#endif
+#if defined(IP_TOS) && defined(IPTOS_LOWDELAY)
+    int tos = IPTOS_LOWDELAY;
+    (void)setsockopt(fd, IPPROTO_IP, IP_TOS, (const char *)&tos, sizeof(tos));
+#endif
 #ifdef SO_NOSIGPIPE
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&one, sizeof(one));
 #endif
@@ -402,6 +410,10 @@ static int tcp_stream_poll_frame(TcpStream *s, uint8_t *out_type, uint8_t *out_f
                           (int)(TCP_RX_CAP - s->rx_len), 0);
         if (n > 0) {
             s->rx_len += (uint32_t)n;
+#ifdef TCP_QUICKACK
+            int one = 1;
+            (void)setsockopt(s->fd, IPPROTO_TCP, TCP_QUICKACK, (const char *)&one, sizeof(one));
+#endif
         } else if (n == 0) {
             /* Peer closed connection cleanly */
             if (s->rx_len < 4u) return -1;

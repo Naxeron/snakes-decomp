@@ -191,6 +191,164 @@ static bool engine_is_mp_lockstep(uint32_t eng) {
     return (st == 2u || st == 0x10u);
 }
 
+/* ================= High-FPS MP Client Tick Pacer =================
+ * Host lockstep ticks run at exact 16 Hz (62,500 us). On the Client, packets arrive
+ * asynchronously with Wi-Fi jitter. In interactive high-FPS mode, this pacer decouples
+ * interpolation phase from the unsynchronized local CFrameTimer and plays queued Host
+ * ticks at a steady ~62.5 ms cadence (1 tick per snapshot), adapting playback rate
+ * gently by queue depth and packet dwell headroom to eliminate freezes & teleports
+ * without breaking lockstep determinism.
+ */
+#define MP_CLIENT_BASE_PERIOD_US      62500ull
+#define MP_CLIENT_MIN_TARGET_DWELL_US 10000ull
+#define MP_CLIENT_MAX_TARGET_DWELL_US 95000ull
+#define MP_CLIENT_MAX_CATCHUP_Q       5u
+
+typedef struct MpClientPacer {
+    uint32_t view_va;
+    uint32_t timing_epoch;
+    bool     active;
+    bool     starved;
+    uint64_t tick_start_us;
+    uint64_t period_us;
+    uint64_t next_due_us;
+    uint64_t target_dwell_us;
+    uint64_t min_dwell_us;
+    uint32_t dwell_samples;
+    uint32_t clean_ticks;
+    uint64_t trim_per_tick_us;
+    uint64_t pkt_rx_us[256];
+} MpClientPacer;
+
+static MpClientPacer s_mp_pacer;
+
+static void view_trigger_step(Cpu *cpu, uint32_t view);
+
+static inline uint64_t mp_pacer_now_us(void) {
+    return (g_rt.pump_now_us > 0) ? g_rt.pump_now_us : rt_now_us();
+}
+
+static bool mp_is_client_lockstep(uint32_t eng) {
+    return eng != 0u && engine_is_mp_lockstep(eng) && mem_r8(eng + 0x338u) == 0u;
+}
+
+static void mp_pacer_reset(void) {
+    s_mp_pacer.active           = false;
+    s_mp_pacer.starved          = false;
+    s_mp_pacer.tick_start_us    = 0;
+    s_mp_pacer.period_us        = MP_CLIENT_BASE_PERIOD_US;
+    s_mp_pacer.next_due_us      = 0;
+    s_mp_pacer.target_dwell_us  = MP_CLIENT_MIN_TARGET_DWELL_US;
+    s_mp_pacer.min_dwell_us     = UINT64_MAX;
+    s_mp_pacer.dwell_samples    = 0;
+    s_mp_pacer.clean_ticks      = 0;
+    s_mp_pacer.trim_per_tick_us = 0;
+    interp_set_external_clock(false);
+}
+
+static uint64_t mp_pacer_choose_period(uint8_t q_after, uint64_t dwell_us, bool first_tick) {
+    if (dwell_us < s_mp_pacer.min_dwell_us) {
+        s_mp_pacer.min_dwell_us = dwell_us;
+    }
+    s_mp_pacer.dwell_samples++;
+    s_mp_pacer.clean_ticks++;
+
+    if (dwell_us < s_mp_pacer.target_dwell_us) {
+        s_mp_pacer.trim_per_tick_us = 0;
+    }
+
+    /* Slowly decay learned jitter cushion when network stays stall-free for >= 32 ticks (~2 s) */
+    if (s_mp_pacer.clean_ticks >= 32u) {
+        s_mp_pacer.clean_ticks = 0;
+        if (s_mp_pacer.target_dwell_us > MP_CLIENT_MIN_TARGET_DWELL_US) {
+            uint64_t dec = 8000ull;
+            if (s_mp_pacer.target_dwell_us > MP_CLIENT_MIN_TARGET_DWELL_US + dec) {
+                s_mp_pacer.target_dwell_us -= dec;
+            } else {
+                s_mp_pacer.target_dwell_us = MP_CLIENT_MIN_TARGET_DWELL_US;
+            }
+        }
+    }
+
+    if (q_after >= 3u) {
+        s_mp_pacer.min_dwell_us     = UINT64_MAX;
+        s_mp_pacer.dwell_samples    = 0;
+        s_mp_pacer.trim_per_tick_us = 0;
+        return 46875ull; /* -25% smooth catch-up */
+    }
+    if (q_after == 2u) {
+        s_mp_pacer.min_dwell_us     = UINT64_MAX;
+        s_mp_pacer.dwell_samples    = 0;
+        s_mp_pacer.trim_per_tick_us = 0;
+        return 51500ull; /* -17.6% smooth catch-up */
+    }
+    if (q_after == 1u) {
+        /* Only drain a 1-tick buffer when dwell exceeds our learned jitter target */
+        if (dwell_us > s_mp_pacer.target_dwell_us + 8000ull) {
+            s_mp_pacer.min_dwell_us     = UINT64_MAX;
+            s_mp_pacer.dwell_samples    = 0;
+            s_mp_pacer.trim_per_tick_us = 0;
+            return 56250ull; /* -10% smooth catch-up */
+        }
+        return MP_CLIENT_BASE_PERIOD_US;
+    }
+
+    if (first_tick) {
+        return MP_CLIENT_BASE_PERIOD_US + 6000ull;
+    }
+
+    if (s_mp_pacer.dwell_samples >= 16u) {
+        uint64_t min_d = s_mp_pacer.min_dwell_us;
+        s_mp_pacer.min_dwell_us  = UINT64_MAX;
+        s_mp_pacer.dwell_samples = 0;
+        if (min_d > s_mp_pacer.target_dwell_us + 4000ull) {
+            uint64_t excess = min_d - s_mp_pacer.target_dwell_us;
+            uint64_t trim = excess / 16ull;
+            if (trim < 500ull)  trim = 500ull;
+            if (trim > 2000ull) trim = 2000ull;
+            s_mp_pacer.trim_per_tick_us = trim;
+        } else {
+            s_mp_pacer.trim_per_tick_us = 0;
+        }
+    }
+
+    return MP_CLIENT_BASE_PERIOD_US - s_mp_pacer.trim_per_tick_us;
+}
+
+void view_mp_client_on_tick_queued(uint8_t slot) {
+    s_mp_pacer.pkt_rx_us[slot] = mp_pacer_now_us();
+}
+
+void view_mp_client_pump(Cpu *cpu, uint64_t now_us) {
+    uint32_t view = s_mp_pacer.view_va;
+    if (!view || mem_r32(view) != 0x1009B588u) return;
+
+    uint32_t eng = mem_r32(view + 0x70u);
+    if (!mp_is_client_lockstep(eng) || !interp_is_active()) {
+        if (s_mp_pacer.active) {
+            mp_pacer_reset();
+        }
+        return;
+    }
+
+    uint32_t cur_epoch = interp_get_timing_epoch();
+    if (s_mp_pacer.active && s_mp_pacer.timing_epoch != cur_epoch) {
+        mp_pacer_reset();
+    }
+
+    uint8_t rd = mem_r8(eng + 0x1819Cu);
+    uint8_t wr = mem_r8(eng + 0x1819Du);
+    uint8_t pending = (uint8_t)(wr - rd);
+
+    if (pending > 0u) {
+        if (!s_mp_pacer.active || now_us >= s_mp_pacer.next_due_us) {
+            view_trigger_step(cpu, view);
+        }
+    } else if (s_mp_pacer.active && now_us >= s_mp_pacer.next_due_us) {
+        s_mp_pacer.starved = true;
+    }
+}
+
 /* ============================================================================
  * 0x10022348: CgameEngine::DrawHudBanners — "snakes", "ngage", extra life, "ko"
  * ============================================================================ */
@@ -632,6 +790,12 @@ bool decomp_view_ctor(Cpu *cpu) {
     mem_w32(view + 0x74u, 0u);
     mem_w32(view + 0x64u, 0u);
     mem_w8(view + 0xDCu, 0u);
+    memset(&s_mp_pacer, 0, sizeof(s_mp_pacer));
+    s_mp_pacer.view_va         = view;
+    s_mp_pacer.period_us       = MP_CLIENT_BASE_PERIOD_US;
+    s_mp_pacer.target_dwell_us = MP_CLIENT_MIN_TARGET_DWELL_US;
+    s_mp_pacer.min_dwell_us    = UINT64_MAX;
+    interp_set_external_clock(false);
     cpu->r[0] = view;
     return true;
 }
@@ -661,6 +825,10 @@ bool decomp_view_new_l(Cpu *cpu) {
 bool decomp_view_dtor(Cpu *cpu) {
     uint32_t view = cpu->r[0];
     uint32_t flags = cpu->r[1];
+    if (view == s_mp_pacer.view_va) {
+        mp_pacer_reset();
+        s_mp_pacer.view_va = 0u;
+    }
     view_write_vtables(view);
     call_guest(cpu, IMP_CACTIVE_CANCEL, view, 0, 0, 0);
 
@@ -964,12 +1132,26 @@ static void view_trigger_step(Cpu *cpu, uint32_t view) {
 }
 
 bool decomp_view_trigger_step(Cpu *cpu) {
-    view_trigger_step(cpu, cpu->r[0]);
+    uint32_t view = cpu->r[0];
+    s_mp_pacer.view_va = view;
+    uint32_t eng = mem_r32(view + 0x70u);
+    if (mp_is_client_lockstep(eng) && interp_is_active()) {
+        uint32_t cur_epoch = interp_get_timing_epoch();
+        if (s_mp_pacer.active && s_mp_pacer.timing_epoch != cur_epoch) {
+            mp_pacer_reset();
+        }
+        if (s_mp_pacer.active && mp_pacer_now_us() < s_mp_pacer.next_due_us) {
+            /* Packet arrived early: keep buffered until scheduled paced tick boundary */
+            return true;
+        }
+    }
+    view_trigger_step(cpu, view);
     return true;
 }
 
 /* 0x10024080: OnFrameTimerTick */
 static void view_on_frame_timer(Cpu *cpu, uint32_t view) {
+    s_mp_pacer.view_va = view;
     if (mem_r8(view + 0xDCu) != 0u) {
         int32_t rem = (int32_t)mem_r32(view + 0xE0u);
         mem_w32(view + 0xE0u, (uint32_t)(rem - 1));
@@ -1035,6 +1217,7 @@ bool decomp_view_on_charger_state(Cpu *cpu) {
 
 /* 0x1002425C: PauseAndStopDsa */
 static void view_pause_stop_dsa(Cpu *cpu, uint32_t view, uint32_t stop_audio) {
+    mp_pacer_reset();
     if (stop_audio != 0u && mem_r32(view + 0x6Cu) != 0u) {
         (void)trap_call_view(cpu, 0x1008F37Cu, mem_r32(view + 0x6Cu), 0, 0, 0);
     }
@@ -1094,6 +1277,7 @@ bool decomp_view_get_editor_ctx(Cpu *cpu) {
 /* 0x10024380: CSnakesView::RunL() — main frame tick & render trigger */
 bool decomp_view_run_l(Cpu *cpu) {
     uint32_t view = cpu->r[0];
+    s_mp_pacer.view_va = view;
 
     if (mem_r32(view + 0x6Cu) != 0u &&
         (call_guest(cpu, 0x1000B640u, mem_r32(view + 0x70u), 0, 0, 0) & 0xFFu) != 0u) {
@@ -1146,12 +1330,81 @@ bool decomp_view_run_l(Cpu *cpu) {
         call_guest(cpu, 0x1001C6F4u, mem_r32(view + 0x70u), 0, 0, 0);
     } else {
         should_draw = 0u;
-        while ((call_guest(cpu, 0x1000D620u, mem_r32(view + 0x70u), 0, 0, 0) & 0xFFu) != 0u) {
-            call_guest(cpu, 0x1000D644u, mem_r32(view + 0x70u), 0, 0, 0);
-            call_guest(cpu, 0x1001C6F4u, mem_r32(view + 0x70u), 0, 0, 0);
-            should_draw = 1u;
+        if (interp_is_active()) {
+            uint64_t now_us = mp_pacer_now_us();
+            uint32_t cur_epoch = interp_get_timing_epoch();
+            if (s_mp_pacer.active && s_mp_pacer.timing_epoch != cur_epoch) {
+                mp_pacer_reset();
+            }
+
+            uint8_t rd = mem_r8(eng + 0x1819Cu);
+            uint8_t wr = mem_r8(eng + 0x1819Du);
+            uint8_t pending = (uint8_t)(wr - rd);
+
+            if (pending > 0u) {
+                interp_set_external_clock(true);
+
+                /* If a severe stall queued >5 ticks (>312 ms), fast-forward to 2 remaining */
+                if (pending > MP_CLIENT_MAX_CATCHUP_Q) {
+                    uint8_t skip = (uint8_t)(pending - 2u);
+                    for (uint8_t s = 0; s < skip; s++) {
+                        call_guest(cpu, 0x1000D644u, eng, 0, 0, 0);
+                        call_guest(cpu, 0x1001C6F4u, eng, 0, 0, 0);
+                    }
+                    rd = mem_r8(eng + 0x1819Cu);
+                    s_mp_pacer.active = false;
+                }
+
+                uint64_t rx_us = s_mp_pacer.pkt_rx_us[rd];
+                uint64_t dwell_us = (rx_us > 0 && now_us >= rx_us) ? (now_us - rx_us) : 0ull;
+
+                /* Step exactly 1 authoritative tick so interp snapshots every tick cleanly */
+                call_guest(cpu, 0x1000D644u, eng, 0, 0, 0);
+                call_guest(cpu, 0x1001C6F4u, eng, 0, 0, 0);
+                should_draw = 1u;
+
+                uint8_t q_after = (uint8_t)(mem_r8(eng + 0x1819Du) - mem_r8(eng + 0x1819Cu));
+                bool first_tick = !s_mp_pacer.active;
+
+                if (first_tick || s_mp_pacer.starved ||
+                    now_us >= s_mp_pacer.next_due_us + s_mp_pacer.period_us) {
+                    if (s_mp_pacer.starved) {
+                        uint64_t late_us = (now_us > s_mp_pacer.next_due_us)
+                                         ? (now_us - s_mp_pacer.next_due_us) : 0ull;
+                        uint64_t new_target = s_mp_pacer.target_dwell_us + late_us + 4000ull;
+                        if (new_target > MP_CLIENT_MAX_TARGET_DWELL_US) {
+                            new_target = MP_CLIENT_MAX_TARGET_DWELL_US;
+                        }
+                        s_mp_pacer.target_dwell_us  = new_target;
+                        s_mp_pacer.clean_ticks      = 0;
+                        s_mp_pacer.trim_per_tick_us = 0;
+                        s_mp_pacer.min_dwell_us     = UINT64_MAX;
+                        s_mp_pacer.dwell_samples    = 0;
+                    }
+                    s_mp_pacer.tick_start_us = now_us;
+                } else {
+                    s_mp_pacer.tick_start_us = s_mp_pacer.next_due_us;
+                }
+
+                s_mp_pacer.period_us    = mp_pacer_choose_period(q_after, dwell_us, first_tick);
+                s_mp_pacer.next_due_us  = s_mp_pacer.tick_start_us + s_mp_pacer.period_us;
+                s_mp_pacer.active       = true;
+                s_mp_pacer.starved      = false;
+                s_mp_pacer.timing_epoch = cur_epoch;
+
+                interp_set_tick_clock(s_mp_pacer.tick_start_us, s_mp_pacer.period_us);
+            }
+        } else {
+            if (s_mp_pacer.active) {
+                mp_pacer_reset();
+            }
+            while ((call_guest(cpu, 0x1000D620u, eng, 0, 0, 0) & 0xFFu) != 0u) {
+                call_guest(cpu, 0x1000D644u, eng, 0, 0, 0);
+                call_guest(cpu, 0x1001C6F4u, eng, 0, 0, 0);
+                should_draw = 1u;
+            }
         }
-        call_guest(cpu, 0x1000B964u, mem_r32(view + 0x70u), 0, 0, 0);
+        call_guest(cpu, 0x1000B964u, eng, 0, 0, 0);
     }
 
     if (mem_r32(view + 0x4Cu) != 0u && should_draw != 0u) {
@@ -1283,6 +1536,10 @@ bool decomp_frametimer_construct_l(Cpu *cpu) {
 bool decomp_frametimer_run_l(Cpu *cpu) {
     uint32_t obj = cpu->r[0];
     uint32_t obs = mem_r32(obj + 0x1Cu);
+    uint32_t view = (obs >= 0x18u) ? (obs - 0x18u) : 0u;
+    uint32_t eng = (view && mem_r32(view) == 0x1009B588u) ? mem_r32(view + 0x70u) : 0u;
+    bool mp_client = mp_is_client_lockstep(eng);
+    interp_set_external_clock(mp_client && interp_is_active());
     uint32_t limited = call_vtbl(cpu, obs, 0x0Cu, 0, 0) & 0xFFu;
     call_guest(cpu, IMP_CTIMER_AFTER, obj, limited ? 0xF423u : 0xB71Au, 0, 0);
     call_vtbl(cpu, mem_r32(obj + 0x1Cu), 8u, 0, 0);

@@ -36,6 +36,9 @@ bool     interp_can_render(void);      /* True when interactive high-FPS has a v
 bool     interp_has_snapshot(void);    /* True whenever a snapshot exists (incl. --gl-headless) */
 
 void     interp_set_tick_clock(uint64_t ideal_tick_us, uint64_t period_us);
+void     interp_set_tick_clock_from_timer(uint64_t ideal_tick_us, uint64_t period_us);
+void     interp_set_external_clock(bool enabled);
+uint32_t interp_get_timing_epoch(void);
 uint64_t interp_get_period_us(void);
 void     interp_record_render_fx(const InterpRenderFx *fx);
 void     interp_get_subframe_fx(InterpRenderFx *out_fx);

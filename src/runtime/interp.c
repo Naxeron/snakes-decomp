@@ -304,6 +304,8 @@ static uint64_t s_pending_tick_us   = 0;
 static uint64_t s_pending_period_us = 46875ull;
 static uint64_t s_ideal_tick_us     = 0;
 static uint64_t s_period_us         = 46875ull;
+static bool     s_external_clock    = false;
+static uint32_t s_timing_epoch      = 1u;
 
 /* Backup of CArena::iCurveMatrices when modified during subframe */
 static TMatrix4x4 s_saved_curve_mats[256];
@@ -1754,6 +1756,8 @@ void interp_reset(void) {
     s_pending_period_us = 46875ull;
     s_ideal_tick_us     = 0;
     s_period_us         = 46875ull;
+    s_external_clock    = false;
+    s_timing_epoch++;
     g_interp_subframe   = false;
     g_interp_alpha      = 1.0f;
     g_gl_bg_spr_a       = 0u;
@@ -1788,6 +1792,7 @@ void interp_reset_timing(void) {
     s_pending_period_us = 46875ull;
     s_ideal_tick_us     = 0;
     s_period_us         = 46875ull;
+    s_timing_epoch++;
     g_interp_subframe   = false;
     g_interp_alpha      = 1.0f;
     g_gl_bg_spr_a       = 0u;
@@ -1813,6 +1818,19 @@ bool interp_has_snapshot(void) {
 void interp_set_tick_clock(uint64_t ideal_tick_us, uint64_t period_us) {
     s_pending_tick_us   = ideal_tick_us;
     s_pending_period_us = (period_us > 1000ull) ? period_us : 46875ull;
+}
+
+void interp_set_tick_clock_from_timer(uint64_t ideal_tick_us, uint64_t period_us) {
+    if (s_external_clock) return;
+    interp_set_tick_clock(ideal_tick_us, period_us);
+}
+
+void interp_set_external_clock(bool enabled) {
+    s_external_clock = enabled;
+}
+
+uint32_t interp_get_timing_epoch(void) {
+    return s_timing_epoch;
 }
 
 uint64_t interp_get_period_us(void) {

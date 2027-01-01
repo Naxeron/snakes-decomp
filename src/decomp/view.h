@@ -148,4 +148,8 @@ bool decomp_engine_on_page_leave_thunk(Cpu *cpu);       /* 0x10094F3C */
 bool decomp_engine_on_refresh_page_thunk(Cpu *cpu);     /* 0x10094F4C */
 bool decomp_engine_on_page_update_thunk(Cpu *cpu);      /* 0x10094F54 */
 
+/* High-FPS MP client tick pacer hooks */
+void view_mp_client_on_tick_queued(uint8_t slot);
+void view_mp_client_pump(Cpu *cpu, uint64_t now_us);
+
 #endif /* SNAKES_DECOMP_VIEW_H */

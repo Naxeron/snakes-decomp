@@ -4,6 +4,7 @@
  * (0x1000B964..0x10010543 + 8 MI thunks, 62 entries).
  */
 #include "engine.h"
+#include "view.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 
@@ -2390,6 +2391,7 @@ static void mp_on_receive_data(Cpu *cpu, uint32_t eng, uint32_t conn_id, uint32_
                 mp_trace_log(eng, 2091u);
                 while (mem_r8(eng + 0x1819Du) != des8_at(cpu, des_va, 1u)) {
                     uint8_t cur_w = mem_r8(eng + 0x1819Du);
+                    view_mp_client_on_tick_queued(cur_w);
                     mem_w32(eng + 0x186A0u + ((uint32_t)cur_w << 2), mem_r32(eng + 0x18B90u));
                     uint8_t s = des8_at(cpu, des_va, 1u);
                     cur_w = (uint8_t)(mem_r8(eng + 0x1819Du) + 1u);
@@ -2412,6 +2414,7 @@ static void mp_on_receive_data(Cpu *cpu, uint32_t eng, uint32_t conn_id, uint32_
             uint32_t t = ((uint32_t)b9 << 24) | ((uint32_t)b8 << 16)
                        | ((uint32_t)b7 << 8) | (uint32_t)b6;
             uint8_t w2 = mem_r8(eng + 0x1819Du);
+            view_mp_client_on_tick_queued(w2);
             mem_w32(eng + 0x186A0u + ((uint32_t)w2 << 2), t);
             mem_w8(eng + 0x1819Du, (uint8_t)(w2 + 1u));
 

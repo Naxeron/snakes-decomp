@@ -1340,7 +1340,7 @@ bool hle_euser(Cpu *cpu, int ord, const char *name) {
                 } else {
                     a->due_us = now + period;
                 }
-                interp_set_tick_clock(a->due_us - period, period);
+                interp_set_tick_clock_from_timer(a->due_us - period, period);
             } else {
                 a->due_us = now + (uint64_t)r[1];
             }

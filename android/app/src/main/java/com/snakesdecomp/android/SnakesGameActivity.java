@@ -60,6 +60,7 @@ public final class SnakesGameActivity extends SDLActivity
     private AudioFocusRequest audioFocusRequest;
     private Vibrator vibrator;
     private WifiManager.MulticastLock multicastLock;
+    private WifiManager.WifiLock wifiLock;
     private boolean hasPhysicalGamepad = false;
     private boolean nativePollActive = false;
     private boolean hasAudioFocus = false;
@@ -213,6 +214,39 @@ public final class SnakesGameActivity extends SDLActivity
         try {
             if (multicastLock != null && multicastLock.isHeld()) {
                 multicastLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void acquireWifiLock() {
+        try {
+            if (wifiLock == null) {
+                WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi != null) {
+                    int mode;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        mode = WifiManager.WIFI_MODE_FULL_LOW_LATENCY;
+                    } else {
+                        @SuppressWarnings("deprecation")
+                        int legacyMode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                        mode = legacyMode;
+                    }
+                    wifiLock = wifi.createWifiLock(mode, "SnakesLanLowLatency");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    private void releaseWifiLock() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
             }
         } catch (Exception ignored) {
         }
@@ -689,6 +723,7 @@ public final class SnakesGameActivity extends SDLActivity
         activityResumed = true;
         applyImmersiveMode();
         acquireMulticastLock();
+        acquireWifiLock();
         pushTouchConfigToNative();
         pushMultiplayerConfigToNative();
         refreshGamepadPresence();
@@ -703,6 +738,7 @@ public final class SnakesGameActivity extends SDLActivity
     @Override
     protected void onPause() {
         activityResumed = false;
+        releaseWifiLock();
         releaseMulticastLock();
         abandonAudioFocus();
         stopNativePolling();
@@ -713,6 +749,7 @@ public final class SnakesGameActivity extends SDLActivity
     @Override
     protected void onDestroy() {
         activityResumed = false;
+        releaseWifiLock();
         releaseMulticastLock();
         abandonAudioFocus();
         stopNativePolling();
