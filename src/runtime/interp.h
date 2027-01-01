@@ -41,6 +41,7 @@ void     interp_record_render_fx(const InterpRenderFx *fx);
 void     interp_get_subframe_fx(InterpRenderFx *out_fx);
 
 void     interp_on_tick_end(uint32_t eng_va);
+void     interp_on_arena_reset(uint32_t arena_va);
 void     interp_notify_snake_rewind(uint32_t snake_va, const TVector4 *old_head, const TVector4 *new_head);
 float    interp_compute_alpha(uint64_t now_us);
 void     interp_render_frame(Cpu *cpu, float alpha);

@@ -354,6 +354,9 @@ static void arena_construct_l(Cpu *cpu, CArena *a, uint32_t arena_va) {
 
 /* sub_1003DA8C */
 static void arena_free_grid(Cpu *cpu, CArena *a) {
+    uint32_t arena_va = (uint32_t)((const uint8_t *)a - g_ram_mem) + GUEST_RAM_BASE;
+    interp_on_arena_reset(arena_va);
+
     if (a->iQuadTree) {
         call_vdtor(cpu, a->iQuadTree, 0u, 3u);
     }
@@ -414,6 +417,9 @@ static void arena_alloc_grid(CArena *a, int32_t w, int32_t h) {
 
 /* sub_1003DCD0 */
 static void arena_free_dyn_objs(Cpu *cpu, CArena *a) {
+    uint32_t arena_va = (uint32_t)((const uint8_t *)a - g_ram_mem) + GUEST_RAM_BASE;
+    interp_on_arena_reset(arena_va);
+
     if (a->iDynamicObjs) {
         uint32_t *arr = GUEST_PTR(uint32_t, a->iDynamicObjs);
         for (int32_t i = 0; i < a->iNumDynamicObjs; i++) {
@@ -432,6 +438,9 @@ static void arena_queue_shape_transition(CArena *a, int32_t target);
 
 /* sub_1003DD7C */
 static void arena_reset(Cpu *cpu, CArena *a) {
+    uint32_t arena_va = (uint32_t)((const uint8_t *)a - g_ram_mem) + GUEST_RAM_BASE;
+    interp_on_arena_reset(arena_va);
+
     if (a->iWorldAnims) {
         for (int i = 0; i < 64; i++) {
             mem_w8(a->iWorldAnims + (uint32_t)i * 0x94u + 0x80u, 0);

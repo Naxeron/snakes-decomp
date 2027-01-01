@@ -118,6 +118,7 @@ typedef struct SnapSnake {
 
 typedef struct SnapPickup {
     uint32_t va;
+    int32_t  slot;
     int32_t  type;
     uint8_t  dead;
     uint8_t  collected;
@@ -131,6 +132,7 @@ typedef struct SnapPickup {
 
 typedef struct SnapBix {
     uint32_t   va;
+    int32_t    slot;
     uint32_t   vtable;
     uint8_t    alive;
     TVector4   grid_pos;
@@ -198,6 +200,7 @@ typedef struct SnapHudBanners {
 
 typedef struct SceneSnapshot {
     bool           valid;
+    uint64_t       arena_gen;
     uint32_t       eng_va;
     uint32_t       rend_va;
     uint32_t       arena_va;
@@ -260,6 +263,7 @@ typedef struct SceneSnapshot {
 static SceneSnapshot s_snaps[2];
 static int           s_curr_idx = 0;
 static bool          s_has_prev = false;
+static uint64_t      s_arena_generation = 0;
 
 static InterpRenderFx s_last_authoritative_fx;
 static InterpRenderFx s_subframe_fx;
@@ -336,6 +340,30 @@ static VisCamState s_vis_cam;
 
 static inline bool va_valid(uint32_t va, uint32_t sz) {
     return va >= GUEST_RAM_BASE && (uint64_t)(va - GUEST_RAM_BASE) + sz <= GUEST_RAM_SIZE;
+}
+
+static inline bool pickup_live_in_arena(const CArena *a, const SnapPickup *sp) {
+    if (!a || sp->slot < 0 || sp->slot >= 512) return false;
+    if (!va_valid(a->iPickups, 512u * 4u)) return false;
+    if (GUEST_PTR(const uint32_t, a->iPickups)[sp->slot] != sp->va) return false;
+    if (!va_valid(sp->va, sizeof(CPickup))) return false;
+    return GUEST_PTR(const CPickup, sp->va)->vtable == VTABLE_CPICKUP;
+}
+
+static inline bool bix_live_in_arena(const CArena *a, const SnapBix *sb) {
+    if (!a || sb->slot < 0 || sb->slot >= a->iNumDynamicObjs) return false;
+    if (!va_valid(a->iDynamicObjs, (uint32_t)a->iNumDynamicObjs * 4u)) return false;
+    if (GUEST_PTR(const uint32_t, a->iDynamicObjs)[sb->slot] != sb->va) return false;
+    if (!va_valid(sb->va, sizeof(CBixBase))) return false;
+    return GUEST_PTR(const CBixBase, sb->va)->vtable == sb->vtable;
+}
+
+static inline bool wanim_live_in_arena(const CArena *a, uint32_t wa_va) {
+    if (!a || !va_valid(a->iWorldAnims, 64u * (uint32_t)sizeof(CWorldAnimEffect))) return false;
+    if (wa_va < a->iWorldAnims) return false;
+    uint32_t rel = wa_va - a->iWorldAnims;
+    return rel < 64u * (uint32_t)sizeof(CWorldAnimEffect) &&
+           (rel % (uint32_t)sizeof(CWorldAnimEffect)) == 0u;
 }
 
 static inline float clampf(float v, float lo, float hi) {
@@ -608,6 +636,7 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
     if (!va_valid(rend_va, sizeof(CRenderer3D))) return;
 
     snap->valid          = true;
+    snap->arena_gen      = s_arena_generation;
     snap->eng_va         = eng_va;
     snap->rend_va        = rend_va;
     snap->state          = mem_r32(eng_va + ENG_OFF_STATE);
@@ -822,6 +851,7 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
 
                 SnapPickup *sp = &snap->pickups[snap->num_pickups++];
                 sp->va          = p_va;
+                sp->slot        = i;
                 sp->type        = p->iType;
                 sp->dead        = p->iDead;
                 sp->collected   = p->iCollected;
@@ -846,6 +876,7 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
                 const CBixBase *b = GUEST_PTR(const CBixBase, b_va);
                 SnapBix *sb = &snap->bix[snap->num_bix++];
                 sb->va        = b_va;
+                sb->slot      = i;
                 sb->vtable    = b->vtable;
                 sb->alive     = b->iAlive;
                 sb->grid_pos  = b->iGridPos;
@@ -935,6 +966,7 @@ static bool snapshots_compatible(const SceneSnapshot *p, const SceneSnapshot *c)
         return false;
     }
     if (p->arena_va != c->arena_va) return false;
+    if (p->arena_gen != c->arena_gen) return false;
     if (p->view_snake_idx != c->view_snake_idx) return false;
     if (p->has_arena != c->has_arena) return false;
     if (p->has_arena && (p->arena_wireframe != c->arena_wireframe ||
@@ -1370,7 +1402,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                                    (a->iCenterPos.z != curr->arena_center.z);
         for (int i = 0; i < curr->num_pickups; i++) {
             const SnapPickup *cp = &curr->pickups[i];
-            if (!va_valid(cp->va, sizeof(CPickup))) continue;
+            if (!pickup_live_in_arena(a, cp)) continue;
             CPickup *p = GUEST_PTR(CPickup, cp->va);
 
             if (arena_surface_moved) {
@@ -1408,7 +1440,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
     if (a && use_prev) {
         for (int i = 0; i < curr->num_bix; i++) {
             const SnapBix *cb = &curr->bix[i];
-            if (!va_valid(cb->va, sizeof(CBixBase))) continue;
+            if (!bix_live_in_arena(a, cb)) continue;
             CBixBase *b = GUEST_PTR(CBixBase, cb->va);
 
             const SnapBix *pb = NULL;
@@ -1432,7 +1464,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
     if (a && use_prev) {
         for (int i = 0; i < curr->num_wanims; i++) {
             const SnapWorldAnim *cw = &curr->wanims[i];
-            if (!va_valid(cw->va, sizeof(CWorldAnimEffect))) continue;
+            if (!wanim_live_in_arena(a, cw->va)) continue;
             CWorldAnimEffect *wa = GUEST_PTR(CWorldAnimEffect, cw->va);
             uint32_t mx_va = arena_get_curve_matrix_x(a, curr->arena_va, wa->iSurfacePos.x);
             wa->iWorldMatrix = *GUEST_PTR(const TMatrix4x4, mx_va);
@@ -1593,8 +1625,10 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
     }
 
     /* 2. Arena */
-    if (curr->has_arena && va_valid(curr->arena_va, sizeof(CArena))) {
-        CArena *a = GUEST_PTR(CArena, curr->arena_va);
+    CArena *a = NULL;
+    if (curr->has_arena && curr->arena_gen == s_arena_generation &&
+        va_valid(curr->arena_va, sizeof(CArena)) && mem_r32(curr->arena_va) == VTABLE_CARENA) {
+        a = GUEST_PTR(CArena, curr->arena_va);
         a->iCurrentSide   = curr->arena_cur_side;
         a->iCenterPos     = curr->arena_center;
         a->iMorphParam    = curr->arena_morph_param;
@@ -1602,7 +1636,8 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
         a->iPulseScaleMat = curr->arena_pulse_mat;
         a->iPulseGreen    = curr->arena_pulse_green;
         a->iPulseRed      = curr->arena_pulse_red;
-        if (s_saved_curve_count > 0 && va_valid(a->iCurveMatrices, (uint32_t)s_saved_curve_count * sizeof(TMatrix4x4))) {
+        if (s_saved_curve_count > 0 && s_saved_curve_count == a->iWidth + 3 &&
+            va_valid(a->iCurveMatrices, (uint32_t)s_saved_curve_count * sizeof(TMatrix4x4))) {
             memcpy(GUEST_PTR(TMatrix4x4, a->iCurveMatrices), s_saved_curve_mats,
                    (size_t)s_saved_curve_count * sizeof(TMatrix4x4));
         }
@@ -1644,7 +1679,7 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
     /* 4. Pickups */
     for (int i = 0; i < curr->num_pickups; i++) {
         const SnapPickup *cp = &curr->pickups[i];
-        if (!va_valid(cp->va, sizeof(CPickup))) continue;
+        if (!pickup_live_in_arena(a, cp)) continue;
         CPickup *p = GUEST_PTR(CPickup, cp->va);
         p->iWorldPos   = cp->world_pos;
         p->iRot        = cp->rot;
@@ -1658,7 +1693,7 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
     /* 5. BIX enemies */
     for (int i = 0; i < curr->num_bix; i++) {
         const SnapBix *cb = &curr->bix[i];
-        if (!va_valid(cb->va, sizeof(CBixBase))) continue;
+        if (!bix_live_in_arena(a, cb)) continue;
         CBixBase *b = GUEST_PTR(CBixBase, cb->va);
         b->iWorldPos    = cb->world_pos;
         b->iAngle       = cb->angle;
@@ -1668,7 +1703,7 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
     /* 6. WorldAnims */
     for (int i = 0; i < curr->num_wanims; i++) {
         const SnapWorldAnim *cw = &curr->wanims[i];
-        if (!va_valid(cw->va, sizeof(CWorldAnimEffect))) continue;
+        if (!wanim_live_in_arena(a, cw->va)) continue;
         GUEST_PTR(CWorldAnimEffect, cw->va)->iWorldMatrix = cw->world_mat;
     }
 
@@ -1704,6 +1739,7 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
 /* ================= Public Lifecycle & Query API ================= */
 
 void interp_reset(void) {
+    s_arena_generation++;
     gpu3d_mark_arena_tick();
     memset(s_snaps, 0, sizeof(s_snaps));
     memset(&s_last_authoritative_fx, 0, sizeof(s_last_authoritative_fx));
@@ -1713,6 +1749,7 @@ void interp_reset(void) {
     s_pending_rewind_va = 0;
     s_curr_idx          = 0;
     s_has_prev          = false;
+    s_saved_curve_count = 0;
     s_pending_tick_us   = 0;
     s_pending_period_us = 46875ull;
     s_ideal_tick_us     = 0;
@@ -1723,6 +1760,24 @@ void interp_reset(void) {
     g_gl_bg_spr_b       = 0u;
     g_gl_sprite_subpx_x = 0.0f;
     g_gl_sprite_subpx_y = 0.0f;
+}
+
+void interp_on_arena_reset(uint32_t arena_va) {
+    s_arena_generation++;
+    gpu3d_mark_arena_tick();
+    for (int i = 0; i < 2; i++) {
+        if (s_snaps[i].valid && (arena_va == 0u || s_snaps[i].arena_va == arena_va)) {
+            s_snaps[i].valid       = false;
+            s_snaps[i].has_arena   = false;
+            s_snaps[i].num_pickups = 0;
+            s_snaps[i].num_bix     = 0;
+            s_snaps[i].num_wanims  = 0;
+        }
+    }
+    s_has_prev          = false;
+    s_saved_curve_count = 0;
+    s_vis_cam.valid     = false;
+    s_pending_rewind_va = 0;
 }
 
 void interp_reset_timing(void) {
@@ -1746,11 +1801,13 @@ bool interp_is_active(void) {
 }
 
 bool interp_can_render(void) {
-    return interp_is_active() && s_snaps[s_curr_idx].valid;
+    return interp_is_active() && s_snaps[s_curr_idx].valid &&
+           s_snaps[s_curr_idx].arena_gen == s_arena_generation;
 }
 
 bool interp_has_snapshot(void) {
-    return s_snaps[s_curr_idx].valid;
+    return s_snaps[s_curr_idx].valid &&
+           s_snaps[s_curr_idx].arena_gen == s_arena_generation;
 }
 
 void interp_set_tick_clock(uint64_t ideal_tick_us, uint64_t period_us) {
@@ -1813,7 +1870,7 @@ float interp_compute_alpha(uint64_t now_us) {
 static void interp_render_frame_internal(Cpu *cpu, float alpha, uint64_t render_now_us) {
     const SceneSnapshot *curr = &s_snaps[s_curr_idx];
     const SceneSnapshot *prev = s_has_prev ? &s_snaps[s_curr_idx ^ 1] : NULL;
-    if (!curr->valid || !gl_renderer_is_ready()) return;
+    if (!curr->valid || curr->arena_gen != s_arena_generation || !gl_renderer_is_ready()) return;
 
     alpha = clampf(alpha, 0.0f, 1.0f);
 
