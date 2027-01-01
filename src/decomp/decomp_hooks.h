@@ -20,7 +20,6 @@
 #include "score_record.h"
 #include "runtime_thunks.h"
 #include "particles.h"
-#include "rasterizer_sw.h"
 #include "platform_stubs.h"
 
 #endif /* SNAKES_DECOMP_HOOKS_H */

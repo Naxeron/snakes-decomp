@@ -193,5 +193,6 @@ bool decomp_rend_submit_text_des(Cpu *cpu);        /* 0x10038934 */
 bool decomp_rend_submit_sprite_cropped(Cpu *cpu);  /* 0x10038A70 */
 bool decomp_rend_submit_sprite(Cpu *cpu);          /* 0x10038B98 */
 bool decomp_rend_submit_sprite_number(Cpu *cpu);   /* 0x10038C98 */
+bool decomp_rend_flush_frame(Cpu *cpu);            /* 0x1006F980 */
 
 #endif /* SNAKES_DECOMP_CAMERA3D_H */

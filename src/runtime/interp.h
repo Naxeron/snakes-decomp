@@ -45,7 +45,6 @@ void     interp_notify_snake_rewind(uint32_t snake_va, const TVector4 *old_head,
 float    interp_compute_alpha(uint64_t now_us);
 void     interp_render_frame(Cpu *cpu, float alpha);
 void     interp_render_frame_at(Cpu *cpu, uint64_t now_us);
-void     interp_render_software_preview(Cpu *cpu);
 
 /* Pose & FX query hooks (used by decomp draw routines ONLY when g_interp_subframe == true) */
 bool     interp_get_snake_head(const CSnake *s, TVector4 *out_pos, TVector4 *out_rot);

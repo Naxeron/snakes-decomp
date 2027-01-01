@@ -80,9 +80,4 @@ bool         hooks_save_ini(const char *save_dir);
 void hooks_push_haptic(int event_id);
 int  hooks_pop_haptic(void);
 
-/* Registered native overrides */
-bool hook_frustum_outcode3d(Cpu *cpu);
-bool hook_frustum_outcode2d(Cpu *cpu);
-bool hook_render_display_list(Cpu *cpu);
-
 #endif /* SNAKES_HOOKS_H */

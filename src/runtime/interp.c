@@ -18,6 +18,7 @@
 #include "hle.h"
 #include "hooks.h"
 #include "../renderer/gl_renderer.h"
+#include "../renderer/gl_gpu3d.h"
 #include "../decomp/math3d.h"
 #include "../decomp/camera3d.h"
 #include "../decomp/arena.h"
@@ -1364,13 +1365,17 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
 
     /* ---- 4. Pickups (spin, spawn scale, shards & curved surface re-projection) ---- */
     if (a && use_prev) {
+        bool arena_surface_moved = (a->iMorphing != 0) ||
+                                   (a->iCenterPos.x != curr->arena_center.x) ||
+                                   (a->iCenterPos.z != curr->arena_center.z);
         for (int i = 0; i < curr->num_pickups; i++) {
             const SnapPickup *cp = &curr->pickups[i];
             if (!va_valid(cp->va, sizeof(CPickup))) continue;
             CPickup *p = GUEST_PTR(CPickup, cp->va);
 
-            /* Always re-project pickup world pos onto interpolated curved arena surface */
-            project_pickup_world_pos(a, curr->arena_va, p);
+            if (arena_surface_moved) {
+                project_pickup_world_pos(a, curr->arena_va, p);
+            }
 
             /* Find matching pickup in prev snapshot */
             const SnapPickup *pp = NULL;
@@ -1699,6 +1704,7 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
 /* ================= Public Lifecycle & Query API ================= */
 
 void interp_reset(void) {
+    gpu3d_mark_arena_tick();
     memset(s_snaps, 0, sizeof(s_snaps));
     memset(&s_last_authoritative_fx, 0, sizeof(s_last_authoritative_fx));
     memset(&s_subframe_fx, 0, sizeof(s_subframe_fx));
@@ -1736,7 +1742,7 @@ void interp_reset_timing(void) {
 }
 
 bool interp_is_active(void) {
-    return !g_rt.use_virtual_time && g_cfg.hd_renderer && g_cfg.interp_60fps && gl_renderer_is_ready();
+    return !g_rt.use_virtual_time && g_cfg.interp_60fps && gl_renderer_is_ready();
 }
 
 bool interp_can_render(void) {
@@ -1765,6 +1771,7 @@ void interp_get_subframe_fx(InterpRenderFx *out_fx) {
 }
 
 void interp_on_tick_end(uint32_t eng_va) {
+    gpu3d_mark_arena_tick();
     if (!gl_renderer_is_ready()) return;
 
     int prev_idx = s_curr_idx;
@@ -1850,63 +1857,6 @@ void interp_render_frame(Cpu *cpu, float alpha) {
 
 void interp_render_frame_at(Cpu *cpu, uint64_t now_us) {
     interp_render_frame_internal(cpu, interp_compute_alpha(now_us), now_us);
-}
-
-void interp_render_software_preview(Cpu *cpu) {
-    const SceneSnapshot *curr = &s_snaps[s_curr_idx];
-    if (!curr->valid || !g_rt.sw_backbuf_bmp) return;
-
-    uint32_t saved_r[16];
-    memcpy(saved_r, cpu->r, sizeof(saved_r));
-
-    /* Preserve renderer clear/fade counters so software preview is strictly read-only */
-    uint32_t rend_va = curr->rend_va;
-    uint32_t saved_fade_mode = mem_r32(rend_va + 0x29Cu);
-    uint32_t saved_fade_val  = mem_r32(rend_va + 0x2A0u);
-    uint32_t saved_cm_val    = mem_r32(rend_va + 0x2A8u);
-    uint8_t  saved_cm_dir    = mem_r8(rend_va + 0x2ACu);
-
-    bool prev_hd = g_cfg.hd_renderer;
-    bool saved_snake_valid[MAX_SNAKES];
-    for (int i = 0; i < MAX_SNAKES; i++) {
-        saved_snake_valid[i] = s_snake_cache[i].valid;
-        s_snake_cache[i].valid = false;
-    }
-    bool saved_bg_valid = s_menu_bg_valid;
-    s_menu_bg_valid = false;
-
-    g_cfg.hd_renderer   = false;
-    g_interp_subframe   = true;
-    g_interp_alpha      = 1.0f;
-
-    /* Reset display list and rebuild + rasterize onto guest 176x208 software bitmap */
-    cpu->r[0]  = rend_va;
-    cpu->r[14] = 0xDEAD0000u;
-    recomp_call(cpu, 0x10038504u);
-
-    cpu->r[0]  = curr->eng_va;
-    cpu->r[14] = 0xDEAD0000u;
-    recomp_call(cpu, 0x10017730u);
-
-    cpu->r[0]  = rend_va;
-    cpu->r[14] = 0xDEAD0000u;
-    recomp_call(cpu, 0x1006F980u);
-
-    mem_w32(rend_va + 0x29Cu, saved_fade_mode);
-    mem_w32(rend_va + 0x2A0u, saved_fade_val);
-    mem_w32(rend_va + 0x2A8u, saved_cm_val);
-    mem_w8(rend_va + 0x2ACu, saved_cm_dir);
-
-    for (int i = 0; i < MAX_SNAKES; i++) {
-        s_snake_cache[i].valid = saved_snake_valid[i];
-    }
-    s_menu_bg_valid     = saved_bg_valid;
-    g_interp_subframe   = false;
-    g_cfg.hd_renderer   = prev_hd;
-    g_rt.gl_frame_ready = false;
-    rt_present_bitmap(g_rt.sw_backbuf_bmp);
-
-    memcpy(cpu->r, saved_r, sizeof(saved_r));
 }
 
 /* ================= Decomp Pose Query Hooks ================= */

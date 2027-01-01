@@ -1,5 +1,9 @@
 #include "gl_renderer.h"
-#include "xbrz_lite.h"
+#include "gl_procs.h"
+#include "gl_shaders.h"
+#include "gl_sprites.h"
+#include "gl_text.h"
+#include "gl_gpu3d.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
@@ -8,487 +12,145 @@
 #include "../platform/android_bridge.h"
 #include "../platform/touch_controls.h"
 
-#if defined(__ANDROID__) || defined(SNAKES_USE_GLES3)
-#define SNAKES_GLES3 1
-#include <GLES3/gl3.h>
-#else
-#include <SDL3/SDL_opengl.h>
-#endif
-
-#ifdef __ANDROID__
-#include <android/log.h>
-#define GL_LOG(...) __android_log_print(ANDROID_LOG_INFO, "SnakesGL", __VA_ARGS__)
-#else
-#define GL_LOG(...) fprintf(stderr, __VA_ARGS__)
-#endif
-
-#include <ft2build.h>
-#include FT_FREETYPE_H
-
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* ================= Minimal OpenGL 3.3 Core / OpenGL ES 3.0 Bindings ================= */
-#ifdef SNAKES_GLES3
-#define p_glGenVertexArrays                  glGenVertexArrays
-#define p_glDeleteVertexArrays               glDeleteVertexArrays
-#define p_glBindVertexArray                  glBindVertexArray
-#define p_glGenBuffers                       glGenBuffers
-#define p_glDeleteBuffers                    glDeleteBuffers
-#define p_glBindBuffer                       glBindBuffer
-#define p_glBufferData                       glBufferData
-#define p_glBufferSubData                    glBufferSubData
-#define p_glEnableVertexAttribArray          glEnableVertexAttribArray
-#define p_glVertexAttribPointer              glVertexAttribPointer
-#define p_glCreateShader                     glCreateShader
-#define p_glDeleteShader                     glDeleteShader
-#define p_glShaderSource                     glShaderSource
-#define p_glCompileShader                    glCompileShader
-#define p_glGetShaderiv                      glGetShaderiv
-#define p_glGetShaderInfoLog                 glGetShaderInfoLog
-#define p_glCreateProgram                    glCreateProgram
-#define p_glDeleteProgram                    glDeleteProgram
-#define p_glIsProgram                        glIsProgram
-#define p_glAttachShader                     glAttachShader
-#define p_glLinkProgram                      glLinkProgram
-#define p_glGetProgramiv                     glGetProgramiv
-#define p_glGetProgramInfoLog                glGetProgramInfoLog
-#define p_glUseProgram                       glUseProgram
-#define p_glGetUniformLocation               glGetUniformLocation
-#define p_glUniform1i                        glUniform1i
-#define p_glUniform1f                        glUniform1f
-#define p_glUniform2f                        glUniform2f
-#define p_glUniform4f                        glUniform4f
-#define p_glActiveTexture                    glActiveTexture
-#define p_glGenFramebuffers                  glGenFramebuffers
-#define p_glDeleteFramebuffers               glDeleteFramebuffers
-#define p_glIsFramebuffer                    glIsFramebuffer
-#define p_glBindFramebuffer                  glBindFramebuffer
-#define p_glFramebufferTexture2D             glFramebufferTexture2D
-#define p_glFramebufferRenderbuffer          glFramebufferRenderbuffer
-#define p_glCheckFramebufferStatus           glCheckFramebufferStatus
-#define p_glBlitFramebuffer                  glBlitFramebuffer
-#define p_glGenRenderbuffers                 glGenRenderbuffers
-#define p_glDeleteRenderbuffers              glDeleteRenderbuffers
-#define p_glBindRenderbuffer                 glBindRenderbuffer
-#define p_glRenderbufferStorage              glRenderbufferStorage
-#define p_glRenderbufferStorageMultisample   glRenderbufferStorageMultisample
+/* ================= OpenGL 3.3 Core / ES 3.0 Proc Loader ================= */
+#ifndef SNAKES_GLES3
+#define SNAKES_DEF_GL(type, name) type p_##name = NULL;
+SNAKES_GL_FUNCS(SNAKES_DEF_GL)
+#undef SNAKES_DEF_GL
 
-static bool load_gl_procs(void) {
-    return true;
-}
-#else
-#define GL_FUNCS(X) \
-    X(PFNGLGENVERTEXARRAYSPROC,           glGenVertexArrays) \
-    X(PFNGLDELETEVERTEXARRAYSPROC,        glDeleteVertexArrays) \
-    X(PFNGLBINDVERTEXARRAYPROC,           glBindVertexArray) \
-    X(PFNGLGENBUFFERSPROC,                glGenBuffers) \
-    X(PFNGLDELETEBUFFERSPROC,             glDeleteBuffers) \
-    X(PFNGLBINDBUFFERPROC,                glBindBuffer) \
-    X(PFNGLBUFFERDATAPROC,                glBufferData) \
-    X(PFNGLBUFFERSUBDATAPROC,             glBufferSubData) \
-    X(PFNGLENABLEVERTEXATTRIBARRAYPROC,   glEnableVertexAttribArray) \
-    X(PFNGLVERTEXATTRIBPOINTERPROC,       glVertexAttribPointer) \
-    X(PFNGLCREATESHADERPROC,              glCreateShader) \
-    X(PFNGLDELETESHADERPROC,              glDeleteShader) \
-    X(PFNGLSHADERSOURCEPROC,              glShaderSource) \
-    X(PFNGLCOMPILESHADERPROC,             glCompileShader) \
-    X(PFNGLGETSHADERIVPROC,               glGetShaderiv) \
-    X(PFNGLGETSHADERINFOLOGPROC,          glGetShaderInfoLog) \
-    X(PFNGLCREATEPROGRAMPROC,             glCreateProgram) \
-    X(PFNGLDELETEPROGRAMPROC,             glDeleteProgram) \
-    X(PFNGLISPROGRAMPROC,                 glIsProgram) \
-    X(PFNGLATTACHSHADERPROC,              glAttachShader) \
-    X(PFNGLLINKPROGRAMPROC,               glLinkProgram) \
-    X(PFNGLGETPROGRAMIVPROC,              glGetProgramiv) \
-    X(PFNGLGETPROGRAMINFOLOGPROC,         glGetProgramInfoLog) \
-    X(PFNGLUSEPROGRAMPROC,                glUseProgram) \
-    X(PFNGLGETUNIFORMLOCATIONPROC,        glGetUniformLocation) \
-    X(PFNGLUNIFORM1IPROC,                 glUniform1i) \
-    X(PFNGLUNIFORM1FPROC,                 glUniform1f) \
-    X(PFNGLUNIFORM2FPROC,                 glUniform2f) \
-    X(PFNGLUNIFORM4FPROC,                 glUniform4f) \
-    X(PFNGLACTIVETEXTUREPROC,             glActiveTexture) \
-    X(PFNGLGENFRAMEBUFFERSPROC,           glGenFramebuffers) \
-    X(PFNGLDELETEFRAMEBUFFERSPROC,        glDeleteFramebuffers) \
-    X(PFNGLISFRAMEBUFFERPROC,             glIsFramebuffer) \
-    X(PFNGLBINDFRAMEBUFFERPROC,           glBindFramebuffer) \
-    X(PFNGLFRAMEBUFFERTEXTURE2DPROC,      glFramebufferTexture2D) \
-    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC,   glFramebufferRenderbuffer) \
-    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC,    glCheckFramebufferStatus) \
-    X(PFNGLBLITFRAMEBUFFERPROC,           glBlitFramebuffer) \
-    X(PFNGLGENRENDERBUFFERSPROC,          glGenRenderbuffers) \
-    X(PFNGLDELETERENDERBUFFERSPROC,       glDeleteRenderbuffers) \
-    X(PFNGLBINDRENDERBUFFERPROC,          glBindRenderbuffer) \
-    X(PFNGLRENDERBUFFERSTORAGEPROC,       glRenderbufferStorage) \
-    X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, glRenderbufferStorageMultisample)
-
-#define DECL_GL(type, name) static type p_##name = NULL;
-GL_FUNCS(DECL_GL)
-#undef DECL_GL
-
-static bool load_gl_procs(void) {
-#define LOAD_GL(type, name) \
+bool gl_procs_load(void) {
+#define SNAKES_LOAD_GL(type, name) \
     p_##name = (type)SDL_GL_GetProcAddress(#name); \
     if (!p_##name) { GL_LOG("[GL] missing proc: %s\n", #name); return false; }
-    GL_FUNCS(LOAD_GL)
-#undef LOAD_GL
+    SNAKES_GL_FUNCS(SNAKES_LOAD_GL)
+#undef SNAKES_LOAD_GL
+    return true;
+}
+#else
+bool gl_procs_load(void) {
     return true;
 }
 #endif
 
-/* ================= Shaders ================= */
-#ifdef SNAKES_GLES3
-#define GLSL_VS_HDR "#version 300 es\nprecision highp float;\n"
-#define GLSL_FS_HDR "#version 300 es\nprecision highp float;\nprecision highp int;\n"
-#else
-#define GLSL_VS_HDR "#version 330 core\n"
-#define GLSL_FS_HDR "#version 330 core\n"
-#endif
+/* ================= Quad-Buffered Streaming VBOs & Shared Quad EBO ================= */
+#define RING_SLOTS    4
+#define MAX_QUAD_EBO  32768u
 
-static const char *VS_COLOR =
-    GLSL_VS_HDR
-    "layout(location = 0) in vec3 aPos;\n"
-    "layout(location = 1) in vec4 aCol;\n"
-    "layout(location = 2) in vec2 aFog;\n"
-    "layout(location = 3) in vec3 aFx;\n"
-    "uniform vec4 uProj;\n"
-    "out vec4 vCol;\n"
-    "out vec2 vFog;\n"
-    "out vec3 vFx;\n"
-    "void main() {\n"
-    "  float nx = (aPos.x - uProj.x) / (uProj.y - uProj.x) * 2.0 - 1.0;\n"
-    "  float ny = 1.0 - (aPos.y - uProj.z) / (uProj.w - uProj.z) * 2.0;\n"
-    "  gl_Position = vec4(nx, ny, aPos.z, 1.0);\n"
-    "  vCol = aCol;\n"
-    "  vFog = aFog;\n"
-    "  vFx  = aFx;\n"
-    "}\n";
-
-static const char *FS_COLOR =
-    GLSL_FS_HDR
-    "in vec4 vCol;\n"
-    "in vec2 vFog;\n"
-    "in vec3 vFx;\n"
-    "uniform vec4 uFogColor;\n"
-    "uniform vec4 uFogParams;\n"
-    "uniform float uHdShaders;\n"
-    "out vec4 FragColor;\n"
-    "void main() {\n"
-    "  vec4 col = vCol;\n"
-    "  bool alphaFog = (col.a < 0.999);\n"
-    "  if (uHdShaders > 0.5 && vFx.z > 0.5) {\n"
-    "    float matId = floor(vFx.z + 0.001);\n"
-    "    if (matId < 2.5) {\n"
-    "      /* 1 = 3D quad cyber-glass tile, 2 = 3D hex cyber-glass tile */\n"
-    "      float e = (matId < 1.5) ? max(abs(vFx.x), abs(vFx.y)) : abs(vFx.x);\n"
-    "      float lum = max(col.r, max(col.g, col.b));\n"
-    "      float nearF = clamp(1.0 - vFog.x * 0.085, 0.16, 1.0);\n"
-    "      float centerDepth = mix(0.84, 1.02, smoothstep(0.0, 0.88, e));\n"
-    "      float bevel = smoothstep(0.75, 0.92, e) * (1.0 - smoothstep(0.955, 1.0, e));\n"
-    "      float diag = clamp(1.0 - abs(vFx.x * 0.65 + vFx.y * 0.65 - 0.14) * 1.45, 0.0, 1.0);\n"
-    "      float sheen = diag * diag * 0.085 * nearF;\n"
-    "      float bevelBoost = (0.15 + 0.18 * smoothstep(0.22, 0.85, lum)) * bevel * nearF;\n"
-    "      col.rgb = col.rgb * centerDepth\n"
-    "              + mix(col.rgb, vec3(1.0), 0.45) * bevelBoost\n"
-    "              + mix(col.rgb, vec3(0.82, 0.95, 1.0), 0.52) * sheen;\n"
-    "    } else if (matId < 3.5) {\n"
-    "      /* 3 = 3D smooth-lit solid (snake/pickups/bix) or pre-shaded solid (walls/pyramids) */\n"
-    "      float spec = fract(vFx.z);\n"
-    "      if (vFx.y > 0.001) {\n"
-    "        float topG = clamp(vFx.y - 0.5, -0.5, 0.5);\n"
-    "        col.rgb *= (1.0 + topG * 0.22);\n"
-    "        float topRim = smoothstep(0.80, 0.99, vFx.y) * 0.15;\n"
-    "        col.rgb += mix(col.rgb, vec3(1.0), 0.62) * topRim;\n"
-    "      }\n"
-    "      if (spec > 0.001) {\n"
-    "        vec3 specCol = mix(col.rgb * 1.15 + vec3(0.08), vec3(1.0), 0.68);\n"
-    "        col.rgb += specCol * spec * 0.60;\n"
-    "      }\n"
-    "    } else if (matId < 4.5) {\n"
-    "      /* 4 = Anti-aliased neon wireframe line */\n"
-    "      float d = abs(vFx.x);\n"
-    "      float aa = smoothstep(1.0, 0.28, d);\n"
-    "      float core = exp(-d * d * 4.2);\n"
-    "      col.rgb = col.rgb * (0.94 + 0.34 * core) + vec3(0.07) * core;\n"
-    "      col.a *= aa;\n"
-    "      alphaFog = true;\n"
-    "    } else if (matId < 5.5) {\n"
-    "      /* 5 = Soft radial glowing plasma orb particle */\n"
-    "      float r2 = dot(vFx.xy, vFx.xy);\n"
-    "      if (r2 > 1.0) discard;\n"
-    "      float halo = exp(-r2 * 3.4) * (1.0 - r2);\n"
-    "      float core = exp(-r2 * 13.5);\n"
-    "      col.rgb = mix(col.rgb * 1.25, vec3(1.0), core * 0.72);\n"
-    "      col.a *= halo;\n"
-    "      alphaFog = true;\n"
-    "    } else {\n"
-    "      /* 6 = 2D menu hex button cyber-glass sheen */\n"
-    "      float y = clamp(vFx.y, 0.0, 1.0);\n"
-    "      float grad = mix(1.16, 0.80, y);\n"
-    "      float topBar = smoothstep(0.24, 0.0, y) * 0.14;\n"
-    "      float rim = smoothstep(0.84, 0.99, abs(vFx.x)) * 0.16;\n"
-    "      col.rgb = col.rgb * grad + mix(col.rgb, vec3(0.75, 0.92, 1.0), 0.55) * (topBar + rim);\n"
-    "    }\n"
-    "  }\n"
-    "  if (uFogColor.a > 0.5 && vFog.x > 0.0) {\n"
-    "    float fStart = mix(uFogParams.x, uFogParams.z, vFog.y);\n"
-    "    float fEnd   = mix(uFogParams.y, uFogParams.w, vFog.y);\n"
-    "    float t = clamp((vFog.x - fStart) / max(fEnd - fStart, 0.001), 0.0, 1.0);\n"
-    "    float fog = t * t * (3.0 - 2.0 * t);\n"
-    "    if (alphaFog) {\n"
-    "      col.a *= (1.0 - fog);\n"
-    "    } else {\n"
-    "      col.rgb = mix(col.rgb, uFogColor.rgb, fog);\n"
-    "    }\n"
-    "  }\n"
-    "  FragColor = col;\n"
-    "}\n";
-
-static const char *VS_TEX =
-    GLSL_VS_HDR
-    "layout(location = 0) in vec2 aPos;\n"
-    "layout(location = 1) in vec2 aUV;\n"
-    "uniform vec4 uProj;\n"
-    "out vec2 vUV;\n"
-    "void main() {\n"
-    "  float nx = (aPos.x - uProj.x) / (uProj.y - uProj.x) * 2.0 - 1.0;\n"
-    "  float ny = 1.0 - (aPos.y - uProj.z) / (uProj.w - uProj.z) * 2.0;\n"
-    "  gl_Position = vec4(nx, ny, 0.0, 1.0);\n"
-    "  vUV = aUV;\n"
-    "}\n";
-
-static const char *FS_TEX =
-    GLSL_FS_HDR
-    "in vec2 vUV;\n"
-    "uniform sampler2D uTex;\n"
-    "uniform vec4 uTint;\n"
-    "uniform int uMode;\n"
-    "out vec4 FragColor;\n"
-    "void main() {\n"
-    "  vec4 t = texture(uTex, vUV);\n"
-    "  if (uMode == 0) {\n"
-    "    if (t.a < 0.01) discard;\n"
-    "    FragColor = vec4(t.rgb, t.a * uTint.a);\n"
-    "  } else if (uMode == 1) {\n"
-    "    float a = smoothstep(0.28, 0.72, t.a) * uTint.a;\n"
-    "    if (a < 0.01) discard;\n"
-    "    FragColor = vec4(uTint.rgb, a);\n"
-    "  } else if (uMode == 2) {\n"
-    "    float lum = t.r + t.g + t.b;\n"
-    "    if (lum < 0.01) discard;\n"
-    "    float a = smoothstep(0.01, 0.14, lum) * uTint.a;\n"
-    "    FragColor = vec4(uTint.rgb, a);\n"
-    "  } else if (uMode == 3) {\n"
-    "    float a = t.r * uTint.a;\n"
-    "    if (a < 0.01) discard;\n"
-    "    FragColor = vec4(uTint.rgb, a);\n"
-    "  } else if (uMode == 5) {\n"
-    "    FragColor = vec4(t.rgb * uTint.rgb * uTint.a, 1.0);\n"
-    "  } else {\n"
-    "    FragColor = vec4(t.rgb, 1.0);\n"
-    "  }\n"
-    "}\n";
-
-static const char *FS_BLOOM_EXTRACT =
-    GLSL_FS_HDR
-    "in vec2 vUV;\n"
-    "uniform sampler2D uTex;\n"
-    "out vec4 FragColor;\n"
-    "void main() {\n"
-    "  vec3 c = texture(uTex, vUV).rgb;\n"
-    "  float mx = max(c.r, max(c.g, c.b));\n"
-    "  float mn = min(c.r, min(c.g, c.b));\n"
-    "  float sat = (mx > 0.001) ? ((mx - mn) / mx) : 0.0;\n"
-    "  float energy = mx * (0.68 + 0.44 * sat);\n"
-    "  float w = smoothstep(0.38, 0.88, energy);\n"
-    "  float lum = dot(c, vec3(0.299, 0.587, 0.114));\n"
-    "  vec3 vivid = mix(vec3(lum), c, 1.18);\n"
-    "  FragColor = vec4(max(vivid, 0.0) * w, 1.0);\n"
-    "}\n";
-
-static const char *FS_BLOOM_BLUR =
-    GLSL_FS_HDR
-    "in vec2 vUV;\n"
-    "uniform sampler2D uTex;\n"
-    "uniform vec2 uStep;\n"
-    "out vec4 FragColor;\n"
-    "void main() {\n"
-    "  vec3 sum = texture(uTex, vUV).rgb * 0.22702703;\n"
-    "  sum += texture(uTex, vUV + uStep * 1.38461538).rgb * 0.31621622;\n"
-    "  sum += texture(uTex, vUV - uStep * 1.38461538).rgb * 0.31621622;\n"
-    "  sum += texture(uTex, vUV + uStep * 3.23076923).rgb * 0.07027027;\n"
-    "  sum += texture(uTex, vUV - uStep * 3.23076923).rgb * 0.07027027;\n"
-    "  FragColor = vec4(sum, 1.0);\n"
-    "}\n";
-
-static GLuint compile_shader(GLenum type, const char *src) {
-    GLuint s = p_glCreateShader(type);
-    p_glShaderSource(s, 1, &src, NULL);
-    p_glCompileShader(s);
-    GLint ok = 0;
-    p_glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[512];
-        p_glGetShaderInfoLog(s, sizeof(log), NULL, log);
-        GL_LOG("[GL SHADER ERROR] %s\n", log);
-        return 0;
-    }
-    return s;
-}
-
-static GLuint create_program(const char *vs, const char *fs) {
-    GLuint v = compile_shader(GL_VERTEX_SHADER, vs);
-    GLuint f = compile_shader(GL_FRAGMENT_SHADER, fs);
-    if (!v || !f) return 0;
-    GLuint p = p_glCreateProgram();
-    p_glAttachShader(p, v);
-    p_glAttachShader(p, f);
-    p_glLinkProgram(p);
-    GLint ok = 0;
-    p_glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[512];
-        p_glGetProgramInfoLog(p, sizeof(log), NULL, log);
-        fprintf(stderr, "[GL LINK ERROR] %s\n", log);
-    }
-    p_glDeleteShader(v);
-    p_glDeleteShader(f);
-    return p;
-}
-
-/* ================= Vertex Batching ================= */
-typedef struct ColorVert {
-    float x, y, z;
+typedef struct Tex2DVert {
+    float x, y;
+    float u, v;
     float r, g, b, a;
-    float fog_w;    /* 0 = no fog (2D UI/HUD); >0 = 3D clip-space W depth */
-    float fog_kind; /* 0 = standard 3D fog; 1 = emissive/glowing (horizon-only fade) */
-    float fx_u;     /* local surface U / line cross-coord / orb U */
-    float fx_v;     /* local surface V / wall height / orb V */
-    float fx_mat;   /* integer part = mat_id (0..6); fractional part = specular/rim */
-} ColorVert;
+} Tex2DVert;
 
-#define MAX_BATCH_VERTS 65536
-static ColorVert s_batch[MAX_BATCH_VERTS];
-static int       s_batch_cnt = 0;
-static bool      s_batch_depth = false;
+#define MAX_U2D_BATCH 32768u
+#define MAX_T2D_QUADS 8192u
 
-static uint64_t  s_last_gl_render_us = 0;
+static Gpu2DVert s_u2d_cpu[MAX_U2D_BATCH];
+static uint32_t  s_u2d_cpu_cnt = 0;
 
-/* ================= Sprite Texture Cache ================= */
-#define MAX_SPR_CACHE 512
-typedef struct SprCacheEntry {
-    uint32_t pix_addr;
-    int      w, h;
-    uint8_t  has_mask;
-    uint32_t checksum;
-    GLuint   tex;
-} SprCacheEntry;
+static Tex2DVert s_t2d_cpu[MAX_T2D_QUADS * 4u];
+static uint32_t  s_t2d_cpu_quads = 0;
+static GLuint    s_t2d_cur_tex   = 0;
+static int       s_t2d_cur_mode  = -1;
 
-static SprCacheEntry s_spr_cache[MAX_SPR_CACHE];
-static int           s_spr_cache_cnt = 0;
-static int           s_spr_cache_evict = 0;
-static int           s_spr_cache_mode = -1;
-
-/* ================= FreeType HD Glyph Atlas ================= */
-#define ATLAS_SZ 1024
-#define MAX_GLYPH_CACHE 1024
-
-typedef struct AtlasGlyph {
-    uint32_t key;
-    float    u0, v0, u1, v1;
-    float    bw, bh;
-    float    bl, bt;
-    float    adv;
-} AtlasGlyph;
-
-static FT_Library s_ft_lib = NULL;
-static FT_Face    s_ft_faces[3] = { NULL, NULL, NULL };
-static bool       s_ft_ready = false;
-static GLuint     s_atlas_tex = 0;
-static int        s_atlas_x = 1, s_atlas_y = 1, s_atlas_row_h = 0;
-static AtlasGlyph s_glyph_cache[MAX_GLYPH_CACHE];
-static int        s_glyph_cache_cnt = 0;
-static const float FT_OVERSAMPLE = 4.0f;
+/* Active viewport & projection for 2D batching */
+static int   s_cur_vp_x = 0, s_cur_vp_y = 0, s_cur_vp_w = 1280, s_cur_vp_h = 720;
+static float s_proj_l = 0.0f, s_proj_r = 176.0f, s_proj_t = 0.0f, s_proj_b = 208.0f;
 
 /* ================= Renderer State ================= */
-static bool   s_ready = false;
-static bool   s_has_valid_gl_frame = false;
-static bool   s_checked_err = false;
-static int    s_fb_w = 1280, s_fb_h = 720;
-static int    s_msaa_samples = 4;
-static int    s_requested_msaa = 4;
+static bool      s_ready = false;
+static bool      s_has_valid_gl_frame = false;
+static bool      s_checked_err = false;
+static int       s_fb_w = 1280, s_fb_h = 720;
+static int       s_msaa_samples = 4;
+static int       s_requested_msaa = 4;
 
-static GLuint s_prog_color = 0;
-static GLint  s_loc_color_proj = -1;
-static GLint  s_loc_color_fog_col = -1;
-static GLint  s_loc_color_fog_params = -1;
-static GLint  s_loc_color_hd_shaders = -1;
-static GLuint s_prog_tex = 0;
-static GLint  s_loc_tex_proj = -1, s_loc_tex_tint = -1, s_loc_tex_mode = -1, s_loc_tex_sam = -1;
-static GLuint s_prog_bloom_extract = 0;
-static GLint  s_loc_bext_proj = -1, s_loc_bext_sam = -1;
-static GLuint s_prog_bloom_blur = 0;
-static GLint  s_loc_bblur_proj = -1, s_loc_bblur_sam = -1, s_loc_bblur_step = -1;
+static GlShaders s_sh;
 
-static GLuint s_vao_color = 0, s_vbo_color = 0;
-static GLuint s_vao_tex = 0,   s_vbo_tex = 0;
+/* Shared static quad EBO & fullscreen quad */
+static GLuint    s_ebo_quad = 0;
+static GLuint    s_vao_fs = 0, s_vbo_fs = 0;
 
-static GLuint s_fbo_msaa = 0, s_rbo_color = 0, s_rbo_depth = 0;
-static GLuint s_fbo_resolve = 0, s_tex_resolve = 0;
-static GLuint s_bloom_fbo[2] = { 0, 0 };
-static GLuint s_bloom_tex[2] = { 0, 0 };
-static int    s_bloom_w = 0, s_bloom_h = 0;
-static GLuint s_bloom2_fbo[2] = { 0, 0 };
-static GLuint s_bloom2_tex[2] = { 0, 0 };
-static int    s_bloom2_w = 0, s_bloom2_h = 0;
-static GLuint s_tex_sw = 0;
+/* 3D ring buffers */
+static int       s_ring_3d = 0;
+static GLuint    s_vao_m3d[RING_SLOTS], s_vbo_m3d[RING_SLOTS];
+static uint32_t  s_cap_m3d[RING_SLOTS];
+static GLuint    s_vao_l3d[RING_SLOTS], s_vbo_l3d[RING_SLOTS];
+static uint32_t  s_cap_l3d[RING_SLOTS];
+static GLuint    s_vao_p3d[RING_SLOTS], s_vbo_p3d[RING_SLOTS];
+static uint32_t  s_cap_p3d[RING_SLOTS];
 
-static uint64_t s_fps_last_ns = 0;
-static uint64_t s_fps_update_ns = 0;
-static float    s_fps_dt_ms = 16.67f;
-static char     s_fps_label[32] = "";
+/* Persistent VRAM-cached arena buffers (uploaded only when g_gpu3d.arena_version changes) */
+static GLuint    s_vao_arena_m = 0, s_vbo_arena_m = 0;
+static uint32_t  s_cap_arena_m = 0;
+static uint32_t  s_arena_base_m[3] = { 0, 0, 0 };
+static GLuint    s_vao_arena_l = 0, s_vbo_arena_l = 0;
+static uint32_t  s_cap_arena_l = 0;
+static uint64_t  s_uploaded_arena_ver = 0;
 
-static int    s_present_x = 0, s_present_y = 0, s_present_w = 0, s_present_h = 0;
+/* 2D ring buffers (append cursor per slot avoids mid-frame GPU stalls) */
+static int       s_ring_2d = 0;
+static GLuint    s_vao_u2d[RING_SLOTS], s_vbo_u2d[RING_SLOTS];
+static uint32_t  s_cap_u2d[RING_SLOTS], s_used_u2d[RING_SLOTS];
+static GLuint    s_vao_t2d[RING_SLOTS], s_vbo_t2d[RING_SLOTS];
+static uint32_t  s_cap_t2d[RING_SLOTS], s_used_t2d_quads[RING_SLOTS];
 
-static float  s_proj_l = 0.0f, s_proj_r = 176.0f, s_proj_t = 0.0f, s_proj_b = 208.0f;
-static bool   s_clear_override = false;
-static float  s_clear_ovr_r = 0.0f, s_clear_ovr_g = 0.0f, s_clear_ovr_b = 0.0f;
-static float  s_fog_r = 0.0f, s_fog_g = 0.0f, s_fog_b = 0.0f, s_fog_active = 0.0f;
-static float  s_fog_std_start = 3.10f, s_fog_std_end = 8.21f;
-static float  s_fog_em_start  = 4.75f, s_fog_em_end  = 8.58f;
+/* Framebuffers: HD MSAA + Resolve, Bloom dual-scale, Retro 176x208, Lazy Headless Dump */
+static GLuint    s_fbo_msaa = 0, s_rbo_color = 0, s_rbo_depth = 0;
+static GLuint    s_fbo_resolve = 0, s_tex_resolve = 0;
+static GLuint    s_bloom_fbo[2] = { 0, 0 }, s_bloom_tex[2] = { 0, 0 };
+static int       s_bloom_w = 0, s_bloom_h = 0;
+static GLuint    s_bloom2_fbo[2] = { 0, 0 }, s_bloom2_tex[2] = { 0, 0 };
+static int       s_bloom2_w = 0, s_bloom2_h = 0;
+
+static GLuint    s_fbo_retro = 0, s_tex_retro = 0, s_rbo_retro_depth = 0;
+static GLuint    s_fbo_dump = 0, s_tex_dump = 0;
+static int       s_dump_w = 0, s_dump_h = 0;
+
+/* Latest rendered frame composite metadata (reused on present & dump_ppm) */
+static bool           s_frame_is_retro  = false;
+static bool           s_frame_uses_fbo  = false;
+static float          s_frame_bloom_w1  = 0.0f;
+static float          s_frame_bloom_w2  = 0.0f;
+static float          s_frame_clear_r   = 0.0f, s_frame_clear_g = 0.0f, s_frame_clear_b = 0.0f;
+static uint32_t       s_frame_lut_black = 0u;
+static InterpRenderFx s_frame_fx;
+static uint64_t       s_last_gl_render_us = 0;
+
+/* High-precision FPS HUD counter (accurate past 10,000+ FPS) */
+static uint64_t s_fps_win_start_ns = 0;
+static uint32_t s_fps_win_frames   = 0;
+static char     s_fps_label[32]    = "";
+
+static int   s_present_x = 0, s_present_y = 0, s_present_w = 0, s_present_h = 0;
+static bool  s_clear_override = false;
+static float s_clear_ovr_r = 0.0f, s_clear_ovr_g = 0.0f, s_clear_ovr_b = 0.0f;
 
 /* ================= Helpers ================= */
+
 static inline void unpack_4k(uint32_t c, float *r, float *g, float *b) {
-    *r = (float)((c >> 8) & 0xFu) / 15.0f;
-    *g = (float)((c >> 4) & 0xFu) / 15.0f;
-    *b = (float)(c & 0xFu) / 15.0f;
+    *r = (float)((c >> 8) & 0xFu) * (1.0f / 15.0f);
+    *g = (float)((c >> 4) & 0xFu) * (1.0f / 15.0f);
+    *b = (float)(c & 0xFu) * (1.0f / 15.0f);
 }
 
-static inline float norm_z(int32_t z_fixed) {
-    float z = (float)z_fixed / 4096.0f;
-    float d = z / 262144.0f;
-    if (d < 0.0f) d = 0.0f;
-    if (d > 1.0f) d = 1.0f;
-    return d * 2.0f - 1.0f;
-}
-
-static void update_projection(void) {
+static void update_projection_for(int w, int h) {
     const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
-    float aspect = (float)s_fb_w / (float)(s_fb_h > 0 ? s_fb_h : 1);
+    float aspect = (float)w / (float)(h > 0 ? h : 1);
     if (aspect >= orig_aspect) {
-        float virt_w = aspect * (float)SCREEN_H;
-        float half_w = virt_w * 0.5f;
+        float half_w = aspect * (float)SCREEN_H * 0.5f;
         s_proj_l = 88.0f - half_w;
         s_proj_r = 88.0f + half_w;
         s_proj_t = 0.0f;
         s_proj_b = (float)SCREEN_H;
     } else {
-        /* Portrait / taller-than-4:5: preserve full 0..176 width without horizontal cropping */
-        float virt_h = (float)SCREEN_W / (aspect > 0.01f ? aspect : 0.01f);
-        float half_h = virt_h * 0.5f;
+        float half_h = ((float)SCREEN_W / (aspect > 0.01f ? aspect : 0.01f)) * 0.5f;
         s_proj_l = 0.0f;
         s_proj_r = (float)SCREEN_W;
         s_proj_t = 104.0f - half_h;
@@ -602,112 +264,173 @@ void gl_renderer_set_clear_override(bool enable, float r, float g, float b) {
 
 void gl_renderer_set_present_rect(int x, int y, int w, int h) {
     if (w > 0 && h > 0) {
-        s_present_x = x;
-        s_present_y = y;
-        s_present_w = w;
-        s_present_h = h;
+        s_present_x = x; s_present_y = y; s_present_w = w; s_present_h = h;
     } else {
-        s_present_x = 0;
-        s_present_y = 0;
-        s_present_w = 0;
-        s_present_h = 0;
+        s_present_x = s_present_y = s_present_w = s_present_h = 0;
     }
 }
 
-static void apply_base_scissor(void) {
-    if (g_cfg.widescreen) {
-        /* Full-aspect mode fills 100% edge-to-edge in BOTH Landscape and Portrait! */
+/* ================= Scissor Helpers (Viewport-Relative) ================= */
+
+static void apply_base_scissor_cur(bool allow_widescreen) {
+    if (allow_widescreen && g_cfg.widescreen) {
         glDisable(GL_SCISSOR_TEST);
         return;
     }
     const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
-    float aspect = (float)s_fb_w / (float)(s_fb_h > 0 ? s_fb_h : 1);
+    float aspect = (float)s_cur_vp_w / (float)(s_cur_vp_h > 0 ? s_cur_vp_h : 1);
     if (aspect < orig_aspect - 0.002f) {
-        float scale = (float)s_fb_w / (float)SCREEN_W;
+        float scale = (float)s_cur_vp_w / (float)SCREEN_W;
         int h = (int)roundf((float)SCREEN_H * scale);
-        int y = (s_fb_h - h) / 2;
-        if (y < 0) { y = 0; h = s_fb_h; }
+        int y = (s_cur_vp_h - h) / 2;
+        if (y < 0) { y = 0; h = s_cur_vp_h; }
         glEnable(GL_SCISSOR_TEST);
-        glScissor(0, y, s_fb_w, h);
+        glScissor(s_cur_vp_x, s_cur_vp_y + y, s_cur_vp_w, h);
     } else {
-        float scale = (float)s_fb_h / (float)SCREEN_H;
+        float scale = (float)s_cur_vp_h / (float)SCREEN_H;
         int w = (int)roundf((float)SCREEN_W * scale);
-        int x = (s_fb_w - w) / 2;
-        if (x < 0) { x = 0; w = s_fb_w; }
+        int x = (s_cur_vp_w - w) / 2;
+        if (x < 0) { x = 0; w = s_cur_vp_w; }
         glEnable(GL_SCISSOR_TEST);
-        glScissor(x, 0, w, s_fb_h);
+        glScissor(s_cur_vp_x + x, s_cur_vp_y, w, s_cur_vp_h);
     }
 }
 
-static void apply_virt_scissor(float vx0, float vy0, float vx1, float vy1) {
-    float scale_x = (float)s_fb_w / (s_proj_r - s_proj_l);
-    float scale_y = (float)s_fb_h / (s_proj_b - s_proj_t);
+static void apply_virt_scissor_cur(float vx0, float vy0, float vx1, float vy1) {
+    float span_x = s_proj_r - s_proj_l;
+    float span_y = s_proj_b - s_proj_t;
+    if (span_x <= 1e-4f || span_y <= 1e-4f) return;
+    float scale_x = (float)s_cur_vp_w / span_x;
+    float scale_y = (float)s_cur_vp_h / span_y;
     int sx0 = (int)floorf((vx0 - s_proj_l) * scale_x);
     int sx1 = (int)ceilf((vx1 - s_proj_l) * scale_x);
     int sy_top = (int)floorf((vy0 - s_proj_t) * scale_y);
     int sy_bot = (int)ceilf((vy1 - s_proj_t) * scale_y);
-    int gl_y = s_fb_h - sy_bot;
+    int gl_y = s_cur_vp_y + (s_cur_vp_h - sy_bot);
     int gl_h = sy_bot - sy_top;
     int gl_w = sx1 - sx0;
     if (gl_w < 0) gl_w = 0;
     if (gl_h < 0) gl_h = 0;
     glEnable(GL_SCISSOR_TEST);
-    glScissor(sx0, gl_y, gl_w, gl_h);
+    glScissor(s_cur_vp_x + sx0, gl_y, gl_w, gl_h);
 }
 
-static void batch_flush(void) {
-    if (s_batch_cnt == 0) return;
-    if (s_batch_depth) {
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-        glDepthFunc(GL_LEQUAL);
-    } else {
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_FALSE);
+/* ================= Ring-Buffered 2D Batching (UI2D & TEX2D) ================= */
+
+static void ring2d_advance(void) {
+    s_ring_2d = (s_ring_2d + 1) & (RING_SLOTS - 1);
+    s_used_u2d[s_ring_2d] = 0;
+    s_used_t2d_quads[s_ring_2d] = 0;
+}
+
+static void u2d_flush(void) {
+    if (s_u2d_cpu_cnt == 0) return;
+
+    int slot = s_ring_2d;
+    uint32_t cnt = s_u2d_cpu_cnt;
+    uint32_t start = s_used_u2d[slot];
+    if (start + cnt > s_cap_u2d[slot]) {
+        uint32_t ncap = s_cap_u2d[slot] ? s_cap_u2d[slot] : 4096u;
+        while (ncap < cnt) ncap *= 2u;
+        if (ncap > 65536u && start > 0) {
+            /* Wrap/orphan current buffer instead of growing indefinitely */
+            ncap = s_cap_u2d[slot];
+            if (ncap < cnt) ncap = cnt;
+        }
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_u2d[slot]);
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(ncap * sizeof(Gpu2DVert)), NULL, GL_STREAM_DRAW);
+        s_cap_u2d[slot] = ncap;
+        start = 0;
     }
-    p_glUseProgram(s_prog_color);
-    p_glUniform4f(s_loc_color_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
-    p_glUniform4f(s_loc_color_fog_col, s_fog_r, s_fog_g, s_fog_b, s_fog_active);
-    p_glUniform4f(s_loc_color_fog_params, s_fog_std_start, s_fog_std_end, s_fog_em_start, s_fog_em_end);
-    if (s_loc_color_hd_shaders >= 0) {
-        p_glUniform1f(s_loc_color_hd_shaders, g_cfg.hd_shaders ? 1.0f : 0.0f);
+
+    p_glUseProgram(s_sh.prog_ui2d);
+    p_glUniform4f(s_sh.u2d_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
+    p_glUniform1f(s_sh.u2d_hd_shaders, (g_cfg.hd_renderer && g_cfg.hd_shaders) ? 1.0f : 0.0f);
+
+    p_glBindVertexArray(s_vao_u2d[slot]);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_u2d[slot]);
+    p_glBufferSubData(GL_ARRAY_BUFFER,
+                      (GLintptr)(start * sizeof(Gpu2DVert)),
+                      (GLsizeiptr)(cnt * sizeof(Gpu2DVert)),
+                      s_u2d_cpu);
+    glDrawArrays(GL_TRIANGLES, (GLint)start, (GLsizei)cnt);
+
+    s_used_u2d[slot] = start + cnt;
+    s_u2d_cpu_cnt = 0;
+}
+
+static void t2d_flush(void) {
+    if (s_t2d_cpu_quads == 0) return;
+
+    int slot = s_ring_2d;
+    uint32_t nq = s_t2d_cpu_quads;
+    if (nq > MAX_QUAD_EBO) nq = MAX_QUAD_EBO;
+
+    uint32_t first_q = s_used_t2d_quads[slot];
+    if (first_q + nq > s_cap_t2d[slot]) {
+        uint32_t ncap = s_cap_t2d[slot] ? s_cap_t2d[slot] : 2048u;
+        while (ncap < nq) ncap *= 2u;
+        if (ncap > MAX_QUAD_EBO) ncap = MAX_QUAD_EBO;
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_t2d[slot]);
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(ncap * 4u * sizeof(Tex2DVert)), NULL, GL_STREAM_DRAW);
+        s_cap_t2d[slot] = ncap;
+        first_q = 0;
     }
-    p_glBindVertexArray(s_vao_color);
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_color);
-    p_glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(s_batch_cnt * (int)sizeof(ColorVert)), s_batch);
-    glDrawArrays(GL_TRIANGLES, 0, s_batch_cnt);
-    s_batch_cnt = 0;
+
+    p_glUseProgram(s_sh.prog_tex2d);
+    p_glUniform4f(s_sh.t2d_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
+    p_glUniform1i(s_sh.t2d_sam, 0);
+    p_glUniform1i(s_sh.t2d_mode, s_t2d_cur_mode);
+    p_glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, s_t2d_cur_tex);
+
+    p_glBindVertexArray(s_vao_t2d[slot]);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_t2d[slot]);
+    p_glBufferSubData(GL_ARRAY_BUFFER,
+                      (GLintptr)(first_q * 4u * sizeof(Tex2DVert)),
+                      (GLsizeiptr)(nq * 4u * sizeof(Tex2DVert)),
+                      s_t2d_cpu);
+    glDrawElements(GL_TRIANGLES, (GLsizei)(nq * 6u), GL_UNSIGNED_INT,
+                   (void *)(uintptr_t)(first_q * 6u * sizeof(uint32_t)));
+
+    s_used_t2d_quads[slot] = first_q + nq;
+    s_t2d_cpu_quads = 0;
 }
 
-static inline void batch_ensure(int needed, bool depth) {
-    if (s_batch_cnt + needed > MAX_BATCH_VERTS || (s_batch_cnt > 0 && s_batch_depth != depth)) {
-        batch_flush();
+static inline void flush_all_2d(void) {
+    u2d_flush();
+    t2d_flush();
+}
+
+static inline void u2d_push_tri(Gpu2DVert a, Gpu2DVert b, Gpu2DVert c) {
+    if (s_t2d_cpu_quads > 0) t2d_flush();
+    if (s_u2d_cpu_cnt + 3u > MAX_U2D_BATCH) u2d_flush();
+    s_u2d_cpu[s_u2d_cpu_cnt++] = a;
+    s_u2d_cpu[s_u2d_cpu_cnt++] = b;
+    s_u2d_cpu[s_u2d_cpu_cnt++] = c;
+}
+
+static inline void u2d_push_verts(const Gpu2DVert *verts, uint32_t cnt) {
+    if (s_t2d_cpu_quads > 0) t2d_flush();
+    while (cnt > 0) {
+        uint32_t avail = MAX_U2D_BATCH - s_u2d_cpu_cnt;
+        if (avail < 3u) {
+            u2d_flush();
+            avail = MAX_U2D_BATCH;
+        }
+        uint32_t chunk = (cnt <= avail) ? cnt : (avail - (avail % 3u));
+        memcpy(&s_u2d_cpu[s_u2d_cpu_cnt], verts, (size_t)chunk * sizeof(Gpu2DVert));
+        s_u2d_cpu_cnt += chunk;
+        verts += chunk;
+        cnt   -= chunk;
     }
-    s_batch_depth = depth;
 }
 
-static inline void batch_tri(ColorVert a, ColorVert b, ColorVert c, bool depth) {
-    batch_ensure(3, depth);
-    s_batch[s_batch_cnt++] = a;
-    s_batch[s_batch_cnt++] = b;
-    s_batch[s_batch_cnt++] = c;
-}
-
-static void batch_line(const ColorVert *p0, const ColorVert *p1, float thickness, bool depth, bool is_3d_neon) {
-    float x0 = p0->x, y0 = p0->y, x1 = p1->x, y1 = p1->y;
+static void u2d_push_line(float x0, float y0, float x1, float y1, float thickness,
+                          float r, float g, float b, float a) {
     float dx = x1 - x0, dy = y1 - y0;
     float len = sqrtf(dx * dx + dy * dy);
-    float eff_t = thickness;
-    float mat_flag = 0.0f;
-    if (is_3d_neon && g_cfg.hd_shaders) {
-        float avg_w = 0.5f * (p0->fog_w + p1->fog_w);
-        float dscale = (avg_w > 0.01f) ? (1.28f / (0.68f + 0.14f * avg_w)) : 1.0f;
-        if (dscale < 0.52f) dscale = 0.52f;
-        if (dscale > 1.38f) dscale = 1.38f;
-        eff_t = thickness * dscale * 1.32f; /* slightly wider quad to carry smooth AA fringe */
-        mat_flag = 4.0f;
-    }
-    float half_t = eff_t * 0.5f;
+    float half_t = thickness * 0.5f;
     float nx, ny;
     if (len < 1e-4f) {
         nx = half_t; ny = 0.0f;
@@ -716,43 +439,34 @@ static void batch_line(const ColorVert *p0, const ColorVert *p1, float thickness
         nx = (-dy / len) * half_t;
         ny = ( dx / len) * half_t;
     }
-    ColorVert v0 = { x0 - nx, y0 - ny, p0->z, p0->r, p0->g, p0->b, p0->a, p0->fog_w, p0->fog_kind, -1.0f, 0.0f, mat_flag };
-    ColorVert v1 = { x0 + nx, y0 + ny, p0->z, p0->r, p0->g, p0->b, p0->a, p0->fog_w, p0->fog_kind,  1.0f, 0.0f, mat_flag };
-    ColorVert v2 = { x1 + nx, y1 + ny, p1->z, p1->r, p1->g, p1->b, p1->a, p1->fog_w, p1->fog_kind,  1.0f, 0.0f, mat_flag };
-    ColorVert v3 = { x1 - nx, y1 - ny, p1->z, p1->r, p1->g, p1->b, p1->a, p1->fog_w, p1->fog_kind, -1.0f, 0.0f, mat_flag };
-    batch_tri(v0, v1, v2, depth);
-    batch_tri(v0, v2, v3, depth);
+    Gpu2DVert v0 = { x0 - nx, y0 - ny, r, g, b, a, 0.0f, 0.0f, 0.0f };
+    Gpu2DVert v1 = { x0 + nx, y0 + ny, r, g, b, a, 0.0f, 0.0f, 0.0f };
+    Gpu2DVert v2 = { x1 + nx, y1 + ny, r, g, b, a, 0.0f, 0.0f, 0.0f };
+    Gpu2DVert v3 = { x1 - nx, y1 - ny, r, g, b, a, 0.0f, 0.0f, 0.0f };
+    u2d_push_tri(v0, v1, v2);
+    u2d_push_tri(v0, v2, v3);
 }
 
-static void draw_tex_quad(GLuint tex, float x0, float y0, float x1, float y1,
-                          float u0, float v0, float u1, float v1,
-                          float tr, float tg, float tb, float ta, int mode) {
-    batch_flush();
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    p_glUseProgram(s_prog_tex);
-    p_glUniform4f(s_loc_tex_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
-    p_glUniform4f(s_loc_tex_tint, tr, tg, tb, ta);
-    p_glUniform1i(s_loc_tex_mode, mode);
-    p_glUniform1i(s_loc_tex_sam, 0);
-    p_glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, tex);
-
-    float verts[24] = {
-        x0, y0, u0, v0,
-        x1, y0, u1, v0,
-        x1, y1, u1, v1,
-        x0, y0, u0, v0,
-        x1, y1, u1, v1,
-        x0, y1, u0, v1,
-    };
-    p_glBindVertexArray(s_vao_tex);
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
-    p_glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+static inline void t2d_push_quad(GLuint tex, int mode,
+                                 float x0, float y0, float x1, float y1,
+                                 float u0, float v0, float u1, float v1,
+                                 float r, float g, float b, float a) {
+    if (s_u2d_cpu_cnt > 0) u2d_flush();
+    if (s_t2d_cpu_quads > 0 && (s_t2d_cur_tex != tex || s_t2d_cur_mode != mode || s_t2d_cpu_quads >= MAX_T2D_QUADS)) {
+        t2d_flush();
+    }
+    s_t2d_cur_tex  = tex;
+    s_t2d_cur_mode = mode;
+    Tex2DVert *v = &s_t2d_cpu[s_t2d_cpu_quads * 4u];
+    v[0] = (Tex2DVert){ x0, y0, u0, v0, r, g, b, a };
+    v[1] = (Tex2DVert){ x1, y0, u1, v0, r, g, b, a };
+    v[2] = (Tex2DVert){ x1, y1, u1, v1, r, g, b, a };
+    v[3] = (Tex2DVert){ x0, y1, u0, v1, r, g, b, a };
+    s_t2d_cpu_quads++;
 }
 
-/* ================= FBO Creation ================= */
+/* ================= FBO Creation & Management ================= */
+
 static int sanitize_msaa_req(int req) {
     if (req <= 0) return 0;
     if (req <= 2) return 2;
@@ -766,10 +480,13 @@ static void destroy_bloom_fbos(void) {
         if (s_bloom2_fbo[i]) { p_glDeleteFramebuffers(1, &s_bloom2_fbo[i]); s_bloom2_fbo[i] = 0; }
         if (s_bloom2_tex[i]) { glDeleteTextures(1, &s_bloom2_tex[i]);       s_bloom2_tex[i] = 0; }
     }
-    s_bloom_w = 0;
-    s_bloom_h = 0;
-    s_bloom2_w = 0;
-    s_bloom2_h = 0;
+    s_bloom_w = s_bloom_h = s_bloom2_w = s_bloom2_h = 0;
+}
+
+static void destroy_dump_fbo(void) {
+    if (s_fbo_dump) { p_glDeleteFramebuffers(1, &s_fbo_dump); s_fbo_dump = 0; }
+    if (s_tex_dump) { glDeleteTextures(1, &s_tex_dump);       s_tex_dump = 0; }
+    s_dump_w = s_dump_h = 0;
 }
 
 static bool create_bloom_pair(GLuint fbos[2], GLuint texs[2], int bw, int bh) {
@@ -794,24 +511,20 @@ static bool create_bloom_pair(GLuint fbos[2], GLuint texs[2], int bw, int bh) {
 
 static void create_bloom_fbos(int w, int h) {
     destroy_bloom_fbos();
-    int bw = w / 4;
-    int bh = h / 4;
+    int bw = w / 4, bh = h / 4;
     if (bw < 2) bw = 2;
     if (bh < 2) bh = 2;
     if (!create_bloom_pair(s_bloom_fbo, s_bloom_tex, bw, bh)) {
         destroy_bloom_fbos();
         return;
     }
-    s_bloom_w = bw;
-    s_bloom_h = bh;
+    s_bloom_w = bw; s_bloom_h = bh;
 
-    int bw2 = bw / 2;
-    int bh2 = bh / 2;
+    int bw2 = bw / 2, bh2 = bh / 2;
     if (bw2 < 2) bw2 = 2;
     if (bh2 < 2) bh2 = 2;
     if (create_bloom_pair(s_bloom2_fbo, s_bloom2_tex, bw2, bh2)) {
-        s_bloom2_w = bw2;
-        s_bloom2_h = bh2;
+        s_bloom2_w = bw2; s_bloom2_h = bh2;
     } else {
         for (int i = 0; i < 2; i++) {
             if (s_bloom2_fbo[i]) { p_glDeleteFramebuffers(1, &s_bloom2_fbo[i]); s_bloom2_fbo[i] = 0; }
@@ -820,18 +533,55 @@ static void create_bloom_fbos(int w, int h) {
     }
 }
 
+static bool create_retro_fbo(void) {
+    if (s_fbo_retro)       { p_glDeleteFramebuffers(1, &s_fbo_retro);       s_fbo_retro = 0; }
+    if (s_tex_retro)       { glDeleteTextures(1, &s_tex_retro);             s_tex_retro = 0; }
+    if (s_rbo_retro_depth) { p_glDeleteRenderbuffers(1, &s_rbo_retro_depth); s_rbo_retro_depth = 0; }
+
+    glGenTextures(1, &s_tex_retro);
+    glBindTexture(GL_TEXTURE_2D, s_tex_retro);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SCREEN_W, SCREEN_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    p_glGenFramebuffers(1, &s_fbo_retro);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_retro);
+    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_retro, 0);
+
+    p_glGenRenderbuffers(1, &s_rbo_retro_depth);
+    p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_retro_depth);
+    p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, SCREEN_W, SCREEN_H);
+    p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_retro_depth);
+
+    if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, SCREEN_W, SCREEN_H);
+    }
+    if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return false;
+    }
+
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
+}
+
 static bool create_fbos(int w, int h) {
-    if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) { p_glDeleteFramebuffers(1, &s_fbo_resolve); }
+    if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) p_glDeleteFramebuffers(1, &s_fbo_resolve);
     s_fbo_resolve = 0;
-    if (s_fbo_msaa)    { p_glDeleteFramebuffers(1, &s_fbo_msaa); s_fbo_msaa = 0; }
-    if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color); s_rbo_color = 0; }
-    if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth); s_rbo_depth = 0; }
-    if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve); s_tex_resolve = 0; }
+    if (s_fbo_msaa)    { p_glDeleteFramebuffers(1, &s_fbo_msaa);    s_fbo_msaa = 0; }
+    if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color);  s_rbo_color = 0; }
+    if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth);  s_rbo_depth = 0; }
+    if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve);       s_tex_resolve = 0; }
     destroy_bloom_fbos();
+    destroy_dump_fbo();
 
     s_fb_w = w > 1 ? w : 1;
     s_fb_h = h > 1 ? h : 1;
-    update_projection();
+    update_projection_for(s_fb_w, s_fb_h);
 
     int req = sanitize_msaa_req(g_cfg.msaa_samples);
     s_requested_msaa = req;
@@ -843,23 +593,19 @@ static bool create_fbos(int w, int h) {
     if (top_s == 3) top_s = 2;
     if (top_s < 2) top_s = 0;
 
-    int candidates[3] = {
-        top_s,
-        (top_s >= 4 && max_s >= 2) ? 2 : 0,
-        0
-    };
-
+    int candidates[3] = { top_s, (top_s >= 4 && max_s >= 2) ? 2 : 0, 0 };
     bool ok = false;
+
     for (int ci = 0; ci < 3 && !ok; ci++) {
         int samples = candidates[ci];
         if (ci > 0 && samples == candidates[ci - 1]) continue;
 
         if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) p_glDeleteFramebuffers(1, &s_fbo_resolve);
         s_fbo_resolve = 0;
-        if (s_fbo_msaa)    { p_glDeleteFramebuffers(1, &s_fbo_msaa); s_fbo_msaa = 0; }
-        if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color); s_rbo_color = 0; }
-        if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth); s_rbo_depth = 0; }
-        if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve); s_tex_resolve = 0; }
+        if (s_fbo_msaa)    { p_glDeleteFramebuffers(1, &s_fbo_msaa);    s_fbo_msaa = 0; }
+        if (s_rbo_color)   { p_glDeleteRenderbuffers(1, &s_rbo_color);  s_rbo_color = 0; }
+        if (s_rbo_depth)   { p_glDeleteRenderbuffers(1, &s_rbo_depth);  s_rbo_depth = 0; }
+        if (s_tex_resolve) { glDeleteTextures(1, &s_tex_resolve);       s_tex_resolve = 0; }
 
         glGenTextures(1, &s_tex_resolve);
         glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
@@ -869,42 +615,42 @@ static bool create_fbos(int w, int h) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-        /* Always separate draw FBO (s_fbo_msaa) from resolve FBO (s_fbo_resolve) so
-           bloom post-process never feeds back into Clear Mode 2/3 motion-trail frames. */
         p_glGenFramebuffers(1, &s_fbo_msaa);
         p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
 
-        p_glGenRenderbuffers(1, &s_rbo_color);
-        p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_color);
         if (samples >= 2) {
+            p_glGenRenderbuffers(1, &s_rbo_color);
+            p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_color);
             p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, s_fb_w, s_fb_h);
-        } else {
-            p_glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, s_fb_w, s_fb_h);
-        }
-        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s_rbo_color);
+            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s_rbo_color);
 
-        p_glGenRenderbuffers(1, &s_rbo_depth);
-        p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_depth);
-        if (samples >= 2) {
+            p_glGenRenderbuffers(1, &s_rbo_depth);
+            p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_depth);
             p_glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, s_fb_w, s_fb_h);
+            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_depth);
+
+            if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) continue;
+
+            p_glGenFramebuffers(1, &s_fbo_resolve);
+            p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_resolve);
+            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_resolve, 0);
+            if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) continue;
         } else {
+            /* Zero-copy 0x MSAA path: render directly into s_tex_resolve (no blit needed) */
+            p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_resolve, 0);
+
+            p_glGenRenderbuffers(1, &s_rbo_depth);
+            p_glBindRenderbuffer(GL_RENDERBUFFER, s_rbo_depth);
             p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, s_fb_w, s_fb_h);
-        }
-        p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_depth);
+            p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s_rbo_depth);
 
-        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE && samples == 0) {
-            p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, s_fb_w, s_fb_h);
-        }
-        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            continue;
+            if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, s_fb_w, s_fb_h);
+            }
+            if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) continue;
+            s_fbo_resolve = s_fbo_msaa;
         }
 
-        p_glGenFramebuffers(1, &s_fbo_resolve);
-        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_resolve);
-        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_resolve, 0);
-        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            continue;
-        }
         s_msaa_samples = samples;
         ok = true;
     }
@@ -924,317 +670,242 @@ static bool create_fbos(int w, int h) {
     return true;
 }
 
-/* ================= FreeType HD Font Initialization & Atlas ================= */
-static void ft_init(void) {
-    if (FT_Init_FreeType(&s_ft_lib) != 0) return;
+/* ================= VAO / VBO / EBO Setup ================= */
 
-    const char *reg_paths[] = {
-#ifdef __ANDROID__
-        "/system/fonts/RobotoStatic-Regular.ttf",
-        "/system/fonts/Roboto-Regular.ttf",
-        "/system/fonts/NotoSans-Regular.ttf",
-        "/system/fonts/DroidSans.ttf",
-        "/system/fonts/Roboto-Medium.ttf",
-#elif defined(_WIN32)
-        "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/tahoma.ttf",
-        "C:/Windows/Fonts/calibri.ttf",
-#elif defined(__APPLE__)
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/System/Library/Fonts/SFNS.ttf",
-        "/Library/Fonts/Arial.ttf",
-#endif
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        NULL
+static void setup_mesh3d_vao_attribs(void) {
+    /* Compact 32-byte Gpu3DVert (OpenGL 3.3 Core & ES 3.0 compatible) */
+    p_glEnableVertexAttribArray(0);
+    p_glVertexAttribPointer(0, 3, GL_FLOAT,         GL_FALSE, sizeof(Gpu3DVert), (void *)offsetof(Gpu3DVert, px));
+    p_glEnableVertexAttribArray(1);
+    p_glVertexAttribPointer(1, 3, GL_SHORT,         GL_TRUE,  sizeof(Gpu3DVert), (void *)offsetof(Gpu3DVert, nx));
+    p_glEnableVertexAttribArray(2);
+    p_glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE,  sizeof(Gpu3DVert), (void *)offsetof(Gpu3DVert, r));
+    p_glEnableVertexAttribArray(3);
+    p_glVertexAttribPointer(3, 2, GL_SHORT,         GL_TRUE,  sizeof(Gpu3DVert), (void *)offsetof(Gpu3DVert, fx_u));
+    p_glEnableVertexAttribArray(4);
+    p_glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(Gpu3DVert), (void *)offsetof(Gpu3DVert, mat_id));
+}
+
+static void setup_line3d_vao_attribs(void) {
+    p_glEnableVertexAttribArray(0);
+    p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Gpu3DLineVert), (void *)offsetof(Gpu3DLineVert, ax));
+    p_glEnableVertexAttribArray(1);
+    p_glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Gpu3DLineVert), (void *)offsetof(Gpu3DLineVert, bx));
+    p_glEnableVertexAttribArray(2);
+    p_glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Gpu3DLineVert), (void *)offsetof(Gpu3DLineVert, r));
+    p_glEnableVertexAttribArray(3);
+    p_glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(Gpu3DLineVert), (void *)offsetof(Gpu3DLineVert, end_sel));
+    p_glEnableVertexAttribArray(4);
+    p_glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(Gpu3DLineVert), (void *)offsetof(Gpu3DLineVert, fog_kind));
+}
+
+static bool init_buffers(void) {
+    /* Shared static quad EBO (MAX_QUAD_EBO quads = 196,608 uint32 indices) */
+    uint32_t *idx = (uint32_t *)malloc((size_t)MAX_QUAD_EBO * 6u * sizeof(uint32_t));
+    if (!idx) return false;
+    for (uint32_t q = 0; q < MAX_QUAD_EBO; q++) {
+        uint32_t v = q * 4u;
+        idx[q * 6u + 0u] = v + 0u;
+        idx[q * 6u + 1u] = v + 1u;
+        idx[q * 6u + 2u] = v + 2u;
+        idx[q * 6u + 3u] = v + 0u;
+        idx[q * 6u + 4u] = v + 2u;
+        idx[q * 6u + 5u] = v + 3u;
+    }
+    p_glGenBuffers(1, &s_ebo_quad);
+    p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_ebo_quad);
+    p_glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(MAX_QUAD_EBO * 6u * sizeof(uint32_t)), idx, GL_STATIC_DRAW);
+    free(idx);
+
+    /* Static fullscreen NDC quad */
+    static const float kFsQuad[24] = {
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f
     };
-    const char *bold_paths[] = {
-#ifdef __ANDROID__
-        "/system/fonts/RobotoStatic-Bold.ttf",
-        "/system/fonts/Roboto-Bold.ttf",
-        "/system/fonts/NotoSans-Bold.ttf",
-        "/system/fonts/DroidSans-Bold.ttf",
-        "/system/fonts/Roboto-Medium.ttf",
-#elif defined(_WIN32)
-        "C:/Windows/Fonts/segoeuib.ttf",
-        "C:/Windows/Fonts/arialbd.ttf",
-        "C:/Windows/Fonts/tahomabd.ttf",
-        "C:/Windows/Fonts/calibrib.ttf",
-#elif defined(__APPLE__)
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/System/Library/Fonts/SFNS.ttf",
-        "/Library/Fonts/Arial Bold.ttf",
-#endif
-        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        NULL
-    };
-    const char *reg = NULL, *bold = NULL;
-    for (int i = 0; reg_paths[i]; i++)  if (FT_New_Face(s_ft_lib, reg_paths[i], 0, &s_ft_faces[0]) == 0) { reg = reg_paths[i]; break; }
-    for (int i = 0; bold_paths[i]; i++) if (FT_New_Face(s_ft_lib, bold_paths[i], 0, &s_ft_faces[1]) == 0) { bold = bold_paths[i]; break; }
-    if (bold) FT_New_Face(s_ft_lib, bold, 0, &s_ft_faces[2]);
-    else if (reg) FT_New_Face(s_ft_lib, reg, 0, &s_ft_faces[2]);
+    p_glGenVertexArrays(1, &s_vao_fs);
+    p_glBindVertexArray(s_vao_fs);
+    p_glGenBuffers(1, &s_vbo_fs);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_fs);
+    p_glBufferData(GL_ARRAY_BUFFER, sizeof(kFsQuad), kFsQuad, GL_STATIC_DRAW);
+    p_glEnableVertexAttribArray(0);
+    p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
+    p_glEnableVertexAttribArray(1);
+    p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)(2 * sizeof(float)));
 
-    if (!s_ft_faces[0] && s_ft_faces[1]) FT_New_Face(s_ft_lib, bold, 0, &s_ft_faces[0]);
-    if (!s_ft_faces[1] && s_ft_faces[0]) FT_New_Face(s_ft_lib, reg, 0, &s_ft_faces[1]);
-    if (!s_ft_faces[0] || !s_ft_faces[1] || !s_ft_faces[2]) return;
+    /* Persistent VRAM-cached arena VAOs / VBOs */
+    p_glGenVertexArrays(1, &s_vao_arena_m);
+    p_glBindVertexArray(s_vao_arena_m);
+    p_glGenBuffers(1, &s_vbo_arena_m);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_arena_m);
+    s_cap_arena_m = 0;
+    setup_mesh3d_vao_attribs();
 
-    FT_Set_Pixel_Sizes(s_ft_faces[0], 0, (FT_UInt)(10.0f * FT_OVERSAMPLE));
-    FT_Set_Pixel_Sizes(s_ft_faces[1], 0, (FT_UInt)(10.5f * FT_OVERSAMPLE));
-    FT_Set_Pixel_Sizes(s_ft_faces[2], 0, (FT_UInt)(16.0f * FT_OVERSAMPLE));
+    p_glGenVertexArrays(1, &s_vao_arena_l);
+    p_glBindVertexArray(s_vao_arena_l);
+    p_glGenBuffers(1, &s_vbo_arena_l);
+    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_arena_l);
+    p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_ebo_quad);
+    s_cap_arena_l = 0;
+    setup_line3d_vao_attribs();
+    s_uploaded_arena_ver = 0;
 
-    glGenTextures(1, &s_atlas_tex);
-    glBindTexture(GL_TEXTURE_2D, s_atlas_tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    uint8_t *zeros = (uint8_t *)calloc((size_t)ATLAS_SZ * (size_t)ATLAS_SZ, 1u);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, ATLAS_SZ, ATLAS_SZ, 0, GL_RED, GL_UNSIGNED_BYTE, zeros);
-    free(zeros);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    /* Quad-buffered ring VAOs & VBOs */
+    for (int i = 0; i < RING_SLOTS; i++) {
+        /* 3D Dynamic Mesh */
+        p_glGenVertexArrays(1, &s_vao_m3d[i]);
+        p_glBindVertexArray(s_vao_m3d[i]);
+        p_glGenBuffers(1, &s_vbo_m3d[i]);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_m3d[i]);
+        s_cap_m3d[i] = 4096u;
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_cap_m3d[i] * sizeof(Gpu3DVert)), NULL, GL_STREAM_DRAW);
+        setup_mesh3d_vao_attribs();
 
-    s_ft_ready = true;
-    GL_LOG("[GL] FreeType HD font ready (%s / %s)\n", reg ? reg : "?", bold ? bold : "?");
-}
+        /* 3D Dynamic AA Lines (indexed via shared quad EBO) */
+        p_glGenVertexArrays(1, &s_vao_l3d[i]);
+        p_glBindVertexArray(s_vao_l3d[i]);
+        p_glGenBuffers(1, &s_vbo_l3d[i]);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_l3d[i]);
+        p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_ebo_quad);
+        s_cap_l3d[i] = 2048u;
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_cap_l3d[i] * sizeof(Gpu3DLineVert)), NULL, GL_STREAM_DRAW);
+        setup_line3d_vao_attribs();
 
-static const AtlasGlyph *ft_get_glyph(int style, uint16_t cp) {
-    if (style < 0 || style > 2) style = 0;
-    uint32_t key = ((uint32_t)style << 24) | cp;
-    for (int i = 0; i < s_glyph_cache_cnt; i++) {
-        if (s_glyph_cache[i].key == key) return &s_glyph_cache[i];
-    }
-    if (s_glyph_cache_cnt >= MAX_GLYPH_CACHE) return &s_glyph_cache[0];
+        /* 3D Plasma Points (indexed via shared quad EBO) */
+        p_glGenVertexArrays(1, &s_vao_p3d[i]);
+        p_glBindVertexArray(s_vao_p3d[i]);
+        p_glGenBuffers(1, &s_vbo_p3d[i]);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_p3d[i]);
+        p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_ebo_quad);
+        s_cap_p3d[i] = 1024u;
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_cap_p3d[i] * sizeof(Gpu3DPointVert)), NULL, GL_STREAM_DRAW);
+        p_glEnableVertexAttribArray(0);
+        p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Gpu3DPointVert), (void *)offsetof(Gpu3DPointVert, px));
+        p_glEnableVertexAttribArray(1);
+        p_glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Gpu3DPointVert), (void *)offsetof(Gpu3DPointVert, r));
+        p_glEnableVertexAttribArray(2);
+        p_glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Gpu3DPointVert), (void *)offsetof(Gpu3DPointVert, u));
 
-    FT_Face face = s_ft_faces[style];
-    if (FT_Load_Char(face, cp, FT_LOAD_RENDER) != 0) {
-        FT_Load_Char(face, '?', FT_LOAD_RENDER);
-    }
-    FT_GlyphSlot g = face->glyph;
-    int gw = (int)g->bitmap.width;
-    int gh = (int)g->bitmap.rows;
+        /* 2D Colored UI / HUD */
+        p_glGenVertexArrays(1, &s_vao_u2d[i]);
+        p_glBindVertexArray(s_vao_u2d[i]);
+        p_glGenBuffers(1, &s_vbo_u2d[i]);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_u2d[i]);
+        s_cap_u2d[i]  = 8192u;
+        s_used_u2d[i] = 0u;
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_cap_u2d[i] * sizeof(Gpu2DVert)), NULL, GL_STREAM_DRAW);
+        p_glEnableVertexAttribArray(0);
+        p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Gpu2DVert), (void *)offsetof(Gpu2DVert, x));
+        p_glEnableVertexAttribArray(1);
+        p_glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Gpu2DVert), (void *)offsetof(Gpu2DVert, r));
+        p_glEnableVertexAttribArray(2);
+        p_glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Gpu2DVert), (void *)offsetof(Gpu2DVert, fx_u));
 
-    if (s_atlas_x + gw + 2 >= ATLAS_SZ) {
-        s_atlas_x = 1;
-        s_atlas_y += s_atlas_row_h + 2;
-        s_atlas_row_h = 0;
-    }
-    if (s_atlas_y + gh + 2 >= ATLAS_SZ) {
-        s_atlas_x = 1; s_atlas_y = 1; s_atlas_row_h = 0; s_glyph_cache_cnt = 0;
-    }
-
-    if (gw > 0 && gh > 0) {
-        glBindTexture(GL_TEXTURE_2D, s_atlas_tex);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, s_atlas_x, s_atlas_y, gw, gh, GL_RED, GL_UNSIGNED_BYTE, g->bitmap.buffer);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    }
-
-    AtlasGlyph *ag = &s_glyph_cache[s_glyph_cache_cnt++];
-    ag->key = key;
-    ag->u0 = (float)s_atlas_x / (float)ATLAS_SZ;
-    ag->v0 = (float)s_atlas_y / (float)ATLAS_SZ;
-    ag->u1 = (float)(s_atlas_x + gw) / (float)ATLAS_SZ;
-    ag->v1 = (float)(s_atlas_y + gh) / (float)ATLAS_SZ;
-    ag->bw = (float)gw / FT_OVERSAMPLE;
-    ag->bh = (float)gh / FT_OVERSAMPLE;
-    ag->bl = (float)g->bitmap_left / FT_OVERSAMPLE;
-    ag->bt = (float)g->bitmap_top / FT_OVERSAMPLE;
-    ag->adv = (float)(g->advance.x >> 6) / FT_OVERSAMPLE;
-
-    s_atlas_x += gw + 2;
-    if (gh > s_atlas_row_h) s_atlas_row_h = gh;
-    return ag;
-}
-
-/* ================= Sprite Texture Cache Lookup ================= */
-static uint32_t quick_checksum(const uint16_t *p, int count) {
-    uint32_t h = 2166136261u;
-    int step = count > 64 ? (count / 64) : 1;
-    for (int i = 0; i < count; i += step) {
-        h ^= p[i];
-        h *= 16777619u;
-    }
-    return h;
-}
-
-static GLuint get_sprite_texture(uint32_t pix_addr, int w, int h, uint8_t has_mask) {
-    if (!pix_addr || w <= 0 || h <= 0) return 0;
-
-    int mode = g_cfg.hd_sprites;
-    if (mode < 0) mode = 0;
-    if (mode > 2) mode = 2;
-    if (s_spr_cache_mode != mode) {
-        for (int i = 0; i < s_spr_cache_cnt; i++) {
-            if (s_spr_cache[i].tex) glDeleteTextures(1, &s_spr_cache[i].tex);
-        }
-        memset(s_spr_cache, 0, sizeof(s_spr_cache));
-        s_spr_cache_cnt = 0;
-        s_spr_cache_evict = 0;
-        s_spr_cache_mode = mode;
+        /* 2D Batched Textured Quads (indexed via shared quad EBO) */
+        p_glGenVertexArrays(1, &s_vao_t2d[i]);
+        p_glBindVertexArray(s_vao_t2d[i]);
+        p_glGenBuffers(1, &s_vbo_t2d[i]);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_t2d[i]);
+        p_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_ebo_quad);
+        s_cap_t2d[i]        = 2048u;
+        s_used_t2d_quads[i] = 0u;
+        p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_cap_t2d[i] * 4u * sizeof(Tex2DVert)), NULL, GL_STREAM_DRAW);
+        p_glEnableVertexAttribArray(0);
+        p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Tex2DVert), (void *)offsetof(Tex2DVert, x));
+        p_glEnableVertexAttribArray(1);
+        p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Tex2DVert), (void *)offsetof(Tex2DVert, u));
+        p_glEnableVertexAttribArray(2);
+        p_glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Tex2DVert), (void *)offsetof(Tex2DVert, r));
     }
 
-    const uint16_t *src = (const uint16_t *)mem_ptr(pix_addr);
-    uint32_t csum = quick_checksum(src, w * h);
-
-    for (int i = 0; i < s_spr_cache_cnt; i++) {
-        SprCacheEntry *e = &s_spr_cache[i];
-        if (e->pix_addr == pix_addr && e->w == w && e->h == h &&
-            e->has_mask == has_mask && e->checksum == csum) {
-            return e->tex;
-        }
-    }
-
-    SprCacheEntry *slot = NULL;
-    if (s_spr_cache_cnt < MAX_SPR_CACHE) {
-        slot = &s_spr_cache[s_spr_cache_cnt++];
-        glGenTextures(1, &slot->tex);
-    } else {
-        slot = &s_spr_cache[s_spr_cache_evict];
-        s_spr_cache_evict = (s_spr_cache_evict + 1) % MAX_SPR_CACHE;
-    }
-
-    uint32_t *rgba = (uint32_t *)malloc((size_t)(w * h) * 4u);
-    if (!rgba) return 0;
-    for (int i = 0; i < w * h; i++) {
-        uint16_t v = src[i];
-        if (has_mask && (v & 0xF000u) == 0) {
-            rgba[i] = 0x00000000u;
-        } else {
-            uint32_t R = ((v >> 8) & 0xFu) * 17u;
-            uint32_t G = ((v >> 4) & 0xFu) * 17u;
-            uint32_t B = (v & 0xFu) * 17u;
-            rgba[i] = 0xFF000000u | (B << 16) | (G << 8) | R;
-        }
-    }
-
-    int up_w = w, up_h = h;
-    uint32_t *upload = rgba;
-    uint32_t *upscaled = NULL;
-    GLint filt = GL_NEAREST;
-
-    if (mode == 2) {
-        upscaled = xbrz_upscale_rgba(rgba, w, h, has_mask != 0, &up_w, &up_h);
-        if (upscaled) {
-            upload = upscaled;
-            filt = GL_LINEAR;
-        } else {
-            if (has_mask) xbrz_bleed_alpha(rgba, w, h);
-            filt = GL_LINEAR;
-        }
-    } else if (mode == 1) {
-        if (has_mask) xbrz_bleed_alpha(rgba, w, h);
-        filt = GL_LINEAR;
-    }
-
-    glBindTexture(GL_TEXTURE_2D, slot->tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, up_w, up_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, upload);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    free(upscaled);
-    free(rgba);
-
-    slot->pix_addr = pix_addr;
-    slot->w = w;
-    slot->h = h;
-    slot->has_mask = has_mask;
-    slot->checksum = csum;
-    return slot->tex;
+    p_glBindVertexArray(0);
+    return true;
 }
 
 /* ================= Public Lifecycle ================= */
+
 static void gl_renderer_cleanup_internal(bool delete_gl_objects, bool reset_present_rect) {
+    gl_sprites_shutdown(delete_gl_objects);
+    gl_text_shutdown(delete_gl_objects);
+    gl_shaders_destroy(&s_sh, delete_gl_objects);
+
     if (delete_gl_objects) {
-        for (int i = 0; i < s_spr_cache_cnt; i++) {
-            if (s_spr_cache[i].tex) glDeleteTextures(1, &s_spr_cache[i].tex);
-        }
         destroy_bloom_fbos();
-        if (s_atlas_tex)   glDeleteTextures(1, &s_atlas_tex);
-        if (s_tex_sw)      glDeleteTextures(1, &s_tex_sw);
-        if (s_tex_resolve) glDeleteTextures(1, &s_tex_resolve);
-        if (s_rbo_color)   p_glDeleteRenderbuffers(1, &s_rbo_color);
-        if (s_rbo_depth)   p_glDeleteRenderbuffers(1, &s_rbo_depth);
+        destroy_dump_fbo();
+        if (s_rbo_retro_depth) p_glDeleteRenderbuffers(1, &s_rbo_retro_depth);
+        if (s_tex_retro)       glDeleteTextures(1, &s_tex_retro);
+        if (s_fbo_retro)       p_glDeleteFramebuffers(1, &s_fbo_retro);
+        if (s_tex_resolve)     glDeleteTextures(1, &s_tex_resolve);
+        if (s_rbo_color)       p_glDeleteRenderbuffers(1, &s_rbo_color);
+        if (s_rbo_depth)       p_glDeleteRenderbuffers(1, &s_rbo_depth);
         if (s_fbo_resolve && s_fbo_resolve != s_fbo_msaa) p_glDeleteFramebuffers(1, &s_fbo_resolve);
-        if (s_fbo_msaa)    p_glDeleteFramebuffers(1, &s_fbo_msaa);
-        if (s_vbo_color)   p_glDeleteBuffers(1, &s_vbo_color);
-        if (s_vao_color)   p_glDeleteVertexArrays(1, &s_vao_color);
-        if (s_vbo_tex)     p_glDeleteBuffers(1, &s_vbo_tex);
-        if (s_vao_tex)     p_glDeleteVertexArrays(1, &s_vao_tex);
-        if (s_prog_color)  p_glDeleteProgram(s_prog_color);
-        if (s_prog_tex)    p_glDeleteProgram(s_prog_tex);
-        if (s_prog_bloom_extract) p_glDeleteProgram(s_prog_bloom_extract);
-        if (s_prog_bloom_blur)    p_glDeleteProgram(s_prog_bloom_blur);
+        if (s_fbo_msaa)        p_glDeleteFramebuffers(1, &s_fbo_msaa);
+        if (s_ebo_quad)        p_glDeleteBuffers(1, &s_ebo_quad);
+        if (s_vbo_fs)          p_glDeleteBuffers(1, &s_vbo_fs);
+        if (s_vao_fs)          p_glDeleteVertexArrays(1, &s_vao_fs);
+        if (s_vbo_arena_m)     p_glDeleteBuffers(1, &s_vbo_arena_m);
+        if (s_vao_arena_m)     p_glDeleteVertexArrays(1, &s_vao_arena_m);
+        if (s_vbo_arena_l)     p_glDeleteBuffers(1, &s_vbo_arena_l);
+        if (s_vao_arena_l)     p_glDeleteVertexArrays(1, &s_vao_arena_l);
+        for (int i = 0; i < RING_SLOTS; i++) {
+            if (s_vbo_m3d[i]) p_glDeleteBuffers(1, &s_vbo_m3d[i]);
+            if (s_vao_m3d[i]) p_glDeleteVertexArrays(1, &s_vao_m3d[i]);
+            if (s_vbo_l3d[i]) p_glDeleteBuffers(1, &s_vbo_l3d[i]);
+            if (s_vao_l3d[i]) p_glDeleteVertexArrays(1, &s_vao_l3d[i]);
+            if (s_vbo_p3d[i]) p_glDeleteBuffers(1, &s_vbo_p3d[i]);
+            if (s_vao_p3d[i]) p_glDeleteVertexArrays(1, &s_vao_p3d[i]);
+            if (s_vbo_u2d[i]) p_glDeleteBuffers(1, &s_vbo_u2d[i]);
+            if (s_vao_u2d[i]) p_glDeleteVertexArrays(1, &s_vao_u2d[i]);
+            if (s_vbo_t2d[i]) p_glDeleteBuffers(1, &s_vbo_t2d[i]);
+            if (s_vao_t2d[i]) p_glDeleteVertexArrays(1, &s_vao_t2d[i]);
+        }
     }
 
-    memset(s_spr_cache, 0, sizeof(s_spr_cache));
-    s_spr_cache_cnt = 0;
-    s_spr_cache_evict = 0;
-    s_spr_cache_mode = -1;
-    s_bloom_fbo[0] = s_bloom_fbo[1] = 0;
-    s_bloom_tex[0] = s_bloom_tex[1] = 0;
-    s_bloom_w = 0;
-    s_bloom_h = 0;
-    s_bloom2_fbo[0] = s_bloom2_fbo[1] = 0;
-    s_bloom2_tex[0] = s_bloom2_tex[1] = 0;
-    s_bloom2_w = 0;
-    s_bloom2_h = 0;
-    s_atlas_tex = 0;
-    s_tex_sw = 0;
-    s_tex_resolve = 0;
-    s_rbo_color = 0;
-    s_rbo_depth = 0;
-    s_fbo_resolve = 0;
-    s_fbo_msaa = 0;
-    s_vbo_color = 0;
-    s_vao_color = 0;
-    s_vbo_tex = 0;
-    s_vao_tex = 0;
-    s_prog_color = 0;
-    s_prog_tex = 0;
-    s_prog_bloom_extract = 0;
-    s_prog_bloom_blur = 0;
-    s_loc_color_proj = s_loc_color_fog_col = s_loc_color_fog_params = s_loc_color_hd_shaders = -1;
-    s_loc_tex_proj = s_loc_tex_tint = s_loc_tex_mode = s_loc_tex_sam = -1;
-    s_loc_bext_proj = s_loc_bext_sam = -1;
-    s_loc_bblur_proj = s_loc_bblur_sam = s_loc_bblur_step = -1;
+    s_bloom_fbo[0] = s_bloom_fbo[1] = 0; s_bloom_tex[0] = s_bloom_tex[1] = 0;
+    s_bloom2_fbo[0] = s_bloom2_fbo[1] = 0; s_bloom2_tex[0] = s_bloom2_tex[1] = 0;
+    s_bloom_w = s_bloom_h = s_bloom2_w = s_bloom2_h = 0;
+    s_fbo_dump = 0; s_tex_dump = 0; s_dump_w = s_dump_h = 0;
+    s_fbo_retro = 0; s_tex_retro = 0; s_rbo_retro_depth = 0;
+    s_tex_resolve = 0; s_rbo_color = 0; s_rbo_depth = 0;
+    s_fbo_resolve = 0; s_fbo_msaa = 0;
+    s_ebo_quad = 0; s_vao_fs = 0; s_vbo_fs = 0;
+    s_vao_arena_m = 0; s_vbo_arena_m = 0; s_cap_arena_m = 0;
+    s_arena_base_m[0] = s_arena_base_m[1] = s_arena_base_m[2] = 0;
+    s_vao_arena_l = 0; s_vbo_arena_l = 0; s_cap_arena_l = 0;
+    s_uploaded_arena_ver = 0;
+    memset(s_vao_m3d, 0, sizeof(s_vao_m3d)); memset(s_vbo_m3d, 0, sizeof(s_vbo_m3d)); memset(s_cap_m3d, 0, sizeof(s_cap_m3d));
+    memset(s_vao_l3d, 0, sizeof(s_vao_l3d)); memset(s_vbo_l3d, 0, sizeof(s_vbo_l3d)); memset(s_cap_l3d, 0, sizeof(s_cap_l3d));
+    memset(s_vao_p3d, 0, sizeof(s_vao_p3d)); memset(s_vbo_p3d, 0, sizeof(s_vbo_p3d)); memset(s_cap_p3d, 0, sizeof(s_cap_p3d));
+    memset(s_vao_u2d, 0, sizeof(s_vao_u2d)); memset(s_vbo_u2d, 0, sizeof(s_vbo_u2d)); memset(s_cap_u2d, 0, sizeof(s_cap_u2d)); memset(s_used_u2d, 0, sizeof(s_used_u2d));
+    memset(s_vao_t2d, 0, sizeof(s_vao_t2d)); memset(s_vbo_t2d, 0, sizeof(s_vbo_t2d)); memset(s_cap_t2d, 0, sizeof(s_cap_t2d)); memset(s_used_t2d_quads, 0, sizeof(s_used_t2d_quads));
 
-    for (int i = 0; i < 3; i++) {
-        if (s_ft_faces[i]) { FT_Done_Face(s_ft_faces[i]); s_ft_faces[i] = NULL; }
-    }
-    if (s_ft_lib) { FT_Done_FreeType(s_ft_lib); s_ft_lib = NULL; }
-    s_ft_ready = false;
-    s_glyph_cache_cnt = 0;
-    s_atlas_x = 1;
-    s_atlas_y = 1;
-    s_atlas_row_h = 0;
     if (reset_present_rect) {
         s_present_x = s_present_y = s_present_w = s_present_h = 0;
+        gpu3d_shutdown();
     }
+    s_u2d_cpu_cnt = 0;
+    s_t2d_cpu_quads = 0;
+    s_t2d_cur_tex = 0;
+    s_t2d_cur_mode = -1;
     s_last_gl_render_us = 0;
-    s_fps_last_ns = 0;
-    s_fps_update_ns = 0;
+    s_fps_win_start_ns = 0;
+    s_fps_win_frames = 0;
     s_fps_label[0] = '\0';
     s_clear_override = false;
-    s_batch_cnt = 0;
+    s_frame_is_retro = false;
+    s_frame_uses_fbo = false;
+    s_frame_bloom_w1 = s_frame_bloom_w2 = 0.0f;
+    memset(&s_frame_fx, 0, sizeof(s_frame_fx));
     s_has_valid_gl_frame = false;
     s_checked_err = false;
     s_ready = false;
 }
 
 bool gl_renderer_init(int fb_w, int fb_h) {
-    if (!load_gl_procs()) return false;
+    if (!gl_procs_load()) return false;
 
     const char *gl_rend = (const char *)glGetString(GL_RENDERER);
     const char *gl_ver  = (const char *)glGetString(GL_VERSION);
@@ -1242,144 +913,80 @@ bool gl_renderer_init(int fb_w, int fb_h) {
            gl_rend ? gl_rend : "(null)",
            gl_ver  ? gl_ver  : "(null)");
 
-    s_prog_color = create_program(VS_COLOR, FS_COLOR);
-    s_prog_tex   = create_program(VS_TEX, FS_TEX);
-    if (!s_prog_color || !s_prog_tex) {
+    if (!gl_shaders_init(&s_sh)) {
+        gl_renderer_cleanup_internal(true, false);
+        return false;
+    }
+    if (!init_buffers() || !create_fbos(fb_w, fb_h) || !create_retro_fbo()) {
         gl_renderer_cleanup_internal(true, false);
         return false;
     }
 
-    s_prog_bloom_extract = create_program(VS_TEX, FS_BLOOM_EXTRACT);
-    s_prog_bloom_blur    = create_program(VS_TEX, FS_BLOOM_BLUR);
+    gl_sprites_init();
+    gl_text_init();
 
-    s_loc_color_proj       = p_glGetUniformLocation(s_prog_color, "uProj");
-    s_loc_color_fog_col    = p_glGetUniformLocation(s_prog_color, "uFogColor");
-    s_loc_color_fog_params = p_glGetUniformLocation(s_prog_color, "uFogParams");
-    s_loc_color_hd_shaders = p_glGetUniformLocation(s_prog_color, "uHdShaders");
-    s_loc_tex_proj   = p_glGetUniformLocation(s_prog_tex, "uProj");
-    s_loc_tex_tint   = p_glGetUniformLocation(s_prog_tex, "uTint");
-    s_loc_tex_mode   = p_glGetUniformLocation(s_prog_tex, "uMode");
-    s_loc_tex_sam    = p_glGetUniformLocation(s_prog_tex, "uTex");
-    if (s_prog_bloom_extract) {
-        s_loc_bext_proj = p_glGetUniformLocation(s_prog_bloom_extract, "uProj");
-        s_loc_bext_sam  = p_glGetUniformLocation(s_prog_bloom_extract, "uTex");
-    }
-    if (s_prog_bloom_blur) {
-        s_loc_bblur_proj = p_glGetUniformLocation(s_prog_bloom_blur, "uProj");
-        s_loc_bblur_sam  = p_glGetUniformLocation(s_prog_bloom_blur, "uTex");
-        s_loc_bblur_step = p_glGetUniformLocation(s_prog_bloom_blur, "uStep");
-    }
-
-    p_glGenVertexArrays(1, &s_vao_color);
-    p_glBindVertexArray(s_vao_color);
-    p_glGenBuffers(1, &s_vbo_color);
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_color);
-    p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(MAX_BATCH_VERTS * (int)sizeof(ColorVert)), NULL, GL_DYNAMIC_DRAW);
-    p_glEnableVertexAttribArray(0);
-    p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ColorVert), (void *)0);
-    p_glEnableVertexAttribArray(1);
-    p_glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ColorVert), (void *)(3 * sizeof(float)));
-    p_glEnableVertexAttribArray(2);
-    p_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(ColorVert), (void *)(7 * sizeof(float)));
-    p_glEnableVertexAttribArray(3);
-    p_glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(ColorVert), (void *)(9 * sizeof(float)));
-
-    p_glGenVertexArrays(1, &s_vao_tex);
-    p_glBindVertexArray(s_vao_tex);
-    p_glGenBuffers(1, &s_vbo_tex);
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
-    p_glBufferData(GL_ARRAY_BUFFER, 24 * (GLsizeiptr)sizeof(float), NULL, GL_DYNAMIC_DRAW);
-    p_glEnableVertexAttribArray(0);
-    p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)0);
-    p_glEnableVertexAttribArray(1);
-    p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void *)(2 * sizeof(float)));
-
-    glGenTextures(1, &s_tex_sw);
-    glBindTexture(GL_TEXTURE_2D, s_tex_sw);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SCREEN_W, SCREEN_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
-
-    s_last_gl_render_us = 0;
-    s_fps_last_ns = 0;
-    s_fps_update_ns = 0;
-    s_fps_dt_ms = 16.67f;
-    s_fps_label[0] = '\0';
+    s_ring_3d = 0;
+    s_ring_2d = 0;
     s_has_valid_gl_frame = false;
     s_checked_err = false;
-    s_spr_cache_evict = 0;
-    s_spr_cache_mode = -1;
-
-    if (!create_fbos(fb_w, fb_h)) {
-        gl_renderer_cleanup_internal(true, false);
-        return false;
-    }
-    ft_init();
-
     s_ready = true;
+
 #ifdef SNAKES_GLES3
     const char *gl_api = "OpenGL ES 3.0";
 #else
     const char *gl_api = "OpenGL 3.3";
 #endif
-    GL_LOG("[GL] HD %s Renderer initialized (%dx%d, %dx MSAA, bloom=%s)\n",
+    GL_LOG("[GL] Native GPU %s Renderer initialized (%dx%d, %dx MSAA, bloom=%s)\n",
            gl_api, s_fb_w, s_fb_h, s_msaa_samples,
-           (s_prog_bloom_extract && s_prog_bloom_blur && s_bloom_fbo[0]) ? (s_bloom2_fbo[0] ? "dual" : "single") : "off");
+           (s_sh.prog_bloom_extract && s_sh.prog_bloom_blur && s_bloom_fbo[0])
+               ? (s_bloom2_fbo[0] ? "dual" : "single") : "off");
     return true;
 }
 
 void gl_renderer_resize(int fb_w, int fb_h) {
-    if (!s_ready) return;
-    if (fb_w <= 0 || fb_h <= 0) return;
+    if (!s_ready || fb_w <= 0 || fb_h <= 0) return;
     if (fb_w == s_fb_w && fb_h == s_fb_h &&
         sanitize_msaa_req(g_cfg.msaa_samples) == s_requested_msaa) return;
     create_fbos(fb_w, fb_h);
 }
 
 bool gl_renderer_is_ready(void) { return s_ready; }
-
 bool gl_renderer_has_valid_frame(void) { return s_ready && s_has_valid_gl_frame; }
 
 bool gl_renderer_verify_context(void) {
     if (!s_ready) return false;
-    if (!s_prog_color  || !p_glIsProgram(s_prog_color))          return false;
-    if (!s_prog_tex    || !p_glIsProgram(s_prog_tex))            return false;
-    if (!s_fbo_msaa    || !p_glIsFramebuffer(s_fbo_msaa))        return false;
-    if (!s_fbo_resolve || !p_glIsFramebuffer(s_fbo_resolve))     return false;
-    if (!s_tex_resolve || !glIsTexture(s_tex_resolve))           return false;
-    if (!s_tex_sw      || !glIsTexture(s_tex_sw))                return false;
+    if (!gl_shaders_valid(&s_sh)) return false;
+    if (!s_fbo_msaa    || !p_glIsFramebuffer(s_fbo_msaa))    return false;
+    if (!s_fbo_resolve || !p_glIsFramebuffer(s_fbo_resolve)) return false;
+    if (!s_tex_resolve || !glIsTexture(s_tex_resolve))       return false;
+    if (!s_fbo_retro   || !p_glIsFramebuffer(s_fbo_retro))   return false;
+    if (!s_tex_retro   || !glIsTexture(s_tex_retro))         return false;
     return true;
 }
 
 void gl_renderer_shutdown(void) {
-    if (!s_ready && !s_ft_lib) return;
+    if (!s_ready && !gl_text_is_ft_ready()) return;
     gl_renderer_cleanup_internal(true, true);
 }
 
 void gl_renderer_on_context_lost(void) {
-    /* Old GL object IDs belonged to a destroyed EGLContext; drop handles without calling glDelete*
-     * so we never delete objects in a newly created context's namespace, and keep s_present_* intact. */
     gl_renderer_cleanup_internal(false, false);
 }
 
-/* ================= Text Drawing from Snapshot ================= */
-static void draw_text_prim(const uint16_t *chars, int len, int style, int align,
-                           float box_x, float box_w, float box_y, float box_h, float scroll,
-                           float cr, float cg, float cb) {
+/* ================= Batched 2D Text & Sprite Rendering ================= */
+
+static void draw_text_batched(const uint16_t *chars, int len, int style, int align,
+                              float box_x, float box_w, float box_y, float box_h, float scroll,
+                              float cr, float cg, float cb, bool allow_widescreen_scissor) {
     if (len <= 0) return;
 
-    if (g_cfg.hd_font && s_ft_ready) {
+    bool use_hd_font = g_cfg.hd_renderer && g_cfg.hd_font && gl_text_is_ft_ready();
+    if (use_hd_font) {
         float total_w = 0.0f;
         for (int i = 0; i < len; i++) {
             uint16_t ch = chars[i];
             if (ch == '\r' || ch == '\n' || ch == 0) continue;
-            total_w += ft_get_glyph(style, ch)->adv;
+            total_w += gl_text_get_glyph(style, ch)->adv;
         }
         float x = box_x;
         if (box_w > 0.0f) {
@@ -1394,16 +1001,19 @@ static void draw_text_prim(const uint16_t *chars, int len, int style, int align,
         float scroll_off = 0.0f;
         float wrap_gap = (style == 2) ? 12.0f : 7.0f;
         if (overflow) {
+            flush_all_2d();
             float period = total_w + wrap_gap;
             scroll_off = fmodf(scroll, period);
             if (scroll_off < 0.0f) scroll_off += period;
             x = box_x - scroll_off;
-            apply_virt_scissor(box_x, box_y - 2.0f,
-                               box_x + box_w, box_y + (box_h > 0.0f ? box_h : font_h + 4.0f));
+            apply_virt_scissor_cur(box_x, box_y - 2.0f,
+                                   box_x + box_w, box_y + (box_h > 0.0f ? box_h : font_h + 4.0f));
         }
 
+        GLuint atlas = gl_text_atlas_tex();
         bool draw_shadow = g_cfg.hd_shaders && (cr + cg + cb >= 0.30f);
         int passes = (overflow && scroll_off > 0.0f) ? 2 : 1;
+
         for (int pass = 0; pass < passes; pass++) {
             float start_x = (pass == 0) ? x : (x + total_w + wrap_gap);
             if (draw_shadow) {
@@ -1411,13 +1021,13 @@ static void draw_text_prim(const uint16_t *chars, int len, int style, int align,
                 for (int i = 0; i < len; i++) {
                     uint16_t ch = chars[i];
                     if (ch == '\r' || ch == '\n' || ch == 0) continue;
-                    const AtlasGlyph *ag = ft_get_glyph(style, ch);
+                    const GlAtlasGlyph *ag = gl_text_get_glyph(style, ch);
                     if (ag->bw > 0.0f && ag->bh > 0.0f) {
                         float gx0 = sx + ag->bl + 0.55f;
                         float gy0 = base_y - ag->bt + 0.65f;
-                        draw_tex_quad(s_atlas_tex, gx0, gy0, gx0 + ag->bw, gy0 + ag->bh,
+                        t2d_push_quad(atlas, 3, gx0, gy0, gx0 + ag->bw, gy0 + ag->bh,
                                       ag->u0, ag->v0, ag->u1, ag->v1,
-                                      0.0f, 0.0f, 0.04f, 0.72f, 3);
+                                      0.0f, 0.0f, 0.04f, 0.72f);
                     }
                     sx += ag->adv;
                 }
@@ -1426,22 +1036,25 @@ static void draw_text_prim(const uint16_t *chars, int len, int style, int align,
             for (int i = 0; i < len; i++) {
                 uint16_t ch = chars[i];
                 if (ch == '\r' || ch == '\n' || ch == 0) continue;
-                const AtlasGlyph *ag = ft_get_glyph(style, ch);
+                const GlAtlasGlyph *ag = gl_text_get_glyph(style, ch);
                 if (ag->bw > 0.0f && ag->bh > 0.0f) {
                     float gx0 = cx + ag->bl;
                     float gy0 = base_y - ag->bt;
-                    draw_tex_quad(s_atlas_tex, gx0, gy0, gx0 + ag->bw, gy0 + ag->bh,
+                    t2d_push_quad(atlas, 3, gx0, gy0, gx0 + ag->bw, gy0 + ag->bh,
                                   ag->u0, ag->v0, ag->u1, ag->v1,
-                                  cr, cg, cb, 1.0f, 3);
+                                  cr, cg, cb, 1.0f);
                 }
                 cx += ag->adv;
             }
         }
-        if (overflow) apply_base_scissor();
+        if (overflow) {
+            flush_all_2d();
+            apply_base_scissor_cur(allow_widescreen_scissor);
+        }
         return;
     }
 
-    /* Pixel-font fallback (F8 off) */
+    /* Authentic Symbian bitmap pixel font (Vanilla / F8 off) */
     int total_w = 0;
     for (int i = 0; i < len; i++) total_w += font_char_advance(chars[i], style);
     int fh = (style == 2) ? 18 : (style == 1 ? 12 : 11);
@@ -1456,12 +1069,14 @@ static void draw_text_prim(const uint16_t *chars, int len, int style, int align,
 
     bool overflow = (box_w > 0.0f && (float)total_w > box_w);
     if (overflow) {
+        flush_all_2d();
         float period = (float)total_w + ((style == 2) ? 12.0f : 7.0f);
         float so = fmodf(scroll, period);
         if (so < 0.0f) so += period;
         x = box_x - so;
-        apply_virt_scissor(box_x, box_y, box_x + box_w, box_y + (box_h > 0.0f ? box_h : (float)fh));
+        apply_virt_scissor_cur(box_x, box_y, box_x + box_w, box_y + (box_h > 0.0f ? box_h : (float)fh));
     }
+
     float cx = x;
     for (int i = 0; i < len; i++) {
         uint16_t ch = chars[i];
@@ -1477,126 +1092,528 @@ static void draw_text_prim(const uint16_t *chars, int len, int style, int align,
                 if (row & (0x80u >> rx)) {
                     float px0 = cx + (float)rx * sc, py0 = top_y + (float)ry * sc;
                     float px1 = px0 + sc, py1 = py0 + sc;
-                    ColorVert v0 = { px0, py0, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-                    ColorVert v1 = { px1, py0, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-                    ColorVert v2 = { px1, py1, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-                    ColorVert v3 = { px0, py1, 0, cr, cg, cb, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-                    batch_tri(v0, v1, v2, false);
-                    batch_tri(v0, v2, v3, false);
+                    Gpu2DVert v0 = { px0, py0, cr, cg, cb, 1.0f, 0, 0, 0 };
+                    Gpu2DVert v1 = { px1, py0, cr, cg, cb, 1.0f, 0, 0, 0 };
+                    Gpu2DVert v2 = { px1, py1, cr, cg, cb, 1.0f, 0, 0, 0 };
+                    Gpu2DVert v3 = { px0, py1, cr, cg, cb, 1.0f, 0, 0, 0 };
+                    u2d_push_tri(v0, v1, v2);
+                    u2d_push_tri(v0, v2, v3);
                 }
             }
         }
         cx += (float)font_char_advance(ch, style);
     }
-    batch_flush();
-    if (overflow) apply_base_scissor();
+    if (overflow) {
+        flush_all_2d();
+        apply_base_scissor_cur(allow_widescreen_scissor);
+    }
 }
 
-/* ================= Direct Single-Pass Display-List Renderer ================= */
-static inline ColorVert read_vert(uint32_t v, float fr, float fg, float fb, float fa,
-                                  bool use_vc, bool has_alpha, int32_t z_bias,
-                                  bool *out_is_3d, uint32_t *out_mat) {
-    ColorVert o;
-    o.x = (float)(int32_t)mem_r32(v + 0x00) / 4096.0f;
-    o.y = (float)(int32_t)mem_r32(v + 0x04) / 4096.0f;
-    int32_t z_raw = (int32_t)mem_r32(v + 0x08);
-    o.z = norm_z(z_raw - z_bias);
-    uint32_t clip = mem_r32(v + 0x10);
-    bool is_3d = (clip & 0x20000000u) != 0;
-    uint32_t mat = is_3d ? ((clip >> 27) & 3u) : 0u;
-    if (out_is_3d) *out_is_3d = is_3d;
-    if (out_mat)   *out_mat   = mat;
+static void draw_2d_cmd_list(const Gpu2DCmd *cmds, uint32_t count,
+                             uint32_t lut_black, bool allow_widescreen_scissor) {
+    if (count == 0) return;
 
-    if (g_cfg.hd_fog && (clip & 0x80000000u)) {
-        o.fog_w    = (z_raw > 0) ? ((float)z_raw / 4096.0f) : 0.0f;
-        o.fog_kind = (clip & 0x40000000u) ? 1.0f : 0.0f;
-    } else {
-        o.fog_w    = 0.0f;
-        o.fog_kind = 0.0f;
-    }
-    if (use_vc) {
-        uint32_t c = mem_r32(v + 0x0C);
-        unpack_4k(c, &o.r, &o.g, &o.b);
-        o.a = has_alpha ? ((float)((c >> 12) & 0xFu) / 15.0f) : 1.0f;
-    } else {
-        o.r = fr; o.g = fg; o.b = fb; o.a = fa;
-    }
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    o.fx_u   = 0.0f;
-    o.fx_v   = 0.0f;
-    o.fx_mat = 0.0f;
-    if (g_cfg.hd_shaders && is_3d) {
-        if (mat == 2u) {
-            float diff = (float)((clip >> 8) & 0xFFu) * (1.35f / 255.0f);
-            float spec = (float)((clip >> 16) & 0xFFu) * (0.95f / 255.0f);
-            o.r *= diff;
-            o.g *= diff;
-            o.b *= diff;
-            o.fx_mat = 3.0f + spec;
-        } else if (mat == 3u) {
-            o.fx_mat = 3.06f;
+    for (uint32_t i = 0; i < count; i++) {
+        const Gpu2DCmd *c = &cmds[i];
+        switch (c->kind) {
+            case GPU2D_TRIS:
+                if (c->u.tris.num_verts > 0) {
+                    u2d_push_verts(&g_gpu3d.verts2d[c->u.tris.first_vert], c->u.tris.num_verts);
+                }
+                break;
+
+            case GPU2D_SPRITE: {
+                uint32_t spr = c->u.sprite.spr_addr;
+                if (!spr || mem_r8(spr + 0x2Cu) == 0) break;
+
+                int32_t  hot_x    = (int32_t)mem_r32(spr + 0x04u);
+                int32_t  hot_y    = (int32_t)mem_r32(spr + 0x08u);
+                uint32_t frms_arr = mem_r32(spr + 0x0Cu);
+                int32_t  num_frms = (int32_t)mem_r32(spr + 0x18u);
+                int32_t  w        = (int32_t)mem_r32(spr + 0x1Cu);
+                int32_t  h        = (int32_t)mem_r32(spr + 0x20u);
+                uint8_t  has_mask = mem_r8(spr + 0x24u);
+                int32_t  def_frm  = (int32_t)mem_r32(spr + 0x28u);
+                int32_t  scale    = (int32_t)mem_r32(spr + 0x30u) + 1;
+                if (!frms_arr || num_frms <= 0 || w <= 0 || h <= 0) break;
+
+                int frame = (c->u.sprite.flags & 0x02u) ? c->u.sprite.req_frm : def_frm;
+                while (frame < 0) frame += num_frms;
+                while (frame >= num_frms) frame -= num_frms;
+
+                uint32_t pix_addr = mem_r32(frms_arr + (uint32_t)frame * 4u);
+                GLuint tex = gl_sprites_get_texture(pix_addr, w, h, has_mask);
+                if (!tex) break;
+
+                float u_max = 1.0f, draw_w = (float)w;
+                if (c->u.sprite.flags & 0x20u) {
+                    float frac = (float)c->u.sprite.crop_fp * (1.0f / 4096.0f);
+                    if (frac < 0.0f) frac = 0.0f;
+                    if (frac > 1.0f) frac = 1.0f;
+                    draw_w = (float)w * frac;
+                    u_max = frac;
+                    if (draw_w <= 0.0f) break;
+                }
+
+                float dx0 = (float)(c->u.sprite.cmd_x - hot_x * scale) + c->u.sprite.subpx_x;
+                float dy0 = (float)(c->u.sprite.cmd_y - hot_y * scale) + c->u.sprite.subpx_y;
+                float dx1 = dx0 + draw_w * (float)scale;
+                float dy1 = dy0 + (float)(h * scale);
+
+                float tr = 1.0f, tg = 1.0f, tb = 1.0f, ta = 1.0f;
+                int spr_mode = 0;
+                if (c->u.sprite.flags & 0x01u) {
+                    unpack_4k(c->u.sprite.tint_val, &tr, &tg, &tb);
+                    spr_mode = has_mask ? 1 : 2;
+                } else if (c->u.sprite.flags & 0x10u) {
+                    if (lut_black) {
+                        uint16_t mapped = mem_r16(lut_black + (((uint32_t)c->u.sprite.alpha_lv << 12) | 0x0FFFu) * 2u);
+                        ta = (float)((mapped >> 8) & 0xFu) * (1.0f / 15.0f);
+                    } else {
+                        ta = (float)(15u - c->u.sprite.alpha_lv) * (1.0f / 15.0f);
+                    }
+                }
+                t2d_push_quad(tex, spr_mode, dx0, dy0, dx1, dy1,
+                              0.0f, 0.0f, u_max, 1.0f, tr, tg, tb, ta);
+                break;
+            }
+
+            case GPU2D_TEXT: {
+                float cr, cg, cb;
+                unpack_4k(c->u.text.color4k, &cr, &cg, &cb);
+                draw_text_batched(&g_gpu3d.text_pool[c->u.text.char_off],
+                                  (int)c->u.text.len, (int)c->u.text.style, (int)c->u.text.align,
+                                  (float)c->u.text.box_x, (float)c->u.text.box_w,
+                                  (float)c->u.text.box_y, (float)c->u.text.box_h,
+                                  (float)c->u.text.scroll, cr, cg, cb, allow_widescreen_scissor);
+                break;
+            }
+
+            default:
+                break;
         }
     }
-    return o;
+    flush_all_2d();
 }
 
-static void apply_preshaded_tri_sheen(ColorVert *v0, ColorVert *v1, ColorVert *v2) {
-    float ymin = v0->y;
-    if (v1->y < ymin) ymin = v1->y;
-    if (v2->y < ymin) ymin = v2->y;
-    float ymax = v0->y;
-    if (v1->y > ymax) ymax = v1->y;
-    if (v2->y > ymax) ymax = v2->y;
-    float span = ymax - ymin;
-    if (span > 1.5f) {
-        float inv = 1.0f / span;
-        v0->fx_v = 0.05f + 0.95f * (1.0f - (v0->y - ymin) * inv);
-        v1->fx_v = 0.05f + 0.95f * (1.0f - (v1->y - ymin) * inv);
-        v2->fx_v = 0.05f + 0.95f * (1.0f - (v2->y - ymin) * inv);
-        v0->fx_mat = v1->fx_mat = v2->fx_mat = 3.06f;
-    } else {
-        v0->fx_v = v1->fx_v = v2->fx_v = 0.85f;
-        v0->fx_mat = v1->fx_mat = v2->fx_mat = 3.10f;
+static void draw_fade_quad(const InterpRenderFx *fx) {
+    if (!fx->fade_active || fx->fade_alpha <= 0.001f) return;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    float c = fx->fade_white ? 1.0f : 0.0f;
+    Gpu2DVert q[4] = {
+        { s_proj_l, s_proj_t, c, c, c, fx->fade_alpha, 0, 0, 0 },
+        { s_proj_r, s_proj_t, c, c, c, fx->fade_alpha, 0, 0, 0 },
+        { s_proj_r, s_proj_b, c, c, c, fx->fade_alpha, 0, 0, 0 },
+        { s_proj_l, s_proj_b, c, c, c, fx->fade_alpha, 0, 0, 0 }
+    };
+    u2d_push_tri(q[0], q[1], q[2]);
+    u2d_push_tri(q[0], q[2], q[3]);
+    u2d_flush();
+}
+
+/* ================= Native Float32 GPU 3D Scene Pass ================= */
+
+static void build_gpu_view_proj(float col_major[16], float vp_rows[4][4]) {
+    float ox = 2.0f / (s_proj_r - s_proj_l);
+    float bx = -1.0f - ox * s_proj_l;
+    float oy = -2.0f / (s_proj_b - s_proj_t);
+    float by = 1.0f - oy * s_proj_t;
+
+    float sx = ox * g_gpu3d.vp_sx;
+    float tx = ox * g_gpu3d.vp_tx + bx;
+    float sy = oy * g_gpu3d.vp_sy;
+    float ty = oy * g_gpu3d.vp_ty + by;
+
+    for (int c = 0; c < 4; c++) {
+        float r0 = sx * g_gpu3d.view_proj_row[0][c] + tx * g_gpu3d.view_proj_row[3][c];
+        float r1 = sy * g_gpu3d.view_proj_row[1][c] + ty * g_gpu3d.view_proj_row[3][c];
+        float r3 = g_gpu3d.view_proj_row[3][c];
+        vp_rows[0][c] = r0;
+        vp_rows[1][c] = r1;
+        vp_rows[2][c] = 0.0f;
+        vp_rows[3][c] = r3;
+        col_major[c * 4 + 0] = r0;
+        col_major[c * 4 + 1] = r1;
+        col_major[c * 4 + 2] = 0.0f;
+        col_major[c * 4 + 3] = r3;
     }
 }
 
-static void capture_3d_bloom(const float *fs_verts) {
-    batch_flush();
+static bool torus_copy_visible(const float vp_rows[4][4], float off_x, float off_z,
+                               float half_x, float half_z, float z_near, float z_far) {
+    float xs[2] = { off_x - half_x, off_x + half_x };
+    float zs[2] = { off_z - half_z, off_z + half_z };
+    uint32_t all_out = 0x3Fu;
+    for (int iz = 0; iz < 2; iz++) {
+        for (int ix = 0; ix < 2; ix++) {
+            float x = xs[ix], z = zs[iz];
+            float cw = vp_rows[3][0] * x + vp_rows[3][2] * z + vp_rows[3][3];
+            uint32_t code = 0;
+            if (cw < z_near) code |= 1u;
+            if (cw > z_far)  code |= 2u;
+            if (cw > 0.01f) {
+                float cx = vp_rows[0][0] * x + vp_rows[0][2] * z + vp_rows[0][3];
+                if (cx < -cw * 1.15f) code |= 4u;
+                if (cx >  cw * 1.15f) code |= 8u;
+            }
+            all_out &= code;
+        }
+    }
+    return all_out == 0;
+}
+
+static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retro_mode) {
+    if (!g_gpu3d.has_3d) return;
+
+    s_ring_3d = (s_ring_3d + 1) & (RING_SLOTS - 1);
+    int slot = s_ring_3d;
+
+    float vp_col[16], vp_rows[4][4];
+    build_gpu_view_proj(vp_col, vp_rows);
+
+    bool use_hd_sh  = !retro_mode && g_cfg.hd_shaders;
+    bool use_hd_fog = !retro_mode && g_cfg.hd_fog;
+    float fog_mode  = use_hd_fog ? 1.0f : 2.0f; /* 1=HD smooth fog, 2=retro 16-step fog */
+
+    float z_near = g_gpu3d.near_z;
+    float base_far = g_gpu3d.far_z;
+    float z_far = use_hd_fog ? (base_far * 1.375f) : base_far;
+    if (z_far <= z_near + 0.5f) z_far = z_near + 8.0f;
+
+    float depth_A = (z_far + z_near) / (z_far - z_near);
+    float depth_B = (-2.0f * z_near * z_far) / (z_far - z_near);
+
+    float fog_std_s = base_far * 0.34f;
+    float fog_std_e = base_far * 0.90f;
+    float fog_em_s  = base_far * 0.52f;
+    float fog_em_e  = base_far * 0.94f;
+
+    /* Precompute visible toroidal wrap offsets (if active) */
+    float torus_off[8][2];
+    int   torus_cnt = 0;
+    if (!retro_mode && g_gpu3d.has_torus_wrap && use_hd_fog) {
+        float sx = g_gpu3d.torus_span_x;
+        float sz = g_gpu3d.torus_span_z;
+        float hx = sx * 0.55f + (g_gpu3d.arena_active ? fabsf(g_gpu3d.arena_shift_x) : 0.0f);
+        float hz = sz * 0.55f + (g_gpu3d.arena_active ? fabsf(g_gpu3d.arena_shift_z) : 0.0f);
+        for (int oz = -1; oz <= 1; oz++) {
+            for (int ox = -1; ox <= 1; ox++) {
+                if (ox == 0 && oz == 0) continue;
+                float fx = (float)ox * sx;
+                float fz = (float)oz * sz;
+                if (torus_copy_visible(vp_rows, fx, fz, hx, hz, z_near, z_far)) {
+                    torus_off[torus_cnt][0] = fx;
+                    torus_off[torus_cnt][1] = fz;
+                    torus_cnt++;
+                }
+            }
+        }
+    }
+
+    /* Upload persistent VRAM arena VBOs ONLY when arena geometry actually changed (21.3 Hz!) */
+    uint32_t arena_m = g_gpu3d.arena_active
+        ? (g_gpu3d.arena_mesh_cnt[0] + g_gpu3d.arena_mesh_cnt[1] + g_gpu3d.arena_mesh_cnt[2]) : 0u;
+    uint32_t arena_l = g_gpu3d.arena_active ? (g_gpu3d.arena_lines_cnt >> 2) : 0u;
+    if (arena_l > MAX_QUAD_EBO) arena_l = MAX_QUAD_EBO;
+
+    if (g_gpu3d.arena_active && s_uploaded_arena_ver != g_gpu3d.arena_version) {
+        if (arena_m > 0) {
+            p_glBindVertexArray(s_vao_arena_m);
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_arena_m);
+            if (arena_m > s_cap_arena_m) {
+                uint32_t ncap = s_cap_arena_m ? s_cap_arena_m : 16384u;
+                while (ncap < arena_m) ncap *= 2u;
+                s_cap_arena_m = ncap;
+            }
+            /* Orphan buffer before upload so driver never stalls on an in-flight draw */
+            p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_cap_arena_m * sizeof(Gpu3DVert)),
+                           NULL, GL_DYNAMIC_DRAW);
+            uint32_t cur = 0;
+            for (int b = 0; b < 3; b++) {
+                s_arena_base_m[b] = cur;
+                uint32_t cnt = g_gpu3d.arena_mesh_cnt[b];
+                if (cnt > 0) {
+                    p_glBufferSubData(GL_ARRAY_BUFFER,
+                                      (GLintptr)(cur * sizeof(Gpu3DVert)),
+                                      (GLsizeiptr)(cnt * sizeof(Gpu3DVert)),
+                                      g_gpu3d.arena_mesh[b]);
+                    cur += cnt;
+                }
+            }
+        }
+        if (arena_l > 0) {
+            p_glBindVertexArray(s_vao_arena_l);
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_arena_l);
+            if (arena_l * 4u > s_cap_arena_l) {
+                uint32_t ncap = s_cap_arena_l ? s_cap_arena_l : 4096u;
+                while (ncap < arena_l * 4u) ncap *= 2u;
+                s_cap_arena_l = ncap;
+            }
+            p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_cap_arena_l * sizeof(Gpu3DLineVert)),
+                           NULL, GL_DYNAMIC_DRAW);
+            p_glBufferSubData(GL_ARRAY_BUFFER, 0,
+                              (GLsizeiptr)(arena_l * 4u * sizeof(Gpu3DLineVert)),
+                              g_gpu3d.arena_lines);
+        }
+        s_uploaded_arena_ver = g_gpu3d.arena_version;
+    }
+
+    /* 1. Opaque 3D Meshes (persistent VRAM arena + small dynamic per-frame objects) */
+    uint32_t dyn_m = g_gpu3d.mesh3d_cnt[0] + g_gpu3d.mesh3d_cnt[1] + g_gpu3d.mesh3d_cnt[2];
+    if (arena_m > 0 || dyn_m > 0) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+        glDisable(GL_BLEND);
+
+        p_glUseProgram(s_sh.prog_mesh3d);
+        p_glUniformMatrix4fv(s_sh.m3d_view_proj, 1, GL_FALSE, vp_col);
+        p_glUniform4f(s_sh.m3d_light_dir, g_gpu3d.light_x, g_gpu3d.light_y,
+                      g_gpu3d.light_z, g_gpu3d.light_intensity);
+        p_glUniform4f(s_sh.m3d_fog_color, fog_r, fog_g, fog_b, fog_mode);
+        p_glUniform4f(s_sh.m3d_fog_params, fog_std_s, fog_std_e, fog_em_s, fog_em_e);
+        p_glUniform4f(s_sh.m3d_retro_fog, z_near, g_gpu3d.fog_range, g_gpu3d.fog_scale, 0.0f);
+        p_glUniform1f(s_sh.m3d_hd_shaders, use_hd_sh ? 1.0f : 0.0f);
+
+        int cur_cull = -1;
+
+        /* 1a. Cached VRAM arena (zero per-frame CPU vertex upload!) */
+        if (arena_m > 0) {
+            p_glBindVertexArray(s_vao_arena_m);
+            float sx = g_gpu3d.arena_shift_x;
+            float sz = g_gpu3d.arena_shift_z;
+            for (int b = 0; b < 3; b++) {
+                uint32_t cnt = g_gpu3d.arena_mesh_cnt[b];
+                if (cnt == 0) continue;
+                if (cur_cull != b) {
+                    if (b == 0) {
+                        glDisable(GL_CULL_FACE);
+                    } else {
+                        glEnable(GL_CULL_FACE);
+                        glFrontFace(b == 1 ? GL_CCW : GL_CW);
+                        glCullFace(GL_BACK);
+                    }
+                    cur_cull = b;
+                }
+                p_glUniform3f(s_sh.m3d_world_offset, sx, 0.0f, sz);
+                p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 1.0f);
+                glDrawArrays(GL_TRIANGLES, (GLint)s_arena_base_m[b], (GLsizei)cnt);
+
+                if (torus_cnt > 0) {
+                    p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 0.0f);
+                    for (int tc = 0; tc < torus_cnt; tc++) {
+                        p_glUniform3f(s_sh.m3d_world_offset,
+                                      sx + torus_off[tc][0], 0.0f, sz + torus_off[tc][1]);
+                        glDrawArrays(GL_TRIANGLES, (GLint)s_arena_base_m[b], (GLsizei)cnt);
+                    }
+                }
+            }
+        }
+
+        /* 1b. Dynamic 3D meshes (snake, pickups, BIX, explosions) */
+        if (dyn_m > 0) {
+            p_glBindVertexArray(s_vao_m3d[slot]);
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_m3d[slot]);
+            if (dyn_m > s_cap_m3d[slot]) {
+                uint32_t ncap = s_cap_m3d[slot] ? s_cap_m3d[slot] : 4096u;
+                while (ncap < dyn_m) ncap *= 2u;
+                p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(ncap * sizeof(Gpu3DVert)), NULL, GL_STREAM_DRAW);
+                s_cap_m3d[slot] = ncap;
+            }
+            uint32_t base_m[3] = { 0, 0, 0 };
+            uint32_t cur = 0;
+            for (int b = 0; b < 3; b++) {
+                base_m[b] = cur;
+                uint32_t cnt = g_gpu3d.mesh3d_cnt[b];
+                if (cnt > 0) {
+                    p_glBufferSubData(GL_ARRAY_BUFFER,
+                                      (GLintptr)(cur * sizeof(Gpu3DVert)),
+                                      (GLsizeiptr)(cnt * sizeof(Gpu3DVert)),
+                                      g_gpu3d.mesh3d[b]);
+                    cur += cnt;
+                }
+            }
+
+            for (int b = 0; b < 3; b++) {
+                uint32_t cnt = g_gpu3d.mesh3d_cnt[b];
+                if (cnt == 0) continue;
+                if (cur_cull != b) {
+                    if (b == 0) {
+                        glDisable(GL_CULL_FACE);
+                    } else {
+                        glEnable(GL_CULL_FACE);
+                        glFrontFace(b == 1 ? GL_CCW : GL_CW);
+                        glCullFace(GL_BACK);
+                    }
+                    cur_cull = b;
+                }
+                p_glUniform3f(s_sh.m3d_world_offset, 0.0f, 0.0f, 0.0f);
+                p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 1.0f);
+                glDrawArrays(GL_TRIANGLES, (GLint)base_m[b], (GLsizei)cnt);
+
+                /* GPU-instanced toroidal wrap copies (uncollected pickups) */
+                if (torus_cnt > 0 && g_gpu3d.torus_mesh_end[b] > g_gpu3d.torus_mesh_start[b]) {
+                    uint32_t t_first = base_m[b] + g_gpu3d.torus_mesh_start[b];
+                    uint32_t t_cnt   = g_gpu3d.torus_mesh_end[b] - g_gpu3d.torus_mesh_start[b];
+                    p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 0.0f);
+                    for (int tc = 0; tc < torus_cnt; tc++) {
+                        p_glUniform3f(s_sh.m3d_world_offset, torus_off[tc][0], 0.0f, torus_off[tc][1]);
+                        glDrawArrays(GL_TRIANGLES, (GLint)t_first, (GLsizei)t_cnt);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 2. 3D Screen-Expanded AA Neon Lines (cached arena wireframe + dynamic neon ribs) */
+    uint32_t dyn_l = g_gpu3d.lines3d_cnt >> 2;
+    if (dyn_l > MAX_QUAD_EBO) dyn_l = MAX_QUAD_EBO;
+    if (arena_l > 0 || dyn_l > 0) {
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_LEQUAL);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        p_glUseProgram(s_sh.prog_line3d);
+        p_glUniformMatrix4fv(s_sh.l3d_view_proj, 1, GL_FALSE, vp_col);
+        p_glUniform4f(s_sh.l3d_depth_params, depth_A, depth_B, z_near, 0.0f);
+        p_glUniform4f(s_sh.l3d_viewport, (float)s_cur_vp_w, (float)s_cur_vp_h,
+                      s_proj_r - s_proj_l, s_proj_b - s_proj_t);
+        p_glUniform4f(s_sh.l3d_fog_color, fog_r, fog_g, fog_b, fog_mode);
+        p_glUniform4f(s_sh.l3d_fog_params, fog_std_s, fog_std_e, fog_em_s, fog_em_e);
+        p_glUniform4f(s_sh.l3d_retro_fog, z_near, g_gpu3d.fog_range, g_gpu3d.fog_scale, 0.0f);
+        p_glUniform1f(s_sh.l3d_hd_shaders, use_hd_sh ? 1.0f : 0.0f);
+
+        if (arena_l > 0) {
+            float sx = g_gpu3d.arena_shift_x;
+            float sz = g_gpu3d.arena_shift_z;
+            p_glBindVertexArray(s_vao_arena_l);
+            p_glUniform3f(s_sh.l3d_world_offset, sx, 0.0f, sz);
+            glDrawElements(GL_TRIANGLES, (GLsizei)(arena_l * 6u), GL_UNSIGNED_INT, (void *)0);
+            if (torus_cnt > 0) {
+                for (int tc = 0; tc < torus_cnt; tc++) {
+                    p_glUniform3f(s_sh.l3d_world_offset,
+                                  sx + torus_off[tc][0], 0.0f, sz + torus_off[tc][1]);
+                    glDrawElements(GL_TRIANGLES, (GLsizei)(arena_l * 6u), GL_UNSIGNED_INT, (void *)0);
+                }
+            }
+        }
+
+        if (dyn_l > 0) {
+            p_glBindVertexArray(s_vao_l3d[slot]);
+            p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_l3d[slot]);
+            if (dyn_l * 4u > s_cap_l3d[slot]) {
+                uint32_t ncap = s_cap_l3d[slot] ? s_cap_l3d[slot] : 2048u;
+                while (ncap < dyn_l * 4u) ncap *= 2u;
+                p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(ncap * sizeof(Gpu3DLineVert)), NULL, GL_STREAM_DRAW);
+                s_cap_l3d[slot] = ncap;
+            }
+            p_glBufferSubData(GL_ARRAY_BUFFER, 0,
+                              (GLsizeiptr)(dyn_l * 4u * sizeof(Gpu3DLineVert)),
+                              g_gpu3d.lines3d);
+
+            p_glUniform3f(s_sh.l3d_world_offset, 0.0f, 0.0f, 0.0f);
+            glDrawElements(GL_TRIANGLES, (GLsizei)(dyn_l * 6u), GL_UNSIGNED_INT, (void *)0);
+
+            if (torus_cnt > 0 && g_gpu3d.torus_line_end > g_gpu3d.torus_line_start) {
+                uint32_t tl_first = g_gpu3d.torus_line_start >> 2;
+                uint32_t tl_cnt   = (g_gpu3d.torus_line_end - g_gpu3d.torus_line_start) >> 2;
+                if (tl_first + tl_cnt > MAX_QUAD_EBO) tl_cnt = (tl_first < MAX_QUAD_EBO) ? (MAX_QUAD_EBO - tl_first) : 0u;
+                if (tl_cnt > 0) {
+                    for (int tc = 0; tc < torus_cnt; tc++) {
+                        p_glUniform3f(s_sh.l3d_world_offset, torus_off[tc][0], 0.0f, torus_off[tc][1]);
+                        glDrawElements(GL_TRIANGLES, (GLsizei)(tl_cnt * 6u), GL_UNSIGNED_INT,
+                                       (void *)(uintptr_t)(tl_first * 6u * sizeof(uint32_t)));
+                    }
+                }
+            }
+        }
+    }
+
+    /* 3. 3D Glowing Plasma Orb Points */
+    uint32_t n_pverts = g_gpu3d.points3d_cnt;
+    if (n_pverts >= 4u) {
+        uint32_t n_pts = n_pverts >> 2;
+        if (n_pts > MAX_QUAD_EBO) n_pts = MAX_QUAD_EBO;
+
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_LEQUAL);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        p_glBindVertexArray(s_vao_p3d[slot]);
+        p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_p3d[slot]);
+        if (n_pts * 4u > s_cap_p3d[slot]) {
+            uint32_t ncap = s_cap_p3d[slot] ? s_cap_p3d[slot] : 1024u;
+            while (ncap < n_pts * 4u) ncap *= 2u;
+            p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(ncap * sizeof(Gpu3DPointVert)), NULL, GL_STREAM_DRAW);
+            s_cap_p3d[slot] = ncap;
+        }
+        p_glBufferSubData(GL_ARRAY_BUFFER, 0,
+                          (GLsizeiptr)(n_pts * 4u * sizeof(Gpu3DPointVert)),
+                          g_gpu3d.points3d);
+
+        p_glUseProgram(s_sh.prog_point3d);
+        p_glUniformMatrix4fv(s_sh.p3d_view_proj, 1, GL_FALSE, vp_col);
+        p_glUniform3f(s_sh.p3d_world_offset, 0.0f, 0.0f, 0.0f);
+        p_glUniform4f(s_sh.p3d_depth_params, depth_A, depth_B, z_near, 0.0f);
+        p_glUniform2f(s_sh.p3d_virt_size, s_proj_r - s_proj_l, s_proj_b - s_proj_t);
+        p_glUniform4f(s_sh.p3d_fog_color, fog_r, fog_g, fog_b, fog_mode);
+        p_glUniform4f(s_sh.p3d_fog_params, fog_std_s, fog_std_e, fog_em_s, fog_em_e);
+        p_glUniform4f(s_sh.p3d_retro_fog, z_near, g_gpu3d.fog_range, g_gpu3d.fog_scale, 0.0f);
+        p_glUniform1f(s_sh.p3d_hd_shaders, use_hd_sh ? 1.0f : 0.0f);
+
+        glDrawElements(GL_TRIANGLES, (GLsizei)(n_pts * 6u), GL_UNSIGNED_INT, (void *)0);
+    }
+
+    glDisable(GL_CULL_FACE);
+    glDepthMask(GL_TRUE);
+}
+
+/* ================= Dual-Scale Bloom Pipeline (from Resolved 3D Scene) ================= */
+
+static void run_bloom_passes(void) {
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glDisable(GL_BLEND);
 
-    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_msaa);
-    p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fbo_resolve);
-    p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, s_fb_w, s_fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-
-    p_glBindVertexArray(s_vao_tex);
-    p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_tex);
-    p_glBufferSubData(GL_ARRAY_BUFFER, 0, 24 * (GLsizeiptr)sizeof(float), fs_verts);
+    p_glBindVertexArray(s_vao_fs);
     p_glActiveTexture(GL_TEXTURE0);
 
     /* Bright-pass extract -> bloom tier 1 (1/4 res) */
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[0]);
     glViewport(0, 0, s_bloom_w, s_bloom_h);
-    p_glUseProgram(s_prog_bloom_extract);
-    p_glUniform4f(s_loc_bext_proj, 0.0f, 1.0f, 0.0f, 1.0f);
-    p_glUniform1i(s_loc_bext_sam, 0);
+    p_glUseProgram(s_sh.prog_bloom_extract);
+    p_glUniform1i(s_sh.bext_sam, 0);
     glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
     /* Tier 1 separable Gaussian blur (tight neon core) */
-    p_glUseProgram(s_prog_bloom_blur);
-    p_glUniform4f(s_loc_bblur_proj, 0.0f, 1.0f, 0.0f, 1.0f);
-    p_glUniform1i(s_loc_bblur_sam, 0);
+    p_glUseProgram(s_sh.prog_bloom_blur);
+    p_glUniform1i(s_sh.bblur_sam, 0);
 
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[1]);
-    p_glUniform2f(s_loc_bblur_step, 1.15f / (float)s_bloom_w, 0.0f);
+    p_glUniform2f(s_sh.bblur_step, 1.15f / (float)s_bloom_w, 0.0f);
     glBindTexture(GL_TEXTURE_2D, s_bloom_tex[0]);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[0]);
-    p_glUniform2f(s_loc_bblur_step, 0.0f, 1.15f / (float)s_bloom_h);
+    p_glUniform2f(s_sh.bblur_step, 0.0f, 1.15f / (float)s_bloom_h);
     glBindTexture(GL_TEXTURE_2D, s_bloom_tex[1]);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
@@ -1605,32 +1622,94 @@ static void capture_3d_bloom(const float *fs_verts) {
         glViewport(0, 0, s_bloom2_w, s_bloom2_h);
 
         p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom2_fbo[1]);
-        p_glUniform2f(s_loc_bblur_step, 1.25f / (float)s_bloom2_w, 0.0f);
+        p_glUniform2f(s_sh.bblur_step, 1.25f / (float)s_bloom2_w, 0.0f);
         glBindTexture(GL_TEXTURE_2D, s_bloom_tex[0]);
         glDrawArrays(GL_TRIANGLES, 0, 6);
 
         p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom2_fbo[0]);
-        p_glUniform2f(s_loc_bblur_step, 0.0f, 1.25f / (float)s_bloom2_h);
+        p_glUniform2f(s_sh.bblur_step, 0.0f, 1.25f / (float)s_bloom2_h);
         glBindTexture(GL_TEXTURE_2D, s_bloom2_tex[1]);
         glDrawArrays(GL_TRIANGLES, 0, 6);
 
         p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom2_fbo[1]);
-        p_glUniform2f(s_loc_bblur_step, 2.05f / (float)s_bloom2_w, 0.0f);
+        p_glUniform2f(s_sh.bblur_step, 2.05f / (float)s_bloom2_w, 0.0f);
         glBindTexture(GL_TEXTURE_2D, s_bloom2_tex[0]);
         glDrawArrays(GL_TRIANGLES, 0, 6);
 
         p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom2_fbo[0]);
-        p_glUniform2f(s_loc_bblur_step, 0.0f, 2.05f / (float)s_bloom2_h);
+        p_glUniform2f(s_sh.bblur_step, 0.0f, 2.05f / (float)s_bloom2_h);
         glBindTexture(GL_TEXTURE_2D, s_bloom2_tex[1]);
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
+}
 
-    /* Restore main render FBO and state */
-    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
-    glViewport(0, 0, s_fb_w, s_fb_h);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    apply_base_scissor();
+/* ================= Clear / Motion-Trail Helper ================= */
+
+static void apply_clear_or_trail(uint32_t rend, uint32_t cm, bool clear_white,
+                                 const InterpRenderFx *fx, float dt_ticks,
+                                 float *out_cr, float *out_cg, float *out_cb) {
+    float cr = 0.0f, cg = 0.0f, cb = 0.0f;
+    if (s_clear_override && cm == 1u && !clear_white) {
+        cr = s_clear_ovr_r; cg = s_clear_ovr_g; cb = s_clear_ovr_b;
+        glClearColor(cr, cg, cb, 1.0f);
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else if (cm == 1u) {
+        if (clear_white) { cr = cg = cb = 1.0f; }
+        glClearColor(cr, cg, cb, 1.0f);
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else if (cm == 2u || cm == 3u) {
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        float alpha_tick = 2.0f / 15.0f;
+        if (cm == 2u) {
+            uint32_t tbl = mem_r32(rend + 0x268u);
+            if (tbl) {
+                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0FFFu) * 2u);
+                float a = (float)(15u - ((mapped >> 8) & 0xFu)) / 15.0f;
+                if (a >= 0.05f) alpha_tick = a;
+            }
+        } else {
+            uint32_t tbl = mem_r32(rend + 0x26Cu);
+            if (tbl) {
+                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0000u) * 2u);
+                float a = (float)((mapped >> 8) & 0xFu) / 15.0f;
+                if (a >= 0.05f) alpha_tick = a;
+            }
+        }
+        float alpha_sub = (dt_ticks == 1.0f) ? alpha_tick : (1.0f - powf(1.0f - alpha_tick, dt_ticks));
+        cr = cg = cb = (cm == 3u) ? 1.0f : 0.0f;
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        Gpu2DVert q[4] = {
+            { s_proj_l, s_proj_t, cr, cg, cb, alpha_sub, 0, 0, 0 },
+            { s_proj_r, s_proj_t, cr, cg, cb, alpha_sub, 0, 0, 0 },
+            { s_proj_r, s_proj_b, cr, cg, cb, alpha_sub, 0, 0, 0 },
+            { s_proj_l, s_proj_b, cr, cg, cb, alpha_sub, 0, 0, 0 }
+        };
+        u2d_push_tri(q[0], q[1], q[2]);
+        u2d_push_tri(q[0], q[2], q[3]);
+        u2d_flush();
+    } else if (cm == 4u) {
+        if (clear_white) { cr = cg = cb = 1.0f; }
+        else if (fx->bg_pulse_active) { cr = fx->bg_pulse_r; cg = fx->bg_pulse_g; cb = fx->bg_pulse_b; }
+        glClearColor(cr, cg, cb, 1.0f);
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else if (cm == 5u) {
+        if (clear_white) { cr = cg = cb = 1.0f; }
+        else { unpack_4k(mem_r32(rend + 0x290u), &cr, &cg, &cb); }
+        glClearColor(cr, cg, cb, 1.0f);
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    } else {
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+    }
+    *out_cr = cr; *out_cg = cg; *out_cb = cb;
 }
 
 /* Step authoritative clear-mode-4 BG pulse & post-fade counters (mirrors scene3d.c) */
@@ -1664,9 +1743,6 @@ static InterpRenderFx step_authoritative_render_fx(uint32_t rend) {
     if (fade_mode >= 1u && fade_mode <= 4u) {
         uint32_t fade_val = mem_r32(rend + 0x2A0u) & 0xFu;
         bool     is_white = (fade_mode == 1u || fade_mode == 2u);
-        /* Match scene3d.c rend_apply_post_fade exactly:
-         * 1=to white (level=step), 2=from white (level=15-step),
-         * 3=from black (level=step), 4=to black (level=15-step) */
         uint32_t level = (fade_mode == 2u || fade_mode == 4u) ? (15u - fade_val) : fade_val;
         uint32_t tbl   = mem_r32(rend + (is_white ? 0x26Cu : 0x268u));
         float alpha = 0.0f;
@@ -1696,6 +1772,8 @@ static InterpRenderFx step_authoritative_render_fx(uint32_t rend) {
     return fx;
 }
 
+/* ================= Main Frame Render Entry (`0x1006F980`) ================= */
+
 bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     if (!s_ready) return false;
     (void)cpu;
@@ -1704,7 +1782,7 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     if (!g_interp_subframe) {
         fx = step_authoritative_render_fx(rend);
 
-        /* In interactive high-FPS mode, defer the actual GL draw to interp_render_frame()
+        /* In interactive high-FPS mode, defer actual GPU rendering to interp_render_frame()
          * so we never waste a GPU pass or double-darken Clear Mode 2/3 motion trails! */
         if (interp_is_active()) {
             s_clear_override = false;
@@ -1717,7 +1795,6 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
         interp_get_subframe_fx(&fx);
     }
 
-    /* Frame-rate-independent dt_ticks for Clear Mode 2/3 motion trails */
     uint64_t now_us = rt_now_us();
     float dt_ticks = 1.0f;
     if (g_interp_subframe && s_last_gl_render_us > 0 && now_us > s_last_gl_render_us) {
@@ -1728,466 +1805,128 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     }
     s_last_gl_render_us = now_us;
 
+    uint32_t cm          = mem_r32(rend + 0x2A4u);
+    bool     clear_white = (mem_r8(rend + 0x299u) != 0);
+    uint32_t lut_black   = mem_r32(rend + 0x268u);
+
+    s_frame_fx        = fx;
+    s_frame_lut_black = lut_black;
+    s_frame_bloom_w1  = 0.0f;
+    s_frame_bloom_w2  = 0.0f;
+
+    /* ---- Retro 176x208 GPU FBO Mode (Vanilla / --software / F5) ---- */
+    if (!g_cfg.hd_renderer) {
+        ring2d_advance();
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_retro);
+        s_cur_vp_x = 0; s_cur_vp_y = 0; s_cur_vp_w = SCREEN_W; s_cur_vp_h = SCREEN_H;
+        glViewport(0, 0, SCREEN_W, SCREEN_H);
+        glDisable(GL_SCISSOR_TEST);
+#ifndef SNAKES_GLES3
+        glDisable(GL_MULTISAMPLE);
+#endif
+        float saved_l = s_proj_l, saved_r = s_proj_r, saved_t = s_proj_t, saved_b = s_proj_b;
+        s_proj_l = 0.0f; s_proj_r = (float)SCREEN_W;
+        s_proj_t = 0.0f; s_proj_b = (float)SCREEN_H;
+
+        float cr, cg, cb;
+        apply_clear_or_trail(rend, cm, clear_white, &fx, dt_ticks, &cr, &cg, &cb);
+        draw_2d_cmd_list(g_gpu3d.bg_cmds, g_gpu3d.bg_cmds_cnt, lut_black, false);
+        render_3d_scene_gpu(cr, cg, cb, true);
+        draw_2d_cmd_list(g_gpu3d.fg_cmds, g_gpu3d.fg_cmds_cnt, lut_black, false);
+        draw_fade_quad(&fx);
+
+        s_proj_l = saved_l; s_proj_r = saved_r; s_proj_t = saved_t; s_proj_b = saved_b;
+        p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+        s_frame_is_retro = true;
+        s_frame_uses_fbo = true;
+        s_has_valid_gl_frame = true;
+        g_rt.gl_frame_ready = true;
+        s_clear_override = false;
+        if (!g_interp_subframe) {
+            g_rt.frame_count++;
+            g_rt.frame_dirty = true;
+        }
+        return true;
+    }
+
+    /* ---- Native HD GPU Mode ---- */
+    s_frame_is_retro = false;
     if (sanitize_msaa_req(g_cfg.msaa_samples) != s_requested_msaa) {
         create_fbos(s_fb_w, s_fb_h);
     }
 
-    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
-    glViewport(0, 0, s_fb_w, s_fb_h);
-    glDisable(GL_CULL_FACE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-#ifndef SNAKES_GLES3
-    if (s_msaa_samples >= 2) glEnable(GL_MULTISAMPLE);
-    else glDisable(GL_MULTISAMPLE);
-#endif
-    glDisable(GL_SCISSOR_TEST);
+    bool need_3d_fbo = g_gpu3d.has_3d || (cm == 2u) || (cm == 3u) || (cm == 0u);
+    s_frame_uses_fbo = need_3d_fbo;
 
-    s_batch_cnt = 0;
-
-    static const float kFullscreenVerts[24] = {
-        0.0f, 0.0f, 0.0f, 1.0f,
-        1.0f, 0.0f, 1.0f, 1.0f,
-        1.0f, 1.0f, 1.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 1.0f,
-        1.0f, 1.0f, 1.0f, 0.0f,
-        0.0f, 1.0f, 0.0f, 0.0f,
-    };
-
-    /* 1. Clear / Motion Trail + Smooth HD Horizon Fog Target Color */
-    uint32_t cm = mem_r32(rend + 0x2A4u);
-    bool clear_white = (mem_r8(rend + 0x299u) != 0);
-    s_fog_r = 0.0f; s_fog_g = 0.0f; s_fog_b = 0.0f;
-    s_fog_active = g_cfg.hd_fog ? 1.0f : 0.0f;
-    float base_far = (float)(int32_t)mem_r32(rend + 0x160u) / 4096.0f;
-    if (base_far < 2.0f) base_far = 9.125f;
-    s_fog_std_start = base_far * 0.34f; /* ~3.10: foreground & snake 100% vivid */
-    s_fog_std_end   = base_far * 0.90f; /* ~8.21: 100% faded strictly before iFarZ (9.125) & 1.375x clip */
-    s_fog_em_start  = base_far * 0.52f; /* ~4.75: pickups & glowing tiles stay vivid through mid-field */
-    s_fog_em_end    = base_far * 0.94f; /* ~8.58: glowing objects dissolve seamlessly to black before clip */
-
-    uint32_t list_head = mem_r32(rend + 0x240u);
-
-    if (s_clear_override && cm == 1u && !clear_white) {
-        s_fog_r = s_clear_ovr_r; s_fog_g = s_clear_ovr_g; s_fog_b = s_clear_ovr_b;
-        glClearColor(s_clear_ovr_r, s_clear_ovr_g, s_clear_ovr_b, 1.0f);
-        glDepthMask(GL_TRUE);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    } else if (cm == 1u) {
-        if (clear_white) {
-            s_fog_r = 1.0f; s_fog_g = 1.0f; s_fog_b = 1.0f;
-            glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-        } else {
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    if (!need_3d_fbo) {
+        /* Pure 2D menu/splash frame: compute clear color and draw directly in present() (0 FBO binds!) */
+        float cr = 0.0f, cg = 0.0f, cb = 0.0f;
+        if (s_clear_override && cm == 1u && !clear_white) {
+            cr = s_clear_ovr_r; cg = s_clear_ovr_g; cb = s_clear_ovr_b;
+        } else if (clear_white) {
+            cr = cg = cb = 1.0f;
+        } else if (cm == 4u && fx.bg_pulse_active) {
+            cr = fx.bg_pulse_r; cg = fx.bg_pulse_g; cb = fx.bg_pulse_b;
+        } else if (cm == 5u) {
+            unpack_4k(mem_r32(rend + 0x290u), &cr, &cg, &cb);
         }
-        glDepthMask(GL_TRUE);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    } else if (cm == 2u || cm == 3u) {
-        glDepthMask(GL_TRUE);
-        glClear(GL_DEPTH_BUFFER_BIT);
-        float alpha_tick = 2.0f / 15.0f;
-        if (cm == 2u) {
-            uint32_t tbl = mem_r32(rend + 0x268u);
-            if (tbl) {
-                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0FFFu) * 2u);
-                float a = (float)(15u - ((mapped >> 8) & 0xFu)) / 15.0f;
-                if (a >= 0.05f) alpha_tick = a;
-            }
-        } else {
-            uint32_t tbl = mem_r32(rend + 0x26Cu);
-            if (tbl) {
-                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0000u) * 2u);
-                float a = (float)((mapped >> 8) & 0xFu) / 15.0f;
-                if (a >= 0.05f) alpha_tick = a;
-            }
-        }
-        float alpha_sub = (dt_ticks == 1.0f) ? alpha_tick : (1.0f - powf(1.0f - alpha_tick, dt_ticks));
-        float c = (cm == 3u) ? 1.0f : 0.0f;
-        s_fog_r = c; s_fog_g = c; s_fog_b = c;
-        ColorVert q[4] = {
-            { s_proj_l, s_proj_t, 0, c, c, c, alpha_sub, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-            { s_proj_r, s_proj_t, 0, c, c, c, alpha_sub, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-            { s_proj_r, s_proj_b, 0, c, c, c, alpha_sub, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-            { s_proj_l, s_proj_b, 0, c, c, c, alpha_sub, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        };
-        batch_tri(q[0], q[1], q[2], false);
-        batch_tri(q[0], q[2], q[3], false);
-        batch_flush();
-    } else if (cm == 4u) {
-        if (clear_white) {
-            s_fog_r = 1.0f; s_fog_g = 1.0f; s_fog_b = 1.0f;
-            glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-        } else if (fx.bg_pulse_active) {
-            s_fog_r = fx.bg_pulse_r; s_fog_g = fx.bg_pulse_g; s_fog_b = fx.bg_pulse_b;
-            glClearColor(fx.bg_pulse_r, fx.bg_pulse_g, fx.bg_pulse_b, 1.0f);
-        } else {
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        }
-        glDepthMask(GL_TRUE);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    } else if (cm == 5u) {
-        if (clear_white) {
-            s_fog_r = 1.0f; s_fog_g = 1.0f; s_fog_b = 1.0f;
-            glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-        } else {
-            float br, bg, bb;
-            unpack_4k(mem_r32(rend + 0x290u), &br, &bg, &bb);
-            s_fog_r = br; s_fog_g = bg; s_fog_b = bb;
-            glClearColor(br, bg, bb, 1.0f);
-        }
-        glDepthMask(GL_TRUE);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        s_frame_clear_r = cr; s_frame_clear_g = cg; s_frame_clear_b = cb;
     } else {
-        glDepthMask(GL_TRUE);
-        glClear(GL_DEPTH_BUFFER_BIT);
-    }
-
-    apply_base_scissor();
-
-    bool bloom_eligible = (g_cfg.hd_bloom && !clear_white && cm != 3u &&
-                           s_prog_bloom_extract != 0 && s_prog_bloom_blur != 0 &&
-                           s_bloom_fbo[0] != 0 && s_bloom_fbo[1] != 0 &&
-                           s_bloom_w > 0 && s_bloom_h > 0);
-    bool bloom_captured = false;
-    int  prim_3d_count  = 0;
-
-    /* 2. Stream all display-list packets directly to GPU batches */
-    int32_t z_bias = (int32_t)mem_r32(rend + 0x250u);
-    uint32_t list  = list_head;
-    uint16_t text_buf[256];
-
-    while (list) {
-        uint32_t pkt = mem_r32(list);
-        if (!pkt) break;
-        list += 4;
-
-        uint32_t op  = mem_r32(pkt + 4) - 0x70000001u;
-        uint32_t pay = pkt + 8;
-
-        /* Snapshot 3D neon scene for bloom right before post-3D 2D HUD / text / sprites */
-        bool is_post_3d_hud = (op == 26u || op == 27u) ||
-                              (op <= 24u && (mem_r32(pay + 0x10u) & 0x20000000u) == 0u);
-        if (bloom_eligible && !bloom_captured && prim_3d_count >= 12 && is_post_3d_hud) {
-            capture_3d_bloom(kFullscreenVerts);
-            bloom_captured = true;
+        /* Render 3D scene (+ any z>0 background 2D) into MSAA FBO, then resolve ONCE + bloom */
+        if (g_gpu3d.bg_cmds_cnt > 0 || cm == 2u || cm == 3u) {
+            ring2d_advance();
         }
-
-        switch (op) {
-            case 0: case 2: case 16: {
-                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
-                bool is_3d = false;
-                ColorVert v0 = read_vert(pay,      r, g, b, 1.0f, false, false, 0, &is_3d, NULL);
-                ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, 0, NULL,   NULL);
-                batch_line(&v0, &v1, (op == 16) ? 0.90f : 1.00f, false, is_3d);
-                if (is_3d) prim_3d_count++;
-                break;
-            }
-            case 5: {
-                bool is_3d = false;
-                ColorVert v0 = read_vert(pay,      0, 0, 0, 1.0f, true, false, 0, &is_3d, NULL);
-                ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, false, 0, NULL,   NULL);
-                batch_line(&v0, &v1, 1.00f, false, is_3d);
-                if (is_3d) prim_3d_count++;
-                break;
-            }
-            case 8: case 15: {
-                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
-                int32_t zb = (op == 15) ? z_bias : 0;
-                bool is_3d = false;
-                ColorVert v0 = read_vert(pay,      r, g, b, 1.0f, false, false, zb, &is_3d, NULL);
-                ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, zb, NULL,   NULL);
-                batch_line(&v0, &v1, 1.00f, true, is_3d || true);
-                prim_3d_count++;
-                break;
-            }
-            case 11: {
-                ColorVert v0 = read_vert(pay,      0, 0, 0, 1.0f, true, false, 0, NULL, NULL);
-                ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, false, 0, NULL, NULL);
-                batch_line(&v0, &v1, 1.00f, true, true);
-                prim_3d_count++;
-                break;
-            }
-            case 1: case 3: case 9: {
-                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
-                bool depth = (op == 9);
-                bool is_3d = false;
-                uint32_t mat = 0u;
-                ColorVert v0 = read_vert(pay,      r, g, b, 1.0f, false, false, 0, &is_3d, &mat);
-                ColorVert v1 = read_vert(pay + 20, r, g, b, 1.0f, false, false, 0, NULL,   NULL);
-                ColorVert v2 = read_vert(pay + 40, r, g, b, 1.0f, false, false, 0, NULL,   NULL);
-                if (g_cfg.hd_shaders && is_3d && mat == 3u) {
-                    apply_preshaded_tri_sheen(&v0, &v1, &v2);
-                }
-                batch_tri(v0, v1, v2, depth);
-                if (depth || is_3d) prim_3d_count++;
-                break;
-            }
-            case 6: case 12: case 13: {
-                bool alpha = (op == 13);
-                bool depth = (op != 6);
-                bool is_3d = false;
-                uint32_t mat = 0u;
-                ColorVert v0 = read_vert(pay,      0, 0, 0, 1.0f, true, alpha, 0, &is_3d, &mat);
-                ColorVert v1 = read_vert(pay + 20, 0, 0, 0, 1.0f, true, alpha, 0, NULL,   NULL);
-                ColorVert v2 = read_vert(pay + 40, 0, 0, 0, 1.0f, true, alpha, 0, NULL,   NULL);
-                if (g_cfg.hd_shaders && is_3d && mat == 3u) {
-                    apply_preshaded_tri_sheen(&v0, &v1, &v2);
-                }
-                batch_tri(v0, v1, v2, depth);
-                if (depth || is_3d) prim_3d_count++;
-                break;
-            }
-            case 14: {
-                ColorVert v0 = read_vert(pay, 0, 0, 0, 1.0f, true, false, 0, NULL, NULL);
-                if (g_cfg.hd_shaders) {
-                    float rad = 2.35f;
-                    ColorVert q0 = { v0.x - rad, v0.y - rad, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind, -1.0f, -1.0f, 5.0f };
-                    ColorVert q1 = { v0.x + rad, v0.y - rad, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind,  1.0f, -1.0f, 5.0f };
-                    ColorVert q2 = { v0.x + rad, v0.y + rad, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind,  1.0f,  1.0f, 5.0f };
-                    ColorVert q3 = { v0.x - rad, v0.y + rad, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind, -1.0f,  1.0f, 5.0f };
-                    batch_tri(q0, q1, q2, false);
-                    batch_tri(q0, q2, q3, false);
-                } else {
-                    ColorVert q0 = { v0.x - 1.5f, v0.y - 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind, 0.0f, 0.0f, 0.0f };
-                    ColorVert q1 = { v0.x + 1.5f, v0.y - 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind, 0.0f, 0.0f, 0.0f };
-                    ColorVert q2 = { v0.x + 1.5f, v0.y + 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind, 0.0f, 0.0f, 0.0f };
-                    ColorVert q3 = { v0.x - 1.5f, v0.y + 1.5f, v0.z, v0.r, v0.g, v0.b, 1.0f, v0.fog_w, v0.fog_kind, 0.0f, 0.0f, 0.0f };
-                    batch_tri(q0, q1, q2, true);
-                    batch_tri(q0, q2, q3, true);
-                }
-                prim_3d_count++;
-                break;
-            }
-            case 17: {
-                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
-                ColorVert v[4];
-                bool is_3d = false;
-                uint32_t mat = 0u;
-                for (int k = 0; k < 4; k++) {
-                    v[k] = read_vert(pay + (uint32_t)k * 20u, r, g, b, 1.0f, false, false, 0,
-                                     k == 0 ? &is_3d : NULL, k == 0 ? &mat : NULL);
-                }
-                if (g_cfg.hd_shaders && is_3d && mat == 1u) {
-                    static const float q_u[4] = { -1.0f,  1.0f, 1.0f, -1.0f };
-                    static const float q_v[4] = { -1.0f, -1.0f, 1.0f,  1.0f };
-                    for (int k = 0; k < 4; k++) {
-                        v[k].fx_u = q_u[k];
-                        v[k].fx_v = q_v[k];
-                        v[k].fx_mat = 1.0f;
-                    }
-                }
-                batch_tri(v[0], v[1], v[2], false);
-                batch_tri(v[0], v[2], v[3], false);
-                if (is_3d) prim_3d_count++;
-                break;
-            }
-            case 21: {
-                float r, g, b; unpack_4k(mem_r32(pay + 0x0C), &r, &g, &b);
-                ColorVert v[6];
-                bool is_3d = false;
-                uint32_t mat = 0u;
-                for (int k = 0; k < 6; k++) {
-                    v[k] = read_vert(pay + (uint32_t)k * 20u, r, g, b, 1.0f, false, false, 0,
-                                     k == 0 ? &is_3d : NULL, k == 0 ? &mat : NULL);
-                }
-                if (g_cfg.hd_shaders && is_3d && mat == 1u) {
-                    ColorVert vc = v[0];
-                    vc.x = vc.y = vc.z = vc.fog_w = 0.0f;
-                    for (int k = 0; k < 6; k++) {
-                        vc.x += v[k].x; vc.y += v[k].y; vc.z += v[k].z; vc.fog_w += v[k].fog_w;
-                        v[k].fx_u = 1.0f;
-                        v[k].fx_v = (k == 0 || k == 5) ? -0.6f : ((k == 2 || k == 3) ? 0.6f : 0.0f);
-                        v[k].fx_mat = 2.0f;
-                    }
-                    vc.x /= 6.0f; vc.y /= 6.0f; vc.z /= 6.0f; vc.fog_w /= 6.0f;
-                    vc.fx_u = 0.0f; vc.fx_v = 0.0f; vc.fx_mat = 2.0f;
-                    for (int k = 0; k < 6; k++) {
-                        batch_tri(vc, v[k], v[(k + 1) % 6], false);
-                    }
-                } else if (g_cfg.hd_shaders && !is_3d && (r + g + b >= 0.04f)) {
-                    float ymin = v[0].y, ymax = v[0].y;
-                    ColorVert vc = v[0];
-                    vc.x = vc.y = vc.z = 0.0f;
-                    for (int k = 0; k < 6; k++) {
-                        if (v[k].y < ymin) ymin = v[k].y;
-                        if (v[k].y > ymax) ymax = v[k].y;
-                        vc.x += v[k].x; vc.y += v[k].y; vc.z += v[k].z;
-                    }
-                    vc.x /= 6.0f; vc.y /= 6.0f; vc.z /= 6.0f;
-                    float inv_span = (ymax - ymin > 1.0f) ? (1.0f / (ymax - ymin)) : 0.0f;
-                    vc.fx_u = 0.0f;
-                    vc.fx_v = (vc.y - ymin) * inv_span;
-                    vc.fx_mat = 6.0f;
-                    for (int k = 0; k < 6; k++) {
-                        v[k].fx_u = 1.0f;
-                        v[k].fx_v = (v[k].y - ymin) * inv_span;
-                        v[k].fx_mat = 6.0f;
-                    }
-                    for (int k = 0; k < 6; k++) {
-                        batch_tri(vc, v[k], v[(k + 1) % 6], false);
-                    }
-                } else {
-                    for (int k = 1; k < 5; k++) batch_tri(v[0], v[k], v[k + 1], false);
-                }
-                if (is_3d) prim_3d_count++;
-                break;
-            }
-            case 26: {
-                uint32_t slen = mem_r32(pay + 0x20);
-                if (slen == 0 || slen > 256) break;
-                batch_flush();
-                int32_t box_x  = (int32_t)mem_r32(pay + 0x00);
-                int32_t box_w  = (int32_t)mem_r32(pay + 0x04);
-                int32_t scroll = (int32_t)mem_r32(pay + 0x08);
-                int32_t box_y  = (int32_t)mem_r32(pay + 0x0C);
-                int32_t box_h  = (int32_t)mem_r32(pay + 0x10);
-                int32_t fid    = (int32_t)mem_r32(pay + 0x14);
-                int     style  = (fid == 1) ? 1 : ((fid == 2) ? 2 : 0);
-                int     align  = (int)mem_r32(pay + 0x18);
-                float   tr, tg, tb;
-                unpack_4k(mem_r32(pay + 0x1C), &tr, &tg, &tb);
-                for (uint32_t i = 0; i < slen; i++) {
-                    text_buf[i] = mem_r16(pay + 0x24 + i * 2u);
-                }
-                draw_text_prim(text_buf, (int)slen, style, align,
-                               (float)box_x, (float)box_w, (float)box_y, (float)box_h,
-                               (float)scroll, tr, tg, tb);
-                break;
-            }
-            case 27: {
-                uint32_t spr = mem_r32(pay + 0x1C);
-                if (!spr || mem_r8(spr + 0x2C) == 0) break;
-                int32_t  cmd_x    = (int32_t)mem_r32(pay + 0x00);
-                int32_t  cmd_y    = (int32_t)mem_r32(pay + 0x04);
-                int32_t  crop_fp  = (int32_t)mem_r32(pay + 0x08);
-                uint16_t tint_val = mem_r16(pay + 0x0C);
-                uint32_t alpha_lv = mem_r32(pay + 0x10) & 0xFu;
-                int32_t  req_frm  = (int32_t)mem_r32(pay + 0x14);
-                uint8_t  flags    = mem_r8(pay + 0x18);
-
-                int32_t  hot_x    = (int32_t)mem_r32(spr + 0x04);
-                int32_t  hot_y    = (int32_t)mem_r32(spr + 0x08);
-                uint32_t frms_arr = mem_r32(spr + 0x0C);
-                int32_t  num_frms = (int32_t)mem_r32(spr + 0x18);
-                int32_t  w        = (int32_t)mem_r32(spr + 0x1C);
-                int32_t  h        = (int32_t)mem_r32(spr + 0x20);
-                uint8_t  has_mask = mem_r8(spr + 0x24);
-                int32_t  def_frm  = (int32_t)mem_r32(spr + 0x28);
-                int32_t  scale    = (int32_t)mem_r32(spr + 0x30) + 1;
-                if (!frms_arr || num_frms <= 0 || w <= 0 || h <= 0) break;
-
-                int frame = (flags & 0x02u) ? req_frm : def_frm;
-                while (frame < 0) frame += num_frms;
-                while (frame >= num_frms) frame -= num_frms;
-
-                uint32_t pix_addr = mem_r32(frms_arr + (uint32_t)frame * 4u);
-                GLuint tex = get_sprite_texture(pix_addr, w, h, has_mask);
-                if (!tex) break;
-
-                float u_max = 1.0f, draw_w = (float)w;
-                if (flags & 0x20u) {
-                    float frac = (float)crop_fp / 4096.0f;
-                    if (frac < 0.0f) frac = 0.0f;
-                    if (frac > 1.0f) frac = 1.0f;
-                    draw_w = (float)w * frac;
-                    u_max = frac;
-                    if (draw_w <= 0.0f) break;
-                }
-
-                float dx0 = (float)(cmd_x - hot_x * scale);
-                float dy0 = (float)(cmd_y - hot_y * scale);
-                if (g_interp_subframe && (spr == g_gl_bg_spr_a || spr == g_gl_bg_spr_b)) {
-                    dx0 += g_gl_sprite_subpx_x;
-                    dy0 += g_gl_sprite_subpx_y;
-                }
-                float dx1 = dx0 + draw_w * (float)scale;
-                float dy1 = dy0 + (float)(h * scale);
-
-                float tr = 1.0f, tg = 1.0f, tb = 1.0f, ta = 1.0f;
-                int spr_mode = 0;
-                if (flags & 0x01u) {
-                    unpack_4k(tint_val, &tr, &tg, &tb);
-                    spr_mode = has_mask ? 1 : 2;
-                } else if (flags & 0x10u) {
-                    uint32_t tbl = mem_r32(rend + 0x268u);
-                    if (tbl) {
-                        uint16_t mapped = mem_r16(tbl + ((alpha_lv << 12) | 0x0FFFu) * 2u);
-                        ta = (float)((mapped >> 8) & 0xFu) / 15.0f;
-                    } else {
-                        ta = (float)(15u - alpha_lv) / 15.0f;
-                    }
-                }
-                batch_flush();
-                draw_tex_quad(tex, dx0, dy0, dx1, dy1, 0.0f, 0.0f, u_max, 1.0f,
-                              tr, tg, tb, ta, spr_mode);
-                break;
-            }
-            default:
-                break;
-        }
-    }
-    batch_flush();
-
-    /* Capture bloom at end of 3D pass if the frame had 3D geometry with no trailing 2D HUD */
-    if (bloom_eligible && !bloom_captured && prim_3d_count >= 12) {
-        capture_3d_bloom(kFullscreenVerts);
-        bloom_captured = true;
-    }
-
-    /* 3. Fade post-process */
-    if (fx.fade_active && fx.fade_alpha > 0.001f) {
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_msaa);
+        s_cur_vp_x = 0; s_cur_vp_y = 0; s_cur_vp_w = s_fb_w; s_cur_vp_h = s_fb_h;
+        glViewport(0, 0, s_fb_w, s_fb_h);
+        update_projection_for(s_fb_w, s_fb_h);
         glDisable(GL_SCISSOR_TEST);
-        float c = fx.fade_white ? 1.0f : 0.0f;
-        ColorVert q[4] = {
-            { s_proj_l, s_proj_t, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-            { s_proj_r, s_proj_t, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-            { s_proj_r, s_proj_b, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-            { s_proj_l, s_proj_b, 0, c, c, c, fx.fade_alpha, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        };
-        batch_tri(q[0], q[1], q[2], false);
-        batch_tri(q[0], q[2], q[3], false);
-        batch_flush();
-    }
+#ifndef SNAKES_GLES3
+        if (s_msaa_samples >= 2) glEnable(GL_MULTISAMPLE);
+        else glDisable(GL_MULTISAMPLE);
+#endif
+        float cr, cg, cb;
+        apply_clear_or_trail(rend, cm, clear_white, &fx, dt_ticks, &cr, &cg, &cb);
+        s_frame_clear_r = cr; s_frame_clear_g = cg; s_frame_clear_b = cb;
 
-    /* 4. Resolve draw FBO -> texture FBO + dual-scale Screen-Blended 3D Neon Bloom */
-    glDisable(GL_SCISSOR_TEST);
-    if (s_fbo_msaa != s_fbo_resolve) {
-        p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_msaa);
-        p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fbo_resolve);
-        p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, s_fb_w, s_fb_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    }
-
-    if (bloom_captured) {
-        float fade_atten = fx.fade_active ? (1.0f - fx.fade_alpha) : 1.0f;
-        float int1 = (g_cfg.hd_shaders ? 0.36f : 0.44f) * fade_atten;
-        float int2 = (g_cfg.hd_shaders && s_bloom2_tex[0]) ? (0.30f * fade_atten) : 0.0f;
-        if (int1 > 0.01f || int2 > 0.01f) {
-            p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_resolve);
-            glViewport(0, 0, s_fb_w, s_fb_h);
-            glDisable(GL_SCISSOR_TEST);
-            glDisable(GL_DEPTH_TEST);
-            glDepthMask(GL_FALSE);
-            glEnable(GL_BLEND);
-            /* Screen blend prevents overlapping neon glows from clipping to flat white */
-            glBlendFunc(GL_ONE_MINUS_DST_COLOR, GL_ONE);
-            float old_l = s_proj_l, old_r = s_proj_r, old_t = s_proj_t, old_b = s_proj_b;
-            s_proj_l = 0.0f; s_proj_r = 1.0f;
-            s_proj_t = 0.0f; s_proj_b = 1.0f;
-            if (int1 > 0.01f) {
-                draw_tex_quad(s_bloom_tex[0], 0.0f, 0.0f, 1.0f, 1.0f,
-                              0.0f, 1.0f, 1.0f, 0.0f,
-                              1.0f, 1.0f, 1.0f, int1, 5);
-            }
-            if (int2 > 0.01f) {
-                draw_tex_quad(s_bloom2_tex[0], 0.0f, 0.0f, 1.0f, 1.0f,
-                              0.0f, 1.0f, 1.0f, 0.0f,
-                              1.0f, 1.0f, 1.0f, int2, 5);
-            }
-            s_proj_l = old_l; s_proj_r = old_r; s_proj_t = old_t; s_proj_b = old_b;
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        apply_base_scissor_cur(true);
+        if (g_gpu3d.bg_cmds_cnt > 0) {
+            draw_2d_cmd_list(g_gpu3d.bg_cmds, g_gpu3d.bg_cmds_cnt, lut_black, true);
         }
+        render_3d_scene_gpu(cr, cg, cb, false);
+
+        /* Single MSAA resolve per frame (skipped entirely on 0x MSAA zero-copy FBO!) */
+        if (s_fbo_msaa != s_fbo_resolve) {
+            glDisable(GL_SCISSOR_TEST);
+            p_glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fbo_msaa);
+            p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fbo_resolve);
+            p_glBlitFramebuffer(0, 0, s_fb_w, s_fb_h, 0, 0, s_fb_w, s_fb_h,
+                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#ifdef SNAKES_GLES3
+            if (cm != 0u && cm != 2u && cm != 3u) {
+                static const GLenum kInvMsaa[2] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT };
+                glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 2, kInvMsaa);
+            }
+#endif
+        } else {
+#ifdef SNAKES_GLES3
+            static const GLenum kInvDepth[1] = { GL_DEPTH_ATTACHMENT };
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, kInvDepth);
+#endif
+        }
+
+        /* Dual-scale 3D neon bloom (purely on 3D geometry, never blurs 2D HUD) */
+        bool bloom_eligible = g_cfg.hd_bloom && g_gpu3d.has_3d && !clear_white && cm != 3u &&
+                              s_sh.prog_bloom_extract && s_sh.prog_bloom_blur &&
+                              s_bloom_fbo[0] && s_bloom_fbo[1] && s_bloom_w > 0 && s_bloom_h > 0;
+        if (bloom_eligible) {
+            run_bloom_passes();
+            s_frame_bloom_w1 = g_cfg.hd_shaders ? 0.36f : 0.44f;
+            s_frame_bloom_w2 = (g_cfg.hd_shaders && s_bloom2_tex[0]) ? 0.30f : 0.0f;
+        }
+        p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
-    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     if (!s_checked_err) {
         GLenum err = glGetError();
@@ -2205,22 +1944,90 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
     return true;
 }
 
-/* ================= Optional Compact FPS / Frame-Time HUD ================= */
-static void draw_fps_overlay(int dst_w, int dst_h) {
-    uint64_t now_ns = SDL_GetTicksNS();
-    if (s_fps_last_ns != 0 && now_ns > s_fps_last_ns) {
-        float dt_ms = (float)(now_ns - s_fps_last_ns) / 1000000.0f;
-        if (dt_ms >= 0.5f && dt_ms <= 250.0f) {
-            s_fps_dt_ms = s_fps_dt_ms * 0.90f + dt_ms * 0.10f;
+/* ================= Composite Helper (Present to Target FBO) ================= */
+
+static void composite_hd_to_bound_fbo(int vp_x, int vp_y_gl, int vp_w, int vp_h) {
+    ring2d_advance();
+    s_cur_vp_x = vp_x; s_cur_vp_y = vp_y_gl; s_cur_vp_w = vp_w; s_cur_vp_h = vp_h;
+    glViewport(vp_x, vp_y_gl, vp_w, vp_h);
+    update_projection_for(vp_w, vp_h);
+
+    if (s_frame_uses_fbo) {
+        /* Fused Scene + Bloom1 + Bloom2 screen-blend present in 1 fullscreen pass */
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_BLEND);
+
+        p_glUseProgram(s_sh.prog_present);
+        p_glUniform1i(s_sh.pres_scene_sam, 0);
+        p_glUniform1i(s_sh.pres_bloom1_sam, 1);
+        p_glUniform1i(s_sh.pres_bloom2_sam, 2);
+        p_glUniform2f(s_sh.pres_bloom_weights, s_frame_bloom_w1, s_frame_bloom_w2);
+
+        p_glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
+        p_glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, s_bloom_tex[0] ? s_bloom_tex[0] : s_tex_resolve);
+        p_glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, s_bloom2_tex[0] ? s_bloom2_tex[0] : s_tex_resolve);
+        p_glActiveTexture(GL_TEXTURE0);
+
+        p_glBindVertexArray(s_vao_fs);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+
+        /* Foreground 2D HUD / menus / text / sprites directly on target */
+        if (g_gpu3d.fg_cmds_cnt > 0) {
+            apply_base_scissor_cur(true);
+            draw_2d_cmd_list(g_gpu3d.fg_cmds, g_gpu3d.fg_cmds_cnt, s_frame_lut_black, true);
+        }
+    } else {
+        /* Pure 2D menu / splash frame: direct clear + BG + FG 2D */
+        if (s_frame_clear_r > 0.001f || s_frame_clear_g > 0.001f || s_frame_clear_b > 0.001f) {
+            apply_base_scissor_cur(true);
+            glClearColor(s_frame_clear_r, s_frame_clear_g, s_frame_clear_b, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        apply_base_scissor_cur(true);
+        if (g_gpu3d.bg_cmds_cnt > 0) {
+            draw_2d_cmd_list(g_gpu3d.bg_cmds, g_gpu3d.bg_cmds_cnt, s_frame_lut_black, true);
+        }
+        if (g_gpu3d.fg_cmds_cnt > 0) {
+            draw_2d_cmd_list(g_gpu3d.fg_cmds, g_gpu3d.fg_cmds_cnt, s_frame_lut_black, true);
         }
     }
-    s_fps_last_ns = now_ns;
 
-    if (s_fps_label[0] == '\0' || now_ns - s_fps_update_ns >= 250000000ull) {
-        s_fps_update_ns = now_ns;
-        float fps = (s_fps_dt_ms > 0.05f) ? (1000.0f / s_fps_dt_ms) : 0.0f;
-        snprintf(s_fps_label, sizeof(s_fps_label), "%d FPS  %.1fms",
-                 (int)(fps + 0.5f), (double)s_fps_dt_ms);
+    draw_fade_quad(&s_frame_fx);
+}
+
+/* ================= Optional Compact FPS / Frame-Time HUD ================= */
+
+static void draw_fps_overlay(int dst_x, int dst_y_gl, int dst_w, int dst_h) {
+    uint64_t now_ns = SDL_GetTicksNS();
+    if (s_fps_win_start_ns == 0) {
+        s_fps_win_start_ns = now_ns;
+        s_fps_win_frames   = 0;
+    }
+    s_fps_win_frames++;
+
+    uint64_t dt_ns = (now_ns > s_fps_win_start_ns) ? (now_ns - s_fps_win_start_ns) : 0ull;
+    if (s_fps_label[0] == '\0' || dt_ns >= 250000000ull) {
+        if (dt_ns > 0 && s_fps_win_frames > 0) {
+            double elapsed_ms = (double)dt_ns * 1e-6;
+            double fps = (double)s_fps_win_frames * 1000.0 / elapsed_ms;
+            double avg_ms = elapsed_ms / (double)s_fps_win_frames;
+            if (avg_ms < 1.0) {
+                snprintf(s_fps_label, sizeof(s_fps_label), "%d FPS  %.2fms",
+                         (int)(fps + 0.5), avg_ms);
+            } else {
+                snprintf(s_fps_label, sizeof(s_fps_label), "%d FPS  %.1fms",
+                         (int)(fps + 0.5), avg_ms);
+            }
+        } else {
+            snprintf(s_fps_label, sizeof(s_fps_label), "-- FPS");
+        }
+        s_fps_win_start_ns = now_ns;
+        s_fps_win_frames   = 0;
     }
 
     int len = (int)strlen(s_fps_label);
@@ -2228,89 +2035,66 @@ static void draw_fps_overlay(int dst_w, int dst_h) {
     uint16_t u16[32];
     for (int i = 0; i < len; i++) u16[i] = (uint16_t)(unsigned char)s_fps_label[i];
 
-    const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
-    float aspect = (float)dst_w / (float)(dst_h > 0 ? dst_h : 1);
-    if (aspect >= orig_aspect) {
-        float half_w = aspect * (float)SCREEN_H * 0.5f;
-        s_proj_l = 88.0f - half_w;
-        s_proj_r = 88.0f + half_w;
-        s_proj_t = 0.0f;
-        s_proj_b = (float)SCREEN_H;
-    } else {
-        float half_h = ((float)SCREEN_W / (aspect > 0.01f ? aspect : 0.01f)) * 0.5f;
-        s_proj_l = 0.0f;
-        s_proj_r = (float)SCREEN_W;
-        s_proj_t = 104.0f - half_h;
-        s_proj_b = 104.0f + half_h;
-    }
+    s_cur_vp_x = dst_x; s_cur_vp_y = dst_y_gl; s_cur_vp_w = dst_w; s_cur_vp_h = dst_h;
+    glViewport(dst_x, dst_y_gl, dst_w, dst_h);
+    update_projection_for(dst_w, dst_h);
 
+    bool use_hd = g_cfg.hd_renderer && g_cfg.hd_font && gl_text_is_ft_ready();
     float text_w = 0.0f;
-    if (g_cfg.hd_font && s_ft_ready) {
-        for (int i = 0; i < len; i++) text_w += ft_get_glyph(1, u16[i])->adv;
+    if (use_hd) {
+        for (int i = 0; i < len; i++) text_w += gl_text_get_glyph(1, u16[i])->adv;
     } else {
         for (int i = 0; i < len; i++) text_w += (float)font_char_advance(u16[i], 1);
     }
+
     float pill_w = text_w + 10.0f;
     float pill_h = 12.0f;
     float cx = (s_proj_l + s_proj_r) * 0.5f;
     float x0 = cx - pill_w * 0.5f;
     float x1 = cx + pill_w * 0.5f;
+
     AndroidSafeInsets fps_ins;
     android_bridge_get_safe_insets(&fps_ins);
     float bot_safe_v = (dst_h > 0) ? ((float)fps_ins.bottom * (s_proj_b - s_proj_t) / (float)dst_h) : 0.0f;
     float y1 = s_proj_b - 2.5f - bot_safe_v;
     float y0 = y1 - pill_h;
 
-    float old_fog = s_fog_active;
-    s_fog_active = 0.0f;
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    /* Semi-transparent dark pill + crisp neon border */
-    ColorVert bg[4] = {
-        { x0, y0, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x1, y0, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x1, y1, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x0, y1, 0, 0.02f, 0.05f, 0.08f, 0.74f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
+    Gpu2DVert bg[4] = {
+        { x0, y0, 0.02f, 0.05f, 0.08f, 0.74f, 0, 0, 0 },
+        { x1, y0, 0.02f, 0.05f, 0.08f, 0.74f, 0, 0, 0 },
+        { x1, y1, 0.02f, 0.05f, 0.08f, 0.74f, 0, 0, 0 },
+        { x0, y1, 0.02f, 0.05f, 0.08f, 0.74f, 0, 0, 0 }
     };
-    batch_tri(bg[0], bg[1], bg[2], false);
-    batch_tri(bg[0], bg[2], bg[3], false);
-    ColorVert bd[4] = {
-        { x0, y0, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x1, y0, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x1, y1, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x0, y1, 0, 0.15f, 0.90f, 0.78f, 0.55f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-    };
-    batch_line(&bd[0], &bd[1], 0.55f, false, false);
-    batch_line(&bd[1], &bd[2], 0.55f, false, false);
-    batch_line(&bd[2], &bd[3], 0.55f, false, false);
-    batch_line(&bd[3], &bd[0], 0.55f, false, false);
-    batch_flush();
+    u2d_push_tri(bg[0], bg[1], bg[2]);
+    u2d_push_tri(bg[0], bg[2], bg[3]);
+    u2d_push_line(x0, y0, x1, y0, 0.55f, 0.15f, 0.90f, 0.78f, 0.55f);
+    u2d_push_line(x1, y0, x1, y1, 0.55f, 0.15f, 0.90f, 0.78f, 0.55f);
+    u2d_push_line(x1, y1, x0, y1, 0.55f, 0.15f, 0.90f, 0.78f, 0.55f);
+    u2d_push_line(x0, y1, x0, y0, 0.55f, 0.15f, 0.90f, 0.78f, 0.55f);
+    u2d_flush();
 
-    draw_text_prim(u16, len, 1, 0, x0, pill_w, y0, pill_h, 0.0f, 0.52f, 1.0f, 0.86f);
-    s_fog_active = old_fog;
+    draw_text_batched(u16, len, 1, 0, x0, pill_w, y0, pill_h, 0.0f, 0.52f, 1.0f, 0.86f, true);
+    flush_all_2d();
 }
 
 /* ================= Native 2D Pixel-Space UI Primitives (Touch Controls) ================= */
-static float s_ui_saved_l, s_ui_saved_r, s_ui_saved_t, s_ui_saved_b, s_ui_saved_fog;
+static float s_ui_saved_l, s_ui_saved_r, s_ui_saved_t, s_ui_saved_b;
 static bool  s_ui_active = false;
 
 void gl_ui_begin(int win_w, int win_h) {
     if (!s_ready || win_w <= 0 || win_h <= 0) return;
-    batch_flush();
-    s_ui_saved_l   = s_proj_l;
-    s_ui_saved_r   = s_proj_r;
-    s_ui_saved_t   = s_proj_t;
-    s_ui_saved_b   = s_proj_b;
-    s_ui_saved_fog = s_fog_active;
-    s_proj_l = 0.0f;
-    s_proj_r = (float)win_w;
-    s_proj_t = 0.0f;
-    s_proj_b = (float)win_h;
-    s_fog_active = 0.0f;
+    flush_all_2d();
+    s_ui_saved_l = s_proj_l; s_ui_saved_r = s_proj_r;
+    s_ui_saved_t = s_proj_t; s_ui_saved_b = s_proj_b;
+    s_proj_l = 0.0f; s_proj_r = (float)win_w;
+    s_proj_t = 0.0f; s_proj_b = (float)win_h;
+    s_cur_vp_x = 0; s_cur_vp_y = 0; s_cur_vp_w = win_w; s_cur_vp_h = win_h;
     glViewport(0, 0, win_w, win_h);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
@@ -2322,13 +2106,10 @@ void gl_ui_begin(int win_w, int win_h) {
 
 void gl_ui_end(void) {
     if (!s_ui_active) return;
-    batch_flush();
-    s_proj_l     = s_ui_saved_l;
-    s_proj_r     = s_ui_saved_r;
-    s_proj_t     = s_ui_saved_t;
-    s_proj_b     = s_ui_saved_b;
-    s_fog_active = s_ui_saved_fog;
-    s_ui_active  = false;
+    flush_all_2d();
+    s_proj_l = s_ui_saved_l; s_proj_r = s_ui_saved_r;
+    s_proj_t = s_ui_saved_t; s_proj_b = s_ui_saved_b;
+    s_ui_active = false;
 }
 
 float gl_ui_virt_scale(int win_w, int win_h) {
@@ -2344,27 +2125,24 @@ void gl_ui_fill_poly(const float *xy, int count, float r, float g, float b, floa
     float cx = 0.0f, cy = 0.0f;
     float ymin = xy[1], ymax = xy[1];
     for (int i = 0; i < count; i++) {
-        float px = xy[i * 2 + 0];
-        float py = xy[i * 2 + 1];
-        cx += px;
-        cy += py;
+        float px = xy[i * 2 + 0], py = xy[i * 2 + 1];
+        cx += px; cy += py;
         if (py < ymin) ymin = py;
         if (py > ymax) ymax = py;
     }
-    cx /= (float)count;
-    cy /= (float)count;
+    cx /= (float)count; cy /= (float)count;
     float span = ymax - ymin;
     float inv_span = (span > 1.0f) ? (1.0f / span) : 0.0f;
-    float mat = (cyber_sheen && g_cfg.hd_shaders) ? 6.0f : 0.0f;
+    float mat = (cyber_sheen && g_cfg.hd_renderer && g_cfg.hd_shaders) ? 6.0f : 0.0f;
 
-    ColorVert vc = { cx, cy, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, (cy - ymin) * inv_span, mat };
+    Gpu2DVert vc = { cx, cy, r, g, b, a, 0.0f, (cy - ymin) * inv_span, mat };
     for (int i = 0; i < count; i++) {
         int j = (i + 1) % count;
         float x0 = xy[i * 2 + 0], y0 = xy[i * 2 + 1];
         float x1 = xy[j * 2 + 0], y1 = xy[j * 2 + 1];
-        ColorVert v0 = { x0, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 1.0f, (y0 - ymin) * inv_span, mat };
-        ColorVert v1 = { x1, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 1.0f, (y1 - ymin) * inv_span, mat };
-        batch_tri(vc, v0, v1, false);
+        Gpu2DVert v0 = { x0, y0, r, g, b, a, 1.0f, (y0 - ymin) * inv_span, mat };
+        Gpu2DVert v1 = { x1, y1, r, g, b, a, 1.0f, (y1 - ymin) * inv_span, mat };
+        u2d_push_tri(vc, v0, v1);
     }
 }
 
@@ -2382,41 +2160,32 @@ void gl_ui_stroke_poly(const float *xy, int count, float thickness, float r, flo
         float l0 = sqrtf(d0x * d0x + d0y * d0y);
         float l1 = sqrtf(d1x * d1x + d1y * d1y);
         if (l0 < 1e-4f || l1 < 1e-4f) {
-            ox[i] = ix[i] = px;
-            oy[i] = iy[i] = py;
+            ox[i] = ix[i] = px; oy[i] = iy[i] = py;
             continue;
         }
-        d0x /= l0; d0y /= l0;
-        d1x /= l1; d1y /= l1;
-        /* Outward normals (works consistently for either CW or CCW polygon) */
+        d0x /= l0; d0y /= l0; d1x /= l1; d1y /= l1;
         float n0x = -d0y, n0y = d0x;
         float n1x = -d1y, n1y = d1x;
-        float mx = n0x + n1x;
-        float my = n0y + n1y;
+        float mx = n0x + n1x, my = n0y + n1y;
         float mlen = sqrtf(mx * mx + my * my);
-        if (mlen < 1e-3f) {
-            mx = n0x; my = n0y;
-        } else {
-            mx /= mlen; my /= mlen;
-        }
+        if (mlen < 1e-3f) { mx = n0x; my = n0y; }
+        else { mx /= mlen; my /= mlen; }
         float denom = mx * n0x + my * n0y;
         float scale = (fabsf(denom) > 0.35f) ? (half_t / denom) : (half_t * 1.6f);
-        if (scale > half_t * 2.1f)  scale = half_t * 2.1f;
+        if (scale >  half_t * 2.1f) scale =  half_t * 2.1f;
         if (scale < -half_t * 2.1f) scale = -half_t * 2.1f;
-        ox[i] = px + mx * scale;
-        oy[i] = py + my * scale;
-        ix[i] = px - mx * scale;
-        iy[i] = py - my * scale;
+        ox[i] = px + mx * scale; oy[i] = py + my * scale;
+        ix[i] = px - mx * scale; iy[i] = py - my * scale;
     }
 
     for (int i = 0; i < count; i++) {
         int j = (i + 1) % count;
-        ColorVert a0 = { ox[i], oy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        ColorVert a1 = { ox[j], oy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        ColorVert b1 = { ix[j], iy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        ColorVert b0 = { ix[i], iy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        batch_tri(a0, a1, b1, false);
-        batch_tri(a0, b1, b0, false);
+        Gpu2DVert a0 = { ox[i], oy[i], r, g, b, a, 0, 0, 0 };
+        Gpu2DVert a1 = { ox[j], oy[j], r, g, b, a, 0, 0, 0 };
+        Gpu2DVert b1 = { ix[j], iy[j], r, g, b, a, 0, 0, 0 };
+        Gpu2DVert b0 = { ix[i], iy[i], r, g, b, a, 0, 0, 0 };
+        u2d_push_tri(a0, a1, b1);
+        u2d_push_tri(a0, b1, b0);
     }
 }
 
@@ -2430,14 +2199,12 @@ void gl_ui_stroke_polyline(const float *xy, int count, float thickness, float r,
         float n0x = 0.0f, n0y = 0.0f, n1x = 0.0f, n1y = 0.0f;
         bool has0 = false, has1 = false;
         if (i > 0) {
-            float dx = px - xy[(i - 1) * 2 + 0];
-            float dy = py - xy[(i - 1) * 2 + 1];
+            float dx = px - xy[(i - 1) * 2 + 0], dy = py - xy[(i - 1) * 2 + 1];
             float len = sqrtf(dx * dx + dy * dy);
             if (len > 1e-4f) { n0x = -dy / len; n0y = dx / len; has0 = true; }
         }
         if (i + 1 < count) {
-            float dx = xy[(i + 1) * 2 + 0] - px;
-            float dy = xy[(i + 1) * 2 + 1] - py;
+            float dx = xy[(i + 1) * 2 + 0] - px, dy = xy[(i + 1) * 2 + 1] - py;
             float len = sqrtf(dx * dx + dy * dy);
             if (len > 1e-4f) { n1x = -dy / len; n1y = dx / len; has1 = true; }
         }
@@ -2448,7 +2215,7 @@ void gl_ui_stroke_polyline(const float *xy, int count, float thickness, float r,
             else { mx /= mlen; my /= mlen; }
             float denom = mx * n0x + my * n0y;
             float scale = (fabsf(denom) > 0.35f) ? (half_t / denom) : (half_t * 1.6f);
-            if (scale > half_t * 2.1f)  scale = half_t * 2.1f;
+            if (scale >  half_t * 2.1f) scale =  half_t * 2.1f;
             if (scale < -half_t * 2.1f) scale = -half_t * 2.1f;
             ox[i] = px + mx * scale; oy[i] = py + my * scale;
             ix[i] = px - mx * scale; iy[i] = py - my * scale;
@@ -2465,55 +2232,51 @@ void gl_ui_stroke_polyline(const float *xy, int count, float thickness, float r,
 
     for (int i = 0; i + 1 < count; i++) {
         int j = i + 1;
-        ColorVert a0 = { ox[i], oy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        ColorVert a1 = { ox[j], oy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        ColorVert b1 = { ix[j], iy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        ColorVert b0 = { ix[i], iy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        batch_tri(a0, a1, b1, false);
-        batch_tri(a0, b1, b0, false);
+        Gpu2DVert a0 = { ox[i], oy[i], r, g, b, a, 0, 0, 0 };
+        Gpu2DVert a1 = { ox[j], oy[j], r, g, b, a, 0, 0, 0 };
+        Gpu2DVert b1 = { ix[j], iy[j], r, g, b, a, 0, 0, 0 };
+        Gpu2DVert b0 = { ix[i], iy[i], r, g, b, a, 0, 0, 0 };
+        u2d_push_tri(a0, a1, b1);
+        u2d_push_tri(a0, b1, b0);
     }
 }
 
 void gl_ui_fill_rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
     if (!s_ui_active || a <= 0.002f) return;
-    ColorVert v0 = { x0, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert v1 = { x1, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert v2 = { x1, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert v3 = { x0, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    batch_tri(v0, v1, v2, false);
-    batch_tri(v0, v2, v3, false);
+    Gpu2DVert v0 = { x0, y0, r, g, b, a, 0, 0, 0 };
+    Gpu2DVert v1 = { x1, y0, r, g, b, a, 0, 0, 0 };
+    Gpu2DVert v2 = { x1, y1, r, g, b, a, 0, 0, 0 };
+    Gpu2DVert v3 = { x0, y1, r, g, b, a, 0, 0, 0 };
+    u2d_push_tri(v0, v1, v2);
+    u2d_push_tri(v0, v2, v3);
 }
 
 void gl_ui_gradient_rect_h(float x0, float y0, float x1, float y1,
                            float r, float g, float b, float a_left, float a_right) {
     if (!s_ui_active) return;
-    ColorVert v0 = { x0, y0, 0.0f, r, g, b, a_left,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert v1 = { x1, y0, 0.0f, r, g, b, a_right, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert v2 = { x1, y1, 0.0f, r, g, b, a_right, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert v3 = { x0, y1, 0.0f, r, g, b, a_left,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    batch_tri(v0, v1, v2, false);
-    batch_tri(v0, v2, v3, false);
+    Gpu2DVert v0 = { x0, y0, r, g, b, a_left,  0, 0, 0 };
+    Gpu2DVert v1 = { x1, y0, r, g, b, a_right, 0, 0, 0 };
+    Gpu2DVert v2 = { x1, y1, r, g, b, a_right, 0, 0, 0 };
+    Gpu2DVert v3 = { x0, y1, r, g, b, a_left,  0, 0, 0 };
+    u2d_push_tri(v0, v1, v2);
+    u2d_push_tri(v0, v2, v3);
 }
 
 void gl_ui_line(float x0, float y0, float x1, float y1, float thickness, float r, float g, float b, float a) {
     if (!s_ui_active || thickness <= 0.05f || a <= 0.002f) return;
-    ColorVert p0 = { x0, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert p1 = { x1, y1, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    batch_line(&p0, &p1, thickness, false, false);
+    u2d_push_line(x0, y0, x1, y1, thickness, r, g, b, a);
 }
 
 void gl_ui_radial_glow(float cx, float cy, float radius, float r, float g, float b, float a) {
     if (!s_ui_active || radius <= 0.5f || a <= 0.002f) return;
     const int segs = 20;
-    ColorVert vc = { cx, cy, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    Gpu2DVert vc = { cx, cy, r, g, b, a, 0, 0, 0 };
     for (int i = 0; i < segs; i++) {
         float ang0 = (float)i * (6.283185307f / (float)segs);
         float ang1 = (float)(i + 1) * (6.283185307f / (float)segs);
-        ColorVert v0 = { cx + cosf(ang0) * radius, cy + sinf(ang0) * radius, 0.0f,
-                         r, g, b, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        ColorVert v1 = { cx + cosf(ang1) * radius, cy + sinf(ang1) * radius, 0.0f,
-                         r, g, b, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        batch_tri(vc, v0, v1, false);
+        Gpu2DVert v0 = { cx + cosf(ang0) * radius, cy + sinf(ang0) * radius, r, g, b, 0.0f, 0, 0, 0 };
+        Gpu2DVert v1 = { cx + cosf(ang1) * radius, cy + sinf(ang1) * radius, r, g, b, 0.0f, 0, 0, 0 };
+        u2d_push_tri(vc, v0, v1);
     }
 }
 
@@ -2523,48 +2286,46 @@ void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
     int len = (int)strlen(ascii);
     if (len > 48) len = 48;
 
-    if (g_cfg.hd_font && s_ft_ready) {
-        /* Exact Snakes bold menu font (style 2: 64px oversampled bold TTF, matching CMenuButton style 1) */
+    if (g_cfg.hd_renderer && g_cfg.hd_font && gl_text_is_ft_ready()) {
         const int style = 2;
         const float cap_ref = 11.88f;
         float sc = px_height / cap_ref;
         float total_w = 0.0f;
         for (int i = 0; i < len; i++) {
-            total_w += ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i])->adv * sc;
+            total_w += gl_text_get_glyph(style, (uint16_t)(unsigned char)ascii[i])->adv * sc;
         }
         float x = cx - total_w * 0.5f;
         float base_y = cy + px_height * 0.5f;
-        batch_flush();
-        /* Match CMenuButton's subtle deep-navy HD text shadow (0.55 x 0.65 virt-px in gl_renderer_draw_text) */
+        GLuint atlas = gl_text_atlas_tex();
+
         if (g_cfg.hd_shaders && (r + g + b >= 0.30f)) {
             float sh_x = px_height * (0.55f / 7.8f);
             float sh_y = px_height * (0.65f / 7.8f);
             float sx = x;
             for (int i = 0; i < len; i++) {
-                const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
+                const GlAtlasGlyph *ag = gl_text_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
                 if (ag->bw > 0.0f && ag->bh > 0.0f) {
                     float gx0 = sx + ag->bl * sc + sh_x;
                     float gy0 = base_y - ag->bt * sc + sh_y;
-                    draw_tex_quad(s_atlas_tex, gx0, gy0, gx0 + ag->bw * sc, gy0 + ag->bh * sc,
-                                  ag->u0, ag->v0, ag->u1, ag->v1, 0.0f, 0.0f, 0.04f, 0.72f * a, 3);
+                    t2d_push_quad(atlas, 3, gx0, gy0, gx0 + ag->bw * sc, gy0 + ag->bh * sc,
+                                  ag->u0, ag->v0, ag->u1, ag->v1, 0.0f, 0.0f, 0.04f, 0.72f * a);
                 }
                 sx += ag->adv * sc;
             }
         }
         for (int i = 0; i < len; i++) {
-            const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
+            const GlAtlasGlyph *ag = gl_text_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
             if (ag->bw > 0.0f && ag->bh > 0.0f) {
                 float gx0 = x + ag->bl * sc;
                 float gy0 = base_y - ag->bt * sc;
-                draw_tex_quad(s_atlas_tex, gx0, gy0, gx0 + ag->bw * sc, gy0 + ag->bh * sc,
-                              ag->u0, ag->v0, ag->u1, ag->v1, r, g, b, a, 3);
+                t2d_push_quad(atlas, 3, gx0, gy0, gx0 + ag->bw * sc, gy0 + ag->bh * sc,
+                              ag->u0, ag->v0, ag->u1, ag->v1, r, g, b, a);
             }
             x += ag->adv * sc;
         }
         return;
     }
 
-    /* Authentic Symbian bitmap pixel font (used in Vanilla mode) */
     const int style = 1;
     float sc = px_height / 7.5f;
     if (sc < 1.0f) sc = 1.0f;
@@ -2595,15 +2356,18 @@ void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
 }
 
 /* ================= Presentation & Screenshot ================= */
+
 void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use_gl_frame) {
-    if (!s_ready) return;
+    if (!s_ready || win_w <= 0 || win_h <= 0) return;
+    (void)sw_rgba;
+    (void)use_gl_frame;
+
     p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, win_w, win_h);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
 
     int dst_x = 0, dst_y_gl = 0, dst_w = win_w, dst_h = win_h;
     if (s_present_w > 0 && s_present_h > 0) {
@@ -2619,43 +2383,53 @@ void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use
             dst_x = 0; dst_y_gl = 0; dst_w = win_w; dst_h = win_h;
         }
     }
-    glViewport(dst_x, dst_y_gl, dst_w, dst_h);
 
-    float old_l = s_proj_l, old_r = s_proj_r, old_t = s_proj_t, old_b = s_proj_b;
-    if (use_gl_frame) {
-        /* Draw resolved FBO texture via full-viewport quad (100% portable across GL 3.3 and GLES 3.0) */
-        s_proj_l = 0.0f; s_proj_r = 1.0f;
-        s_proj_t = 0.0f; s_proj_b = 1.0f;
-        draw_tex_quad(s_tex_resolve, 0.0f, 0.0f, 1.0f, 1.0f,
-                      0.0f, 1.0f, 1.0f, 0.0f,
-                      1.0f, 1.0f, 1.0f, 1.0f, 4);
-    } else if (sw_rgba) {
-        glBindTexture(GL_TEXTURE_2D, s_tex_sw);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SCREEN_W, SCREEN_H, GL_RGBA, GL_UNSIGNED_BYTE, sw_rgba);
-        const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
-        float aspect = (float)dst_w / (float)(dst_h > 0 ? dst_h : 1);
-        if (aspect >= orig_aspect) {
-            float half_w = aspect * (float)SCREEN_H * 0.5f;
-            s_proj_l = 88.0f - half_w;
-            s_proj_r = 88.0f + half_w;
-            s_proj_t = 0.0f;
-            s_proj_b = (float)SCREEN_H;
+    /* Skip full-window FBO 0 clear when opaque fullscreen present shader covers every pixel */
+    bool full_opaque_cover = s_has_valid_gl_frame && !s_frame_is_retro && s_frame_uses_fbo &&
+                             dst_x == 0 && dst_y_gl == 0 && dst_w == win_w && dst_h == win_h;
+    if (!full_opaque_cover) {
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+
+    float saved_l = s_proj_l, saved_r = s_proj_r, saved_t = s_proj_t, saved_b = s_proj_b;
+
+    if (s_has_valid_gl_frame) {
+        if (s_frame_is_retro) {
+            /* Crisp nearest-neighbor 4:5 presentation of 176x208 retro GPU FBO */
+            const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
+            float aspect = (float)dst_w / (float)(dst_h > 0 ? dst_h : 1);
+            int rx = dst_x, ry = dst_y_gl, rw = dst_w, rh = dst_h;
+            if (aspect >= orig_aspect) {
+                rw = (int)roundf((float)dst_h * orig_aspect);
+                rx = dst_x + (dst_w - rw) / 2;
+            } else {
+                rh = (int)roundf((float)dst_w / orig_aspect);
+                ry = dst_y_gl + (dst_h - rh) / 2;
+            }
+            glViewport(rx, ry, rw, rh);
+            p_glUseProgram(s_sh.prog_present);
+            p_glUniform1i(s_sh.pres_scene_sam, 0);
+            p_glUniform1i(s_sh.pres_bloom1_sam, 1);
+            p_glUniform1i(s_sh.pres_bloom2_sam, 2);
+            p_glUniform2f(s_sh.pres_bloom_weights, 0.0f, 0.0f);
+            p_glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, s_tex_retro);
+            p_glBindVertexArray(s_vao_fs);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            ring2d_advance();
         } else {
-            float half_h = ((float)SCREEN_W / (aspect > 0.01f ? aspect : 0.01f)) * 0.5f;
-            s_proj_l = 0.0f;
-            s_proj_r = (float)SCREEN_W;
-            s_proj_t = 104.0f - half_h;
-            s_proj_b = 104.0f + half_h;
+            composite_hd_to_bound_fbo(dst_x, dst_y_gl, dst_w, dst_h);
         }
-        draw_tex_quad(s_tex_sw, 0.0f, 0.0f, (float)SCREEN_W, (float)SCREEN_H,
-                      0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 4);
+    } else {
+        ring2d_advance();
     }
-    if (g_cfg.show_fps) {
-        draw_fps_overlay(dst_w, dst_h);
-    }
-    s_proj_l = old_l; s_proj_r = old_r; s_proj_t = old_t; s_proj_b = old_b;
 
-    /* Native in-game touch controls rendered directly on top at crisp native display resolution */
+    if (g_cfg.show_fps) {
+        draw_fps_overlay(dst_x, dst_y_gl, dst_w, dst_h);
+    }
+
+    s_proj_l = saved_l; s_proj_r = saved_r; s_proj_t = saved_t; s_proj_b = saved_b;
     touch_controls_render(win_w, win_h);
 }
 
@@ -2691,8 +2465,40 @@ static bool write_fbo_ppm(GLuint read_fbo, int w, int h, const char *path) {
 }
 
 bool gl_renderer_dump_ppm(const char *path) {
-    if (!s_ready || !s_fbo_resolve) return false;
-    return write_fbo_ppm(s_fbo_resolve, s_fb_w, s_fb_h, path);
+    if (!s_ready) return false;
+    if (s_frame_is_retro) {
+        return s_fbo_retro ? write_fbo_ppm(s_fbo_retro, SCREEN_W, SCREEN_H, path) : false;
+    }
+
+    /* Lazily create dump FBO so headless dumps capture full Scene + Bloom + 2D HUD + Fade */
+    if (!s_fbo_dump || s_dump_w != s_fb_w || s_dump_h != s_fb_h) {
+        destroy_dump_fbo();
+        glGenTextures(1, &s_tex_dump);
+        glBindTexture(GL_TEXTURE_2D, s_tex_dump);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, s_fb_w, s_fb_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        p_glGenFramebuffers(1, &s_fbo_dump);
+        p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_dump);
+        p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex_dump, 0);
+        if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            destroy_dump_fbo();
+            p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return false;
+        }
+        s_dump_w = s_fb_w; s_dump_h = s_fb_h;
+    }
+
+    p_glBindFramebuffer(GL_FRAMEBUFFER, s_fbo_dump);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    float saved_l = s_proj_l, saved_r = s_proj_r, saved_t = s_proj_t, saved_b = s_proj_b;
+    composite_hd_to_bound_fbo(0, 0, s_fb_w, s_fb_h);
+    s_proj_l = saved_l; s_proj_r = saved_r; s_proj_t = saved_t; s_proj_b = saved_b;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    return write_fbo_ppm(s_fbo_dump, s_fb_w, s_fb_h, path);
 }
 
 bool gl_renderer_dump_window_ppm(int w, int h, const char *path) {

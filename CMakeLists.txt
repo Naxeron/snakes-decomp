@@ -16,6 +16,10 @@ set(SNAKES_SOURCES
     src/runtime/hle_audio_net.c
     src/runtime/hooks.c
     src/runtime/interp.c
+    src/renderer/gl_shaders.c
+    src/renderer/gl_sprites.c
+    src/renderer/gl_text.c
+    src/renderer/gl_gpu3d.c
     src/renderer/gl_renderer.c
     src/renderer/xbrz_lite.c
     src/audio/audio_hq.c
@@ -50,7 +54,6 @@ set(SNAKES_SOURCES
     src/decomp/score_record.c
     src/decomp/runtime_thunks.c
     src/decomp/particles.c
-    src/decomp/rasterizer_sw.c
     src/decomp/platform_stubs.c
     src/decomp/decomp_dispatch.c
     src/platform/touch_controls.c

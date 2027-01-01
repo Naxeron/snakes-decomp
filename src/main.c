@@ -1033,22 +1033,22 @@ int main(int argc, char **argv) {
             if (g_rt.frame_dirty && (headless_realtime ? (step % 25 == 0) : (step >= 900 ? (step % 40 == 0) : (step % 150 == 0)))) {
                 char fn[256];
                 bool use_gl_dump = (gl_headless && gl_renderer_is_ready() &&
-                                    ((g_cfg.hd_renderer && g_rt.gl_frame_ready) || cli_touch_overlay));
+                                    (g_rt.gl_frame_ready || cli_touch_overlay));
                 const char *pfx = dump_prefix ? dump_prefix : (use_gl_dump ? "hd" : "frame");
                 snprintf(fn, sizeof(fn), "analysis/%s_%04d.ppm", pfx, step);
                 if (use_gl_dump) {
-                    if (headless_realtime && g_cfg.hd_renderer && interp_has_snapshot()) {
+                    if (headless_realtime && interp_has_snapshot()) {
                         interp_render_frame(&cpu, 1.0f);
                     }
                     if (cli_touch_overlay) {
-                        gl_renderer_present(cap_w, cap_h, g_rt.screen_rgba,
-                                            g_cfg.hd_renderer && g_rt.gl_frame_ready);
+                        gl_renderer_present(cap_w, cap_h, NULL, g_rt.gl_frame_ready);
                         gl_renderer_dump_window_ppm(cap_w, cap_h, fn);
                     } else {
                         gl_renderer_dump_ppm(fn);
                     }
                     /* Dump true 3D interpolated sub-frames at t=0.0, 0.5, 1.0 for visual inspection */
-                    if (!cli_touch_overlay && !headless_realtime && (step == 1640 || step == 1760) && interp_has_snapshot()) {
+                    if (!cli_touch_overlay && !headless_realtime && g_cfg.hd_renderer &&
+                        (step == 1640 || step == 1760) && interp_has_snapshot()) {
                         char sfn[256];
                         interp_render_frame(&cpu, 0.0f);
                         snprintf(sfn, sizeof(sfn), "analysis/hd_%04d_t00.ppm", step);
@@ -1496,10 +1496,9 @@ int main(int argc, char **argv) {
         if (g_cfg.hd_renderer != prev_hd_renderer) {
             prev_hd_renderer = g_cfg.hd_renderer;
             g_rt.frame_dirty = true;
-            if (!g_cfg.hd_renderer && interp_has_snapshot()) {
-                interp_render_software_preview(&cpu);
-            } else if (g_cfg.hd_renderer) {
-                g_rt.gl_frame_ready = false;
+            g_rt.gl_frame_ready = false;
+            if (gl_renderer_is_ready() && interp_has_snapshot()) {
+                interp_render_frame(&cpu, 1.0f);
             }
         }
         if (menu_port_consume_config_changed()) {
@@ -1570,11 +1569,11 @@ int main(int argc, char **argv) {
             android_bridge_push_haptic(haptic_ev);
         }
 
-        if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_can_render()) {
-            /* True 3D engine-level high-FPS (60/120/144+ Hz VSync-paced) */
+        if (gl_renderer_is_ready() && interp_can_render()) {
+            /* True 3D engine-level high-FPS (60/120/144+ Hz / uncapped) */
             gl_renderer_resize(fb_w, fb_h);
             interp_render_frame_at(&cpu, frame_us);
-            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, gl_renderer_has_valid_frame());
+            gl_renderer_present(draw_w, draw_h, NULL, gl_renderer_has_valid_frame());
             if (!SDL_GL_SwapWindow(win)) {
                 APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
                 need_gl_rebind = true;
@@ -1584,12 +1583,10 @@ int main(int argc, char **argv) {
             }
         } else if (g_rt.frame_dirty) {
             gl_renderer_resize(fb_w, fb_h);
-            if (g_cfg.hd_renderer && gl_renderer_is_ready() &&
-                !g_rt.gl_frame_ready && interp_has_snapshot()) {
+            if (gl_renderer_is_ready() && !g_rt.gl_frame_ready && interp_has_snapshot()) {
                 interp_render_frame(&cpu, 1.0f);
             }
-            bool use_gl = g_cfg.hd_renderer && gl_renderer_is_ready() && gl_renderer_has_valid_frame();
-            gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, use_gl);
+            gl_renderer_present(draw_w, draw_h, NULL, gl_renderer_has_valid_frame());
             if (!SDL_GL_SwapWindow(win)) {
                 APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
                 need_gl_rebind = true;

@@ -18,6 +18,7 @@
 #include "../runtime/hooks.h"
 #include "../runtime/interp.h"
 #include "../renderer/gl_renderer.h"
+#include "../renderer/gl_gpu3d.h"
 
 #include <string.h>
 
@@ -27,19 +28,6 @@ TFixed g_torus_off_z = 0;
 extern void recomp_call(Cpu *cpu, uint32_t addr);
 
 /* ================= Static Lookup Tables (from 0x100990E8..0x100993DB) ================= */
-
-/* 3D wall/pyramid shading palettes for top (side 0) and bottom (side 1) faces */
-static const uint32_t kWallPaletteTop[21] = {
-    0x808, 0x808, 0xC0C, 0xD0D, 0x909, 0x404, 0x505,
-    0x505, 0x404, 0x808, 0x909, 0xC0C, 0xD0D, 0xC0C,
-    0x909, 0x404, 0x404, 0x505, 0x505, 0x505, 0x404
-};
-
-static const uint32_t kWallPaletteBot[21] = {
-    0xD0D, 0x808, 0xC0C, 0xD0D, 0x909, 0x606, 0x808,
-    0x808, 0x606, 0x808, 0x909, 0xC0C, 0xD0D, 0xC0C,
-    0x909, 0x606, 0x707, 0x808, 0x808, 0x707, 0x606
-};
 
 /* 7x7 pickup floor glow falloff kernels */
 static const int32_t kGlowHexEven[49] = {
@@ -117,35 +105,6 @@ static inline void call_vdtor(Cpu *cpu, uint32_t obj_va, uint32_t vtbl_off, uint
     uint32_t vtbl = mem_r32(obj_va + vtbl_off);
     uint32_t fn = mem_r32(vtbl + 8u);
     call_guest_fn(cpu, fn, obj_va, flags, 0, 0);
-}
-
-static inline uint32_t brighten_rgb12_mul2(uint32_t c) {
-    int32_t r = (int32_t)((c & 0xF00u) << 4) << 1;
-    int32_t g = (int32_t)((c & 0x0F0u) << 8) << 1;
-    int32_t b = (int32_t)((c & 0x00Fu) << 12) << 1;
-    if (r >= 0xF000) r = 0xF000;
-    if (r <= 0) r = 0;
-    if (g >= 0xF000) g = 0xF000;
-    if (g <= 0) g = 0;
-    if (b >= 0xF000) b = 0xF000;
-    if (b <= 0) b = 0;
-    return (uint32_t)(((r >> 4) & 0xF00) | ((g >> 8) & 0x0F0) | ((b >> 12) & 0x00F));
-}
-
-static inline uint32_t brighten_rgb12_mul15(uint32_t c) {
-    int32_t r = (int32_t)((c & 0xF00u) << 4);
-    int32_t g = (int32_t)((c & 0x0F0u) << 8);
-    int32_t b = (int32_t)((c & 0x00Fu) << 12);
-    r += (r >> 1);
-    g += (g >> 1);
-    b += (b >> 1);
-    if (r >= 0xF000) r = 0xF000;
-    if (r <= 0) r = 0;
-    if (g >= 0xF000) g = 0xF000;
-    if (g <= 0) g = 0;
-    if (b >= 0xF000) b = 0xF000;
-    if (b <= 0) b = 0;
-    return (uint32_t)(((r >> 4) & 0xF00) | ((g >> 8) & 0x0F0) | ((b >> 12) & 0x00F));
 }
 
 /* ================= CGridQueue (0x1003CA78..0x1003CB90) ================= */
@@ -958,440 +917,30 @@ static void arena_collect_quad_leaves(Cpu *cpu, CArena *a, uint32_t arena_va, ui
     }
 }
 
-static inline void push_tri_idx(uint32_t **idxp, uint32_t **colp,
-                                uint32_t i0, uint32_t i1, uint32_t i2, uint32_t col) {
-    uint32_t *ip = *idxp;
-    ip[0] = i0; ip[1] = i1; ip[2] = i2;
-    *idxp = ip + 3;
-    *(*colp)++ = col;
+/* sub_1003F22C: Single-pass native float32 arena geometry emission (zero quadtree/heap churn) */
+static void arena_draw_tiles_ex(Cpu *cpu, CArena *a, uint32_t arena_va, CRenderer3D *rend,
+                                uint32_t rend_va, bool torus_wrap) {
+    (void)arena_va;
+    uint32_t vis_pickups[512];
+    int32_t  num_vis = 0;
+
+    gpu3d_emit_arena(a, rend, torus_wrap, vis_pickups, &num_vis);
+
+    rend->iSaveWorldVerts = 1;
+    if (a->iDrawPickups && num_vis > 0) {
+        const uint32_t *pickups = GUEST_PTR(const uint32_t, a->iPickups);
+        for (int32_t i = 0; i < num_vis; i++) {
+            uint32_t p_va = pickups[vis_pickups[i]];
+            if (p_va) {
+                uint32_t vtbl = mem_r32(p_va);
+                call_guest_fn(cpu, mem_r32(vtbl + 0x0Cu), p_va, rend_va, 0, 0);
+            }
+        }
+    }
 }
 
-/* sub_1003F22C */
 static void arena_draw_tiles(Cpu *cpu, CArena *a, uint32_t arena_va, CRenderer3D *rend, uint32_t rend_va) {
-    CLinkedList *vis_list = GUEST_PTR(CLinkedList, a->iVisibleLeaves);
-    linkedlist_clear(a->iVisibleLeaves);
-    arena_collect_quad_leaves(cpu, a, arena_va, rend_va, a->iQuadTree + 0x0Cu);
-
-    bool filled = (a->iWireframe == 0);
-    const uint32_t *flags_arr = GUEST_PTR(const uint32_t, a->iTileFlags);
-    const uint32_t *color_arr = GUEST_PTR(const uint32_t, a->iTileColors);
-
-    const uint32_t *cur_flags, *other_flags, *cur_colors;
-    const uint32_t *pal;
-    int32_t plane_stride = a->iWidth * a->iHeight;
-    if (a->iCurrentSide == 0) {
-        cur_flags   = flags_arr;
-        cur_colors  = color_arr;
-        other_flags = flags_arr + plane_stride;
-        pal         = kWallPaletteTop;
-    } else {
-        cur_flags   = flags_arr + plane_stride;
-        cur_colors  = color_arr + plane_stride;
-        other_flags = flags_arr;
-        pal         = kWallPaletteBot;
-    }
-
-    uint32_t link_va = vis_list->iHead;
-    while (link_va != 0) {
-        CLinkNode *link = GUEST_PTR(CLinkNode, link_va);
-        const CQuadNode *leaf = GUEST_PTR(const CQuadNode, link->iData);
-
-        TMatrix4x4 matZ, matXZ, matScale75, matTmp, matY, matScale70;
-        mat4_identity(&matZ);
-        mat4_identity(&matXZ);
-        mat4_identity(&matScale75);
-        mat4_identity(&matTmp);
-        mat4_identity(&matY);
-        mat4_set_scale(&matScale75, 0x0C00); /* 0.75 */
-        memset(&matScale70, 0, sizeof(matScale70));
-        mat4_set_scale(&matScale70, 0x0B33); /* 0.70 */
-
-        TVector4 world_pos = { 0, 0, 0, FX_ONE };
-        TVector4 grid_pos  = { 0, 0, 0, FX_ONE };
-
-        a->iFloorMesh.iMat.iFlags        = 0;
-        a->iFloorMesh.iDesc.iNumIndices  = 0;
-        a->iFloorMesh.iDesc.iNumVerts    = 0;
-        a->iGlowMesh.iMat.iFlags         = 0;
-        a->iGlowMesh.iDesc.iNumIndices   = 0;
-        a->iGlowMesh.iDesc.iNumVerts     = 0;
-        a->iPyramidMesh.iMat.iFlags      = 0;
-        a->iPyramidMesh.iDesc.iNumIndices = 0;
-        a->iPyramidMesh.iDesc.iNumVerts  = 0;
-        a->iWallMesh.iMat.iFlags         = 0;
-        a->iWallMesh.iDesc.iNumIndices   = 0;
-        a->iWallMesh.iDesc.iNumVerts     = 0;
-        a->iNumVisPickups                = 0;
-
-        if (a->iGridType == 3) {
-            /* Hexagonal grid */
-            int32_t floor_mode = filled ? 0x61 : 0x261;
-            a->iFloorMesh.iDesc.iMode = floor_mode;
-            a->iGlowMesh.iDesc.iMode  = floor_mode;
-
-            for (int32_t lz = 0; lz < 4; lz++) {
-                TFixed tz = leaf->iGridPos.z + (lz << 12);
-                grid_pos.z = tz;
-                if (tz >= (a->iHeight << 12)) continue;
-
-                int32_t tile_idx = fx_trunc_int(leaf->iGridPos.x + ((a->iWidth * fx_trunc_int(tz)) << 12));
-                for (int32_t lx = 0; lx < 4; lx++) {
-                    grid_pos.x = leaf->iGridPos.x + (lx << 12);
-                    grid_pos.z = leaf->iGridPos.z + (lz << 12);
-                    if (grid_pos.x >= (a->iWidth << 12)) continue;
-
-                    uint32_t col = filled ? cur_colors[tile_idx] : 0x0888u;
-                    uint32_t oflags = other_flags[tile_idx];
-                    uint32_t cflags = cur_flags[tile_idx];
-                    tile_idx++;
-                    if (g_torus_off_x != 0 || g_torus_off_z != 0) {
-                        cflags &= ~0x0F000000u; /* don't ghost snake-body floor highlight on distant wrap copies */
-                    } else if (g_interp_subframe && (cflags & 0x0F000000u)) {
-                        cflags &= ~interp_suppressed_tile_bits(a->iCurrentSide, grid_pos.x, grid_pos.z);
-                    }
-
-                    if (cflags & 0x400000u) continue;
-                    if (cflags & 0x10000u) {
-                        a->iVisPickupIds[a->iNumVisPickups++] = cflags & 0x7FFu;
-                    }
-                    if (oflags & 0x10000u) {
-                        a->iVisPickupIds[a->iNumVisPickups++] = oflags & 0x7FFu;
-                    }
-
-                    arena_grid_to_world(a, &world_pos, &grid_pos);
-                    arena_set_curve_matrix_z(a, &matZ, world_pos.z);
-
-                    if (a->iWallStyle == 3 && (cflags & 0x20000u)) {
-                        const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                        mat4_mul(&matXZ, mx, &matZ);
-                        matY.m[1][1] = (a->iCurrentSide == 0) ? -0x800 : 0x800;
-                        TMatrix4x4 m_wall;
-                        mat4_mul(&m_wall, &matY, &matXZ);
-                        matXZ = m_wall;
-
-                        if (cflags & 0x100u) {
-                            /* Hex pyramid wall */
-                            int32_t vbase = a->iPyramidMesh.iDesc.iNumVerts;
-                            TVector4 *vp = &a->iPyramidMesh.iVerts[vbase];
-                            a->iPyramidMesh.iDesc.iNumVerts = vbase + 7;
-
-                            uint32_t *ip = &a->iPyramidMesh.iIndices[a->iPyramidMesh.iDesc.iNumIndices];
-                            a->iPyramidMesh.iDesc.iNumIndices += 18;
-
-                            uint32_t *cp = &a->iPyramidMesh.iColors[a->iPyramidMesh.iMat.iFlags];
-                            a->iPyramidMesh.iMat.iFlags += 6;
-
-                            for (int k = 0; k < 7; k++) {
-                                mat4_mul_vec4(&matXZ, &vp[k], &a->iHexVerts[k]);
-                            }
-                            uint32_t b = (uint32_t)vbase;
-                            push_tri_idx(&ip, &cp, b + 0, b + 1, b + 6, pal[17]);
-                            push_tri_idx(&ip, &cp, b + 1, b + 3, b + 6, pal[16]);
-                            push_tri_idx(&ip, &cp, b + 3, b + 5, b + 6, pal[15]);
-                            push_tri_idx(&ip, &cp, b + 5, b + 4, b + 6, pal[20]);
-                            push_tri_idx(&ip, &cp, b + 4, b + 2, b + 6, pal[19]);
-                            push_tri_idx(&ip, &cp, b + 2, b + 0, b + 6, pal[18]);
-                        } else {
-                            /* Hex block wall */
-                            int32_t vbase = a->iWallMesh.iDesc.iNumVerts;
-                            TVector4 *vp = &a->iWallMesh.iVerts[vbase];
-                            a->iWallMesh.iDesc.iNumVerts = vbase + 12;
-
-                            uint32_t *ip = &a->iWallMesh.iIndices[a->iWallMesh.iDesc.iNumIndices];
-                            uint32_t *cp = &a->iWallMesh.iColors[a->iWallMesh.iMat.iFlags];
-
-                            for (int k = 0; k < 6; k++) mat4_mul_vec4(&matXZ, &vp[k],     &a->iHexVerts[k]);
-                            for (int k = 0; k < 6; k++) mat4_mul_vec4(&matXZ, &vp[k + 6], &a->iHexVerts[k + 7]);
-
-                            uint32_t b = (uint32_t)vbase;
-                            if (cflags & 0x02u) {
-                                push_tri_idx(&ip, &cp, b + 0, b + 1, b + 6, pal[11]);
-                                push_tri_idx(&ip, &cp, b + 6, b + 1, b + 7, pal[11]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x10u) {
-                                push_tri_idx(&ip, &cp, b + 1, b + 3, b + 7, pal[10]);
-                                push_tri_idx(&ip, &cp, b + 9, b + 7, b + 3, pal[10]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x04u) {
-                                push_tri_idx(&ip, &cp, b + 3, b + 11, b + 9, pal[9]);
-                                push_tri_idx(&ip, &cp, b + 3, b + 5,  b + 11, pal[9]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x01u) {
-                                push_tri_idx(&ip, &cp, b + 5,  b + 10, b + 11, pal[14]);
-                                push_tri_idx(&ip, &cp, b + 10, b + 5,  b + 4,  pal[14]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x08u) {
-                                push_tri_idx(&ip, &cp, b + 10, b + 2, b + 8, pal[13]);
-                                push_tri_idx(&ip, &cp, b + 10, b + 4, b + 2, pal[13]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x20u) {
-                                push_tri_idx(&ip, &cp, b + 0, b + 8, b + 2, pal[12]);
-                                push_tri_idx(&ip, &cp, b + 0, b + 6, b + 8, pal[12]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            /* Top cap (4 triangles) */
-                            push_tri_idx(&ip, &cp, b + 8, b + 6, b + 7,  pal[0]);
-                            push_tri_idx(&ip, &cp, b + 8, b + 7, b + 9,  pal[0]);
-                            push_tri_idx(&ip, &cp, b + 8, b + 9, b + 10, pal[0]);
-                            push_tri_idx(&ip, &cp, b + 9, b + 11, b + 10, pal[0]);
-                            a->iWallMesh.iDesc.iNumIndices += 12;
-                            a->iWallMesh.iMat.iFlags += 4;
-                        }
-                    } else {
-                        /* Hex floor tile */
-                        TVector4 *vp;
-                        uint32_t *cp;
-                        if (cflags & 0xC0000u) {
-                            const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                            mat4_mul(&matTmp, &a->iPulseScaleMat, mx);
-                            mat4_mul(&matXZ, &matTmp, &matZ);
-                            vp = &a->iGlowMesh.iVerts[a->iGlowMesh.iDesc.iNumVerts];
-                            a->iGlowMesh.iDesc.iNumVerts += 6;
-                            cp = &a->iGlowMesh.iColors[a->iGlowMesh.iMat.iFlags++];
-                            col = (cflags & 0x80000u) ? a->iPulseRed : a->iPulseGreen;
-                        } else if (cflags & 0x300000u) {
-                            const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                            if (cflags & 0x0F000000u) {
-                                mat4_mul(&matXZ, mx, &matZ);
-                                col = brighten_rgb12_mul2(col);
-                            } else {
-                                mat4_mul(&matTmp, &matScale75, mx);
-                                mat4_mul(&matXZ, &matTmp, &matZ);
-                            }
-                            vp = &a->iGlowMesh.iVerts[a->iGlowMesh.iDesc.iNumVerts];
-                            a->iGlowMesh.iDesc.iNumVerts += 6;
-                            cp = &a->iGlowMesh.iColors[a->iGlowMesh.iMat.iFlags++];
-                        } else {
-                            const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                            if (cflags & 0x0F000000u) {
-                                col = brighten_rgb12_mul15(col);
-                                mat4_mul(&matTmp, &matScale70, mx);
-                            } else {
-                                mat4_mul(&matTmp, &matScale75, mx);
-                            }
-                            mat4_mul(&matXZ, &matTmp, &matZ);
-                            vp = &a->iFloorMesh.iVerts[a->iFloorMesh.iDesc.iNumVerts];
-                            a->iFloorMesh.iDesc.iNumVerts += 6;
-                            cp = &a->iFloorMesh.iColors[a->iFloorMesh.iMat.iFlags++];
-                        }
-
-                        mat4_mul_vec4(&matXZ, &vp[0], &a->iHexVerts[0]);
-                        mat4_mul_vec4(&matXZ, &vp[1], &a->iHexVerts[1]);
-                        mat4_mul_vec4(&matXZ, &vp[2], &a->iHexVerts[3]);
-                        mat4_mul_vec4(&matXZ, &vp[3], &a->iHexVerts[5]);
-                        mat4_mul_vec4(&matXZ, &vp[4], &a->iHexVerts[4]);
-                        mat4_mul_vec4(&matXZ, &vp[5], &a->iHexVerts[2]);
-                        *cp = col;
-                    }
-                }
-            }
-        } else if (a->iGridType != 0) {
-            /* Square grid */
-            int32_t floor_mode = filled ? 0x41 : 0x241;
-            a->iFloorMesh.iDesc.iMode = floor_mode;
-            a->iGlowMesh.iDesc.iMode  = floor_mode;
-
-            for (int32_t lz = 0; lz < 4; lz++) {
-                TFixed tz = leaf->iGridPos.z + (lz << 12);
-                grid_pos.z = tz;
-                if (tz >= (a->iHeight << 12)) continue;
-
-                int32_t tile_idx = fx_trunc_int(leaf->iGridPos.x + ((a->iWidth * fx_trunc_int(tz)) << 12));
-                for (int32_t lx = 0; lx < 4; lx++) {
-                    grid_pos.x = leaf->iGridPos.x + (lx << 12);
-                    grid_pos.z = leaf->iGridPos.z + (lz << 12);
-                    if (grid_pos.x >= (a->iWidth << 12)) continue;
-
-                    uint32_t col = filled ? cur_colors[tile_idx] : 0x0888u;
-                    uint32_t oflags = other_flags[tile_idx];
-                    uint32_t cflags = cur_flags[tile_idx];
-                    tile_idx++;
-                    if (g_torus_off_x != 0 || g_torus_off_z != 0) {
-                        cflags &= ~0x0F000000u; /* don't ghost snake-body floor highlight on distant wrap copies */
-                    } else if (g_interp_subframe && (cflags & 0x0F000000u)) {
-                        cflags &= ~interp_suppressed_tile_bits(a->iCurrentSide, grid_pos.x, grid_pos.z);
-                    }
-
-                    if (cflags & 0x400000u) continue;
-                    if (cflags & 0x10000u) {
-                        a->iVisPickupIds[a->iNumVisPickups++] = cflags & 0x7FFu;
-                    }
-                    if (oflags & 0x10000u) {
-                        a->iVisPickupIds[a->iNumVisPickups++] = oflags & 0x7FFu;
-                    }
-
-                    arena_grid_to_world(a, &world_pos, &grid_pos);
-                    arena_set_curve_matrix_z(a, &matZ, world_pos.z);
-
-                    if (a->iWallStyle == 3 && (cflags & 0x20000u)) {
-                        const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                        mat4_mul(&matXZ, mx, &matZ);
-                        matY.m[1][1] = (a->iCurrentSide == 0) ? -0x800 : 0x800;
-                        TMatrix4x4 m_wall;
-                        mat4_mul(&m_wall, &matY, &matXZ);
-                        matXZ = m_wall;
-
-                        if (cflags & 0x100u) {
-                            /* Square pyramid wall */
-                            int32_t vbase = a->iPyramidMesh.iDesc.iNumVerts;
-                            TVector4 *vp = &a->iPyramidMesh.iVerts[vbase];
-                            a->iPyramidMesh.iDesc.iNumVerts = vbase + 5;
-
-                            uint32_t *ip = &a->iPyramidMesh.iIndices[a->iPyramidMesh.iDesc.iNumIndices];
-                            a->iPyramidMesh.iDesc.iNumIndices += 12;
-
-                            uint32_t *cp = &a->iPyramidMesh.iColors[a->iPyramidMesh.iMat.iFlags];
-                            a->iPyramidMesh.iMat.iFlags += 4;
-
-                            for (int k = 0; k < 5; k++) {
-                                mat4_mul_vec4(&matXZ, &vp[k], &a->iSquareVerts[k]);
-                            }
-                            uint32_t b = (uint32_t)vbase;
-                            push_tri_idx(&ip, &cp, b + 0, b + 4, b + 1, pal[7]);
-                            push_tri_idx(&ip, &cp, b + 1, b + 4, b + 2, pal[8]);
-                            push_tri_idx(&ip, &cp, b + 2, b + 4, b + 3, pal[5]);
-                            push_tri_idx(&ip, &cp, b + 3, b + 4, b + 0, pal[6]);
-                        } else {
-                            /* Square block wall */
-                            int32_t vbase = a->iWallMesh.iDesc.iNumVerts;
-                            TVector4 *vp = &a->iWallMesh.iVerts[vbase];
-                            a->iWallMesh.iDesc.iNumVerts = vbase + 8;
-
-                            uint32_t *ip = &a->iWallMesh.iIndices[a->iWallMesh.iDesc.iNumIndices];
-                            uint32_t *cp = &a->iWallMesh.iColors[a->iWallMesh.iMat.iFlags];
-
-                            for (int k = 0; k < 4; k++) mat4_mul_vec4(&matXZ, &vp[k],     &a->iSquareVerts[k]);
-                            for (int k = 0; k < 4; k++) mat4_mul_vec4(&matXZ, &vp[k + 4], &a->iSquareVerts[k + 5]);
-
-                            uint32_t b = (uint32_t)vbase;
-                            if (cflags & 0x08u) {
-                                push_tri_idx(&ip, &cp, b + 0, b + 5, b + 1, pal[3]);
-                                push_tri_idx(&ip, &cp, b + 0, b + 4, b + 5, pal[3]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x01u) {
-                                push_tri_idx(&ip, &cp, b + 1, b + 5, b + 2, pal[4]);
-                                push_tri_idx(&ip, &cp, b + 2, b + 5, b + 6, pal[4]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x04u) {
-                                push_tri_idx(&ip, &cp, b + 2, b + 6, b + 7, pal[1]);
-                                push_tri_idx(&ip, &cp, b + 2, b + 7, b + 3, pal[1]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            if (cflags & 0x02u) {
-                                push_tri_idx(&ip, &cp, b + 3, b + 7, b + 4, pal[2]);
-                                push_tri_idx(&ip, &cp, b + 3, b + 4, b + 0, pal[2]);
-                                a->iWallMesh.iDesc.iNumIndices += 6;
-                                a->iWallMesh.iMat.iFlags += 2;
-                            }
-                            /* Top cap (2 triangles) */
-                            push_tri_idx(&ip, &cp, b + 4, b + 7, b + 6, pal[0]);
-                            push_tri_idx(&ip, &cp, b + 4, b + 6, b + 5, pal[0]);
-                            a->iWallMesh.iDesc.iNumIndices += 6;
-                            a->iWallMesh.iMat.iFlags += 2;
-                        }
-                    } else {
-                        /* Square floor tile */
-                        TVector4 *vp;
-                        uint32_t *cp;
-                        if (cflags & 0xC0000u) {
-                            const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                            mat4_mul(&matTmp, &a->iPulseScaleMat, mx);
-                            mat4_mul(&matXZ, &matTmp, &matZ);
-                            vp = &a->iGlowMesh.iVerts[a->iGlowMesh.iDesc.iNumVerts];
-                            a->iGlowMesh.iDesc.iNumVerts += 4;
-                            cp = &a->iGlowMesh.iColors[a->iGlowMesh.iMat.iFlags++];
-                            col = (cflags & 0x80000u) ? a->iPulseRed : a->iPulseGreen;
-                        } else if (cflags & 0x300000u) {
-                            const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                            if (cflags & 0x0F000000u) {
-                                mat4_mul(&matXZ, mx, &matZ);
-                                col = brighten_rgb12_mul2(col);
-                            } else {
-                                mat4_mul(&matTmp, &matScale75, mx);
-                                mat4_mul(&matXZ, &matTmp, &matZ);
-                            }
-                            vp = &a->iGlowMesh.iVerts[a->iGlowMesh.iDesc.iNumVerts];
-                            a->iGlowMesh.iDesc.iNumVerts += 4;
-                            cp = &a->iGlowMesh.iColors[a->iGlowMesh.iMat.iFlags++];
-                        } else {
-                            const TMatrix4x4 *mx = GUEST_PTR(const TMatrix4x4, arena_get_curve_matrix_x(a, arena_va, world_pos.x));
-                            if (cflags & 0x0F000000u) {
-                                col = brighten_rgb12_mul15(col);
-                                mat4_mul(&matTmp, &matScale70, mx);
-                            } else {
-                                mat4_mul(&matTmp, &matScale75, mx);
-                            }
-                            mat4_mul(&matXZ, &matTmp, &matZ);
-                            vp = &a->iFloorMesh.iVerts[a->iFloorMesh.iDesc.iNumVerts];
-                            a->iFloorMesh.iDesc.iNumVerts += 4;
-                            cp = &a->iFloorMesh.iColors[a->iFloorMesh.iMat.iFlags++];
-                        }
-
-                        mat4_mul_vec4(&matXZ, &vp[0], &a->iSquareVerts[2]);
-                        mat4_mul_vec4(&matXZ, &vp[1], &a->iSquareVerts[1]);
-                        mat4_mul_vec4(&matXZ, &vp[2], &a->iSquareVerts[0]);
-                        mat4_mul_vec4(&matXZ, &vp[3], &a->iSquareVerts[3]);
-                        *cp = col;
-                    }
-                }
-            }
-        }
-
-        /* Submit this leaf's 4 geometry batches */
-        mat4_identity(&rend->iModelMatrix);
-        rend->iWindingMode    = 0;
-        rend->iFogEnabled     = 1;
-        rend->iSaveWorldVerts = 0;
-
-        rend_draw_primitives(rend, a->iFloorMesh.iDesc.iMode,
-                             GUEST_PTR(const TVector4, a->iFloorMesh.iDesc.iVerts),
-                             a->iFloorMesh.iDesc.iNumVerts,
-                             GUEST_PTR(const TRendMaterial, a->iFloorMesh.iDesc.iMaterial));
-
-        rend->iFogEnabled = 0;
-        rend_draw_primitives(rend, a->iGlowMesh.iDesc.iMode,
-                             GUEST_PTR(const TVector4, a->iGlowMesh.iDesc.iVerts),
-                             a->iGlowMesh.iDesc.iNumVerts,
-                             GUEST_PTR(const TRendMaterial, a->iGlowMesh.iDesc.iMaterial));
-
-        rend->iWindingMode    = (a->iCurrentSide == 1) ? 2 : 1;
-        rend->iFogEnabled     = 1;
-        rend->iSaveWorldVerts = 0;
-
-        rend_draw_mesh_desc(rend, rend_va, &a->iPyramidMesh.iDesc);
-        rend_draw_mesh_desc(rend, rend_va, &a->iWallMesh.iDesc);
-
-        rend->iSaveWorldVerts = 1;
-
-        if (a->iDrawPickups) {
-            const uint32_t *pickups = GUEST_PTR(const uint32_t, a->iPickups);
-            for (int32_t i = 0; i < a->iNumVisPickups; i++) {
-                uint32_t p_va = pickups[a->iVisPickupIds[i]];
-                if (p_va) {
-                    uint32_t vtbl = mem_r32(p_va);
-                    call_guest_fn(cpu, mem_r32(vtbl + 0x0Cu), p_va, rend_va, 0, 0);
-                }
-            }
-        }
-
-        link_va = link->iNext;
-    }
+    arena_draw_tiles_ex(cpu, a, arena_va, rend, rend_va, false);
 }
 
 /* sub_1003F08C */
@@ -1401,37 +950,22 @@ static void arena_draw(Cpu *cpu, CArena *a, uint32_t arena_va, CRenderer3D *rend
     g_torus_off_x = 0;
     g_torus_off_z = 0;
 
-    if (a->iArenaShape == 2 && (a->iHeight <= 31 || a->iWidth <= 31)) {
-        TFixed saved_x = a->iCenterPos.x;
-        TFixed saved_z = a->iCenterPos.z;
-        arena_draw_tiles(cpu, a, arena_va, rend, rend_va);
-        a->iCenterPos.x = saved_x;
-        a->iCenterPos.z = saved_z;
-    } else {
-        arena_draw_tiles(cpu, a, arena_va, rend, rend_va);
+    /* HD Fog Seamless Toroidal Wrapping via GPU uWorldOffset instancing (zero CPU duplication!) */
+    bool torus_wrap = g_cfg.hd_renderer && g_cfg.hd_fog && gl_renderer_is_ready() &&
+                      a->iArenaShape == 2 && a->iWidth > 0 && a->iHeight > 0 &&
+                      mem_r32(a->iEngine + ENG_OFF_STATE) != 13u;
+    if (torus_wrap) {
+        float span_x = (float)(a->iWidth * 2);
+        TFixed z_span_fp = a->iHeight << 12;
+        if (a->iGridType == 3) z_span_fp = fx_mul(z_span_fp, 0x0DDB);
+        float span_z = (float)(z_span_fp << 1) * (1.0f / 4096.0f);
+        gpu3d_torus_begin(span_x, span_z);
     }
 
-    /* HD Fog Seamless Toroidal Wrapping: render adjacent wrapped copies on flat toroidal arenas
-     * (shape == 2, excluding Arena Preview state 13) so widescreen sides, tall portrait edges,
-     * and the far horizon dissolve smoothly into fog with zero toroidal wrap seam pop-in. */
-    if (g_cfg.hd_renderer && g_cfg.hd_fog && gl_renderer_is_ready() &&
-        a->iArenaShape == 2 && a->iWidth > 0 && a->iHeight > 0 &&
-        mem_r32(a->iEngine + ENG_OFF_STATE) != 13u) {
-        TFixed span_x = a->iWidth << 13;
-        TFixed z_span = a->iHeight << 12;
-        if (a->iGridType == 3) z_span = fx_mul(z_span, 0x0DDB);
-        TFixed span_z = z_span << 1;
+    arena_draw_tiles_ex(cpu, a, arena_va, rend, rend_va, torus_wrap);
 
-        for (int oz = -1; oz <= 1; oz++) {
-            for (int ox = -1; ox <= 1; ox++) {
-                if (ox == 0 && oz == 0) continue;
-                g_torus_off_x = ox * span_x;
-                g_torus_off_z = oz * span_z;
-                arena_draw_tiles(cpu, a, arena_va, rend, rend_va);
-            }
-        }
-        g_torus_off_x = 0;
-        g_torus_off_z = 0;
+    if (torus_wrap) {
+        gpu3d_torus_end();
     }
 
     rend_set_z_bias(rend, 0);

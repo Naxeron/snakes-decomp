@@ -2,9 +2,11 @@
  * Covers: 0x1002C398..0x1002D510, 0x100377C4..0x10038E58 (33 functions)
  */
 #include "camera3d.h"
+#include "mesh3d.h"
 #include "math3d.h"
 #include "../runtime/hooks.h"
 #include "../renderer/gl_renderer.h"
+#include "../renderer/gl_gpu3d.h"
 #include <string.h>
 
 static void mat4_set_identity(TMatrix4x4 *m) {
@@ -89,50 +91,18 @@ void rend_construct_l(CRenderer3D *r) {
     r->iProjMatrix.m[1][1] = -FX_ONE;               /* +0xD8 (flip Y for screen coords) */
     r->iCamFollowDistZ = focal;
 
-    /* Allocate GCC new[] arrays with 4-byte count cookies so ~CRenderer3D frees cleanly */
-    uint32_t raw_sv = guest_alloc(0x10004u);
-    if (raw_sv) {
-        mem_w32(raw_sv, 4096u);
-        r->iScreenVerts = raw_sv + 4u;
-        TVector4 *sv = GUEST_PTR(TVector4, r->iScreenVerts);
-        for (int i = 0; i < 4096; i++) { sv[i].x = 0; sv[i].y = 0; sv[i].z = 0; sv[i].w = FX_ONE; }
-    } else {
-        r->iScreenVerts = 0;
-    }
-
-    uint32_t raw_wv = guest_alloc(0x10004u);
-    if (raw_wv) {
-        mem_w32(raw_wv, 4096u);
-        r->iWorldVerts = raw_wv + 4u;
-        TVector4 *wv = GUEST_PTR(TVector4, r->iWorldVerts);
-        for (int i = 0; i < 4096; i++) { wv[i].x = 0; wv[i].y = 0; wv[i].z = 0; wv[i].w = FX_ONE; }
-    } else {
-        r->iWorldVerts = 0;
-    }
-
-    r->iClipCodes = guest_alloc(0x4000u);
-
-    uint32_t raw_dv = guest_alloc(0x2084u);
-    if (raw_dv) {
-        mem_w32(raw_dv, 416u);
-        r->iDrawVerts = raw_dv + 4u;
-        uint8_t *dv = mem_ptr(r->iDrawVerts);
-        for (int i = 0; i < 416; i++) {
-            memset(dv + i * 20, 0, 12);
-        }
-    } else {
-        r->iDrawVerts = 0;
-    }
-
-    r->iField28C = 0;
+    /* Native GPU 3D pipeline replaces the 4 MB guest RAM display list, sort list,
+     * vertex staging arrays, and 176x208 software Z-buffer. */
+    r->iScreenVerts  = 0;
+    r->iWorldVerts   = 0;
+    r->iClipCodes    = 0;
+    r->iDrawVerts    = 0;
+    r->iField28C     = 0;
     r->iCurrentZOrder = -1;
-    r->iOwnedObj280 = 0;
-    r->iOwnedObj284 = 0;
-    r->iDlBase = guest_alloc(REND_DL_CAP_BYTES);
-    r->iSortListBase = guest_alloc(REND_SORT_ALLOC_BYTES);
-    if (r->iDlBase) {
-        mem_w32(r->iDlBase, 0x7000001Au); /* END_OF_LIST sentinel */
-    }
+    r->iOwnedObj280  = 0;
+    r->iOwnedObj284  = 0;
+    r->iDlBase       = 0;
+    r->iSortListBase = 0;
 
     r->iWindingMode = 1;
     r->iClipMode = 1;
@@ -170,71 +140,29 @@ void rend_set_viewport(CRenderer3D *r, int32_t width, int32_t height) {
     mat4_set_scale(&r->iViewportMatrix, 0x2C000); /* 44.0 */
     r->iViewportMatrix.m[0][3] = (width >> 1) << 12;
     r->iViewportMatrix.m[1][3] = (height >> 1) << 12;
-
-    if (r->iZBuffer) guest_free(r->iZBuffer);
-    r->iZBuffer = guest_alloc(0x23EC0u);
 }
 
-/* ================= Frame Lifecycle & Painter's Order Sort ================= */
+/* ================= Frame Lifecycle ================= */
 
 /* sub_1002CB90 */
 void rend_begin_frame(CRenderer3D *r) {
     r->iCurrentZOrder = -1;
-    r->iDlCursor = r->iDlBase;
-    r->iSortListCursor = r->iSortListBase;
     r->iDisplayListWords = 0;
     r->iNumDrawCmds = 0;
     r->iZBias = 0;
+    gpu3d_begin_frame(r);
 }
 
-/* sub_1002CC28: Descending quicksort on packet[0] sort keys (back-to-front painter's order) */
+/* sub_1002CC28: Retired (native GPU pipeline uses hardware depth + 2D command sort) */
 void rend_quicksort_packets(uint32_t *list, int32_t left, int32_t right) {
-    int32_t i = left;
-    int32_t j = right;
-    int32_t pivot = (int32_t)mem_r32(list[(left + right) >> 1]);
-
-    while (i <= j) {
-        while ((int32_t)mem_r32(list[i]) > pivot) i++;
-        while ((int32_t)mem_r32(list[j]) < pivot) j--;
-        if (i <= j) {
-            uint32_t tmp = list[i];
-            list[i] = list[j];
-            list[j] = tmp;
-            i++;
-            if (j != 0) j--;
-        }
-    }
-    if (left < j) rend_quicksort_packets(list, left, j);
-    if (i < right) rend_quicksort_packets(list, i, right);
+    (void)list; (void)left; (void)right;
 }
 
 /* sub_1002CBBC */
 void rend_end_frame_and_sort(CRenderer3D *r) {
-    if (!r->iDlBase || !r->iSortListBase) {
-        r->iDisplayListWords = 0;
-        r->iNumDrawCmds = 0;
-        return;
-    }
-    uint32_t dl_max = r->iDlBase + (REND_DL_CAP_BYTES - 4u);
-    if (r->iDlCursor < r->iDlBase || r->iDlCursor > dl_max) {
-        r->iDlCursor = dl_max;
-    }
-    mem_w32(r->iDlCursor, 0x7000001Au);
-    r->iDlCursor += 4u;
-    r->iDisplayListWords = (int32_t)(r->iDlCursor - r->iDlBase) >> 2;
-
-    int32_t count = (r->iSortListCursor >= r->iSortListBase)
-                  ? ((int32_t)(r->iSortListCursor - r->iSortListBase) >> 2)
-                  : 0;
-    if (count > (int32_t)REND_SORT_CAP_PACKETS) {
-        count = (int32_t)REND_SORT_CAP_PACKETS;
-        r->iSortListCursor = r->iSortListBase + (uint32_t)count * 4u;
-    }
-    r->iNumDrawCmds = count;
-    if ((uint32_t)count > 1u) {
-        rend_quicksort_packets(GUEST_PTR(uint32_t, r->iSortListBase), 0, count - 1);
-    }
-    mem_w32(r->iSortListBase + (uint32_t)count * 4u, 0u);
+    gpu3d_end_frame(r);
+    r->iDisplayListWords = 0;
+    r->iNumDrawCmds = (int32_t)(g_gpu3d.bg_cmds_cnt + g_gpu3d.fg_cmds_cnt);
 }
 
 /* ================= Frustum Clipping & Outcodes (Widescreen-Aware!) ================= */
@@ -365,83 +293,19 @@ void rend_set_z_bias(CRenderer3D *r, int32_t z_bias) {
 /* sub_1002D0E8 */
 void rend_set_z_order(CRenderer3D *r, int32_t z_order) {
     r->iCurrentZOrder = z_order;
-    if (!r->iVertsTransformed) return;
-    TVector4 *sv = GUEST_PTR(TVector4, r->iScreenVerts);
-    for (int32_t i = 0; i < r->iNumVerts; i++) {
-        sv[i].w = z_order;
-    }
 }
 
-static inline uint32_t fixup_near_outcode(uint32_t code) {
-    if (code & 0x10u) {
-        if ((code & 0x01u) && !(code & 0x02u))      code |= 0x02u;
-        else if ((code & 0x02u) && !(code & 0x01u)) code |= 0x01u;
-        if ((code & 0x0Cu) == 0x08u)                code |= 0x04u;
-        else if ((code & 0x0Cu) == 0x04u)           code |= 0x08u;
-    }
-    return code;
-}
-
-/* sub_1002D12C: Transform vertex array into screen space + compute clip outcodes */
+/* sub_1002D12C: Stage model-space transformed float32 vertices for subsequent Draw* calls */
 void rend_transform_vertices(CRenderer3D *r, const TVector4 *src, int32_t count) {
     r->iVertsTransformed = 1;
-    TVector4 *sv = GUEST_PTR(TVector4, r->iScreenVerts);
-    TVector4 *wv = GUEST_PTR(TVector4, r->iWorldVerts);
-    uint32_t *codes = GUEST_PTR(uint32_t, r->iClipCodes);
-
-    if (!r->iIs3DMode) {
-        /* 2D orthographic / UI mesh transform */
-        for (int32_t i = 0; i < count; i++) {
-            mat4_mul_vec4(&r->iModelMatrix, &sv[i], &src[i]);
-            codes[i] = rend_compute_outcode_3d(r, &sv[i]);
-            sv[i].w = r->iCurrentZOrder;
-        }
-    } else if (r->iSaveWorldVerts) {
-        /* 3D mode retaining world-space positions (used for dynamic lighting) */
-        for (int32_t i = 0; i < count; i++) {
-            mat4_mul_vec4(&r->iModelMatrix, &wv[i], &src[i]);
-            mat4_mul_vec4(&r->iViewProjMatrix, &sv[i], &wv[i]);
-            if (sv[i].w != 0) {
-                sv[i].x = fx_div(sv[i].x, sv[i].w);
-                sv[i].y = fx_div(sv[i].y, sv[i].w);
-            }
-            mat4_mul_vec2_affine(&r->iViewportMatrix, &sv[i], &sv[i]);
-            codes[i] = fixup_near_outcode(rend_compute_outcode_3d(r, &sv[i]));
-        }
-    } else {
-        /* Fast 3D path: pre-multiply MVP = iViewProjMatrix * iModelMatrix */
-        TMatrix4x4 mvp;
-        mat4_mul(&mvp, &r->iModelMatrix, &r->iViewProjMatrix);
-        TFixed vp_sx = r->iViewportMatrix.m[0][0];
-        TFixed vp_tx = r->iViewportMatrix.m[0][3];
-        TFixed vp_sy = r->iViewportMatrix.m[1][1];
-        TFixed vp_ty = r->iViewportMatrix.m[1][3];
-
-        for (int32_t i = 0; i < count; i++) {
-            int64_t vx = src[i].x, vy = src[i].y, vz = src[i].z;
-            TFixed cx = (TFixed)((mvp.m[0][0] * vx + mvp.m[0][1] * vy + mvp.m[0][2] * vz) >> 12) + mvp.m[0][3];
-            TFixed cy = (TFixed)((mvp.m[1][0] * vx + mvp.m[1][1] * vy + mvp.m[1][2] * vz) >> 12) + mvp.m[1][3];
-            TFixed cw = (TFixed)((mvp.m[3][0] * vx + mvp.m[3][1] * vy + mvp.m[3][2] * vz) >> 12) + mvp.m[3][3];
-            if (cw != 0) {
-                int32_t inv = (int32_t)(0x40000000 / cw);
-                cx = (TFixed)(((int64_t)cx * (int64_t)inv) >> 18);
-                cy = (TFixed)(((int64_t)cy * (int64_t)inv) >> 18);
-            }
-            sv[i].x = fx_mul(vp_sx, cx) + vp_tx;
-            sv[i].y = fx_mul(vp_sy, cy) + vp_ty;
-            sv[i].w = cw;
-        }
-        for (int32_t i = 0; i < count; i++) {
-            codes[i] = fixup_near_outcode(rend_compute_outcode_3d(r, &sv[i]));
-        }
-    }
-
     r->iNumVerts = count;
+    gpu3d_transform_vertices(r, src, count);
 }
 
 /* sub_1002D504 */
 void rend_end_vertices(CRenderer3D *r) {
     r->iVertsTransformed = 0;
+    gpu3d_end_vertices();
 }
 
 /* ================= Depth Fog & Face Normals ================= */
@@ -571,82 +435,16 @@ void rend_update_camera(CRenderer3D *r) {
 
 /* ================= Display-List Text, Sprite & Vector-HUD Submission ================= */
 
-/* sub_10038934: Emit display-list opcode 0x7000001B (Text) */
+/* sub_10038934: Submit text command directly to native GPU 2D command buffer */
 void rend_submit_text(CRenderer3D *r, int32_t x, int32_t y, const uint16_t *chars, int32_t len,
                       int32_t color, int32_t box_w, int32_t box_h, int32_t font_id, int32_t align, int32_t scroll) {
-    if (len < 0 || len > 0x10000) return;
-    uint32_t pkt_bytes = 8u + 0x24u + (((uint32_t)len * 2u + 3u) & ~3u) + 4u;
-    if (!rend_dl_has_space(r, pkt_bytes)) return;
-
-    uint32_t pkt = r->iDlCursor;
-    mem_w32(r->iSortListCursor, pkt);
-    r->iSortListCursor += 4u;
-
-    mem_w32(pkt + 0x00u, 0x80000000u); /* frontmost sort key */
-    mem_w32(pkt + 0x04u, 0x7000001Bu); /* opcode 26: Text */
-    uint32_t pay = pkt + 8u;
-    mem_w32(pay + 0x00u, (uint32_t)x);
-    mem_w32(pay + 0x04u, (uint32_t)box_w);
-    mem_w32(pay + 0x08u, (uint32_t)scroll);
-    mem_w32(pay + 0x0Cu, (uint32_t)y);
-    mem_w32(pay + 0x10u, (uint32_t)box_h);
-    mem_w32(pay + 0x14u, (uint32_t)font_id);
-    mem_w32(pay + 0x18u, (uint32_t)align);
-    mem_w32(pay + 0x1Cu, (uint32_t)color);
-    mem_w32(pay + 0x20u, (uint32_t)len);
-
-    uint32_t cur = pay + 0x24u;
-    for (int32_t i = 0; i < len; i++) {
-        mem_w16(cur, chars[i]);
-        cur += 2u;
-    }
-    while (((cur - pay) & 3u) != 0) {
-        mem_w8(cur++, 0u);
-    }
-    mem_w32(cur, 0x7000001Au);
-    r->iDlCursor = cur + 4u;
+    gpu3d_submit_text(r, x, y, chars, len, color, box_w, box_h, font_id, align, scroll);
 }
 
-/* sub_10038A70 / sub_10038B98: Emit display-list opcode 0x7000001C (2D Sprite) */
+/* sub_10038A70 / sub_10038B98: Submit 2D sprite directly to native GPU 2D command buffer */
 void rend_submit_sprite(CRenderer3D *r, int32_t x, int32_t y, uint32_t spr_addr,
                         bool has_crop, TFixed crop_fp, int32_t tint, int32_t frame, int32_t alpha) {
-    if (!spr_addr) return;
-    if (!rend_dl_has_space(r, 8u + 0x20u + 4u)) return;
-
-    uint32_t pkt = r->iDlCursor;
-    mem_w32(r->iSortListCursor, pkt);
-    r->iSortListCursor += 4u;
-
-    mem_w32(pkt + 0x00u, (uint32_t)r->iCurrentZOrder);
-    mem_w32(pkt + 0x04u, 0x7000001Cu); /* opcode 27: Sprite */
-    uint32_t pay = pkt + 8u;
-
-    mem_w32(pay + 0x00u, (uint32_t)x);
-    mem_w32(pay + 0x04u, (uint32_t)y);
-    mem_w32(pay + 0x1Cu, spr_addr);
-
-    uint32_t flags = 0;
-    if (has_crop) {
-        flags |= 0x20u;
-        mem_w32(pay + 0x08u, (uint32_t)crop_fp);
-    }
-    if (tint != -1) {
-        flags |= 0x01u;
-        mem_w32(pay + 0x0Cu, (uint32_t)tint);
-    }
-    if (frame != -1) {
-        flags |= 0x02u;
-        mem_w32(pay + 0x14u, (uint32_t)frame);
-    }
-    if (alpha != -1) {
-        flags |= 0x10u;
-        mem_w32(pay + 0x10u, (uint32_t)alpha);
-    }
-    mem_w32(pay + 0x18u, flags);
-
-    uint32_t end = pay + 0x20u;
-    mem_w32(end, 0x7000001Au);
-    r->iDlCursor = end + 4u;
+    gpu3d_submit_sprite(r, x, y, spr_addr, has_crop, crop_fp, tint, frame, alpha);
 }
 
 /* Format integer as reversed digits (zero-padded if min_digits > 0, space-padded if < 0) */
@@ -716,14 +514,12 @@ bool decomp_rend_end_frame_and_sort(Cpu *cpu) {
 }
 
 bool decomp_rend_quicksort_packets(Cpu *cpu) {
-    int32_t right = (int32_t)mem_r32(cpu->r[13]);
-    rend_quicksort_packets(GUEST_PTR(uint32_t, cpu->r[1]), (int32_t)cpu->r[3], right);
+    (void)cpu;
     return true;
 }
 
 bool decomp_rend_sort_packets(Cpu *cpu) {
-    CRenderer3D *r = GUEST_PTR(CRenderer3D, cpu->r[0]);
-    rend_quicksort_packets(GUEST_PTR(uint32_t, r->iSortListBase), 0, (int32_t)cpu->r[1]);
+    (void)cpu;
     return true;
 }
 
@@ -743,26 +539,21 @@ bool decomp_rend_test_point_frustum(Cpu *cpu) {
     return true;
 }
 
-/* sub_1002CF38: Draw an array of meshes via sub_1002D514 */
+/* sub_1002CF38: Draw an array of meshes directly via rend_draw_primitives */
 bool decomp_rend_draw_mesh_list(Cpu *cpu) {
-    uint32_t rend_addr = cpu->r[0];
-    uint32_t flags = cpu->r[1];
+    CRenderer3D *r = GUEST_PTR(CRenderer3D, cpu->r[0]);
+    int32_t mode   = (int32_t)cpu->r[1];
     uint32_t verts_arr = cpu->r[2];
     uint32_t norms_arr = cpu->r[3];
     int32_t  count = (int32_t)mem_r32(cpu->r[13] + 0u);
     uint32_t mat_ptr = mem_r32(cpu->r[13] + 4u);
+    const TRendMaterial *mat = mat_ptr ? GUEST_PTR(const TRendMaterial, mat_ptr) : NULL;
 
-    uint32_t saved_sp = cpu->r[13];
-    cpu->r[13] -= 4u;
     for (int32_t i = 0; i < count; i++) {
-        mem_w32(cpu->r[13], mat_ptr);
-        cpu->r[0] = rend_addr;
-        cpu->r[1] = flags;
-        cpu->r[2] = mem_r32(verts_arr + (uint32_t)i * 4u);
-        cpu->r[3] = mem_r32(norms_arr + (uint32_t)i * 4u);
-        recomp_call(cpu, 0x1002D514u);
+        uint32_t v_va = mem_r32(verts_arr + (uint32_t)i * 4u);
+        int32_t  nv   = (int32_t)mem_r32(norms_arr + (uint32_t)i * 4u);
+        rend_draw_primitives(r, mode, v_va ? GUEST_PTR(const TVector4, v_va) : NULL, nv, mat);
     }
-    cpu->r[13] = saved_sp;
     return true;
 }
 
@@ -1045,6 +836,15 @@ bool decomp_rend_submit_sprite_number(Cpu *cpu) {
         int32_t frame = (int32_t)(uint8_t)rev[i] - '0';
         rend_submit_sprite(r, x, y, spr_addr, false, 0, tint, frame, alpha);
         x += spr_w + 1;
+    }
+    return true;
+}
+
+/* 0x1006F980: CRenderer3D::FlushFrame (replaces legacy software display-list rasterizer) */
+bool decomp_rend_flush_frame(Cpu *cpu) {
+    uint32_t rend = cpu->r[0];
+    if (gl_renderer_is_ready()) {
+        gl_renderer_render_display_list(cpu, rend);
     }
     return true;
 }
