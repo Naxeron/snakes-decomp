@@ -121,7 +121,8 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix" \
-            -DCMAKE_EXE_LINKER_FLAGS='-Wl,-rpath,$ORIGIN'
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN'
           cmake --build build -j"$(nproc)"
 
       - name: Package Linux release archive
@@ -134,6 +135,11 @@ jobs:
           cp -L "${RUNNER_TEMP}/sdl3-prefix/lib/libSDL3.so.0" "dist/${PKG_NAME}/libSDL3.so.0"
           cp README.md "dist/${PKG_NAME}/README.md"
           chmod +x "dist/${PKG_NAME}/snakes_recomp"
+          readelf -d "dist/${PKG_NAME}/snakes_recomp" | grep -E "NEEDED|RUNPATH|RPATH"
+          if ! readelf -d "dist/${PKG_NAME}/snakes_recomp" | grep -Fq '[$ORIGIN]'; then
+            echo "::error::Expected RUNPATH [\$ORIGIN] not found in snakes_recomp!"
+            exit 1
+          fi
           LDD_OUT=$(ldd "dist/${PKG_NAME}/snakes_recomp")
           printf '%s\n' "$LDD_OUT"
           if grep -q "not found" <<< "$LDD_OUT"; then

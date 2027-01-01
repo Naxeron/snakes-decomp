@@ -425,6 +425,83 @@ static bool dir_has_game_assets(const char *dir) {
     return found;
 }
 
+typedef struct AssetCheckCtx {
+    const char *dir;
+    bool        has_pak[5];
+    bool        has_rsc;
+} AssetCheckCtx;
+
+static SDL_EnumerationResult SDLCALL validate_assets_cb(void *userdata, const char *dirname, const char *fname) {
+    (void)dirname;
+    AssetCheckCtx *ctx = (AssetCheckCtx *)userdata;
+    char full[768];
+    snprintf(full, sizeof(full), "%s/%s", ctx->dir, fname);
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(full, &info) || info.type != SDL_PATHTYPE_FILE || info.size == 0) {
+        return SDL_ENUM_CONTINUE;
+    }
+
+    for (int i = 0; i < 5; i++) {
+        char pak[32], pakc[32];
+        snprintf(pak, sizeof(pak), "6r45-zz0%d.pak", i + 1);
+        snprintf(pakc, sizeof(pakc), "6r45-zz0%d.pakc", i + 1);
+        if (SDL_strcasecmp(fname, pak) == 0 || SDL_strcasecmp(fname, pakc) == 0) {
+            ctx->has_pak[i] = true;
+            return SDL_ENUM_CONTINUE;
+        }
+    }
+
+    static const char *kRscNames[] = {
+        "6r45_1.r01", "6r45_1b.r01", "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
+    };
+    for (size_t k = 0; k < sizeof(kRscNames) / sizeof(kRscNames[0]); k++) {
+        if (SDL_strcasecmp(fname, kRscNames[k]) == 0) {
+            ctx->has_rsc = true;
+            return SDL_ENUM_CONTINUE;
+        }
+    }
+    return SDL_ENUM_CONTINUE;
+}
+
+static bool validate_game_assets(const char *dir, char *missing_out, size_t missing_sz) {
+    if (missing_out && missing_sz > 0) missing_out[0] = '\0';
+
+    SDL_PathInfo dir_info;
+    if (!dir || !dir[0] || !SDL_GetPathInfo(dir, &dir_info) || dir_info.type != SDL_PATHTYPE_DIRECTORY) {
+        if (missing_out && missing_sz > 0) {
+            snprintf(missing_out, missing_sz, "directory not found");
+        }
+        return false;
+    }
+
+    AssetCheckCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.dir = dir;
+    SDL_EnumerateDirectory(dir, validate_assets_cb, &ctx);
+
+    bool ok = true;
+    size_t pos = 0;
+    for (int i = 0; i < 5; i++) {
+        if (!ctx.has_pak[i]) {
+            ok = false;
+            if (missing_out && pos + 1 < missing_sz) {
+                int n = snprintf(missing_out + pos, missing_sz - pos, "%s6r45-zz0%d.pak",
+                                 pos > 0 ? ", " : "", i + 1);
+                if (n > 0) pos += (size_t)n;
+                if (pos >= missing_sz) pos = missing_sz - 1;
+            }
+        }
+    }
+    if (!ctx.has_rsc) {
+        ok = false;
+        if (missing_out && pos + 1 < missing_sz) {
+            snprintf(missing_out + pos, missing_sz - pos, "%s6r45_1.r01 (or .rsc)",
+                     pos > 0 ? ", " : "");
+        }
+    }
+    return ok;
+}
+
 static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app_sz,
                          char *save_out, size_t save_sz) {
     if (explicit_app_dir) {
@@ -805,6 +882,28 @@ int main(int argc, char **argv) {
     lan_comms_set_player_name(g_cfg.mp_player_name);
     lan_comms_set_direct_ip(g_cfg.mp_direct_ip);
     lan_comms_set_port(g_cfg.mp_port);
+
+    char missing_assets[256];
+    if (!validate_game_assets(app_dir, missing_assets, sizeof(missing_assets))) {
+        char err_msg[1024];
+        snprintf(err_msg, sizeof(err_msg),
+                 "Snakes game files were not found in '%s' (%s).\n\n"
+                 "This build does not bundle copyrighted Nokia game files.\n"
+                 "Copy your own Nokia N-Gage (6r45_1) or Symbian S60 Snakes files into:\n"
+                 "  apps/6r45_1/\n"
+                 "or pass the folder path via:\n"
+                 "  snakes_recomp --app-dir <path-to-game-files>",
+                 app_dir, missing_assets[0] ? missing_assets : "missing required assets");
+        APP_LOG("[ERROR] %s\n", err_msg);
+#ifndef __ANDROID__
+        if (headless_steps <= 0) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
+                                     "Snakes HD - Missing Game Files",
+                                     err_msg, NULL);
+        }
+#endif
+        return 1;
+    }
 
     find_app_file(app_dir, app_path, sizeof(app_path));
     APP_LOG("[BOOT] app_dir=%s save_dir=%s app_path=%s\n", app_dir, save_dir, app_path);

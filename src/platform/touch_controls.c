@@ -113,7 +113,6 @@ typedef enum TouchCtrlId {
     CTRL_BTN_SHARP,
     CTRL_BTN_CAM,
     CTRL_BTN_BRAKE,
-    CTRL_BTN_SOFT_L,
     CTRL_BTN_SOFT_R,
     CTRL_BTN_PROMPT
 } TouchCtrlId;
@@ -125,7 +124,6 @@ enum {
     BTN_IDX_SHARP,
     BTN_IDX_CAM,
     BTN_IDX_BRAKE,
-    BTN_IDX_SOFT_L,
     BTN_IDX_SOFT_R,
     BTN_IDX_PROMPT,
     BTN_COUNT
@@ -135,8 +133,7 @@ typedef enum RailAttach {
     RAIL_NONE  = 0,  /* Standalone CMenuHighlightButton beveled octagon */
     RAIL_LEFT  = 1,  /* CSideTabButton welded to left screen edge */
     RAIL_RIGHT = 2,  /* CSideTabButton welded to right screen edge */
-    RAIL_BOTH  = 3,  /* Full CMenuButton with rails to both screen edges */
-    RAIL_STRIP = 4   /* Mounted on shared top utility horizontal rail */
+    RAIL_BOTH  = 3   /* Full CMenuButton with rails to both screen edges */
 } RailAttach;
 
 typedef struct TouchButton {
@@ -282,7 +279,7 @@ static void init_buttons_spec(void) {
         PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B
     };
     s_btns[BTN_IDX_CAM] = (TouchButton){
-        CTRL_BTN_CAM, "Cam", SCAN_CAMERA, KEY_CAMERA, RAIL_STRIP, false,
+        CTRL_BTN_CAM, "Cam", SCAN_CAMERA, KEY_CAMERA, RAIL_LEFT, false,
         0, 0, 0, 0,
         PAL_A_BG_R, PAL_A_BG_G, PAL_A_BG_B,
         PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B,
@@ -290,23 +287,15 @@ static void init_buttons_spec(void) {
         PAL_A_MID_R, PAL_A_MID_G, PAL_A_MID_B
     };
     s_btns[BTN_IDX_BRAKE] = (TouchButton){
-        CTRL_BTN_BRAKE, "Brake", SCAN_BRAKE, KEY_BRAKE, RAIL_STRIP, false,
+        CTRL_BTN_BRAKE, "Brake", SCAN_BRAKE, KEY_BRAKE, RAIL_LEFT, false,
         0, 0, 0, 0,
         PAL_B_BG_R, PAL_B_BG_G, PAL_B_BG_B,
         PAL_B_HI_R, PAL_B_HI_G, PAL_B_HI_B,
         PAL_B_MID_R, PAL_B_MID_G, PAL_B_MID_B,
-        PAL_B_MID_R, PAL_B_MID_G, PAL_B_MID_B
-    };
-    s_btns[BTN_IDX_SOFT_L] = (TouchButton){
-        CTRL_BTN_SOFT_L, "Menu", SCAN_SOFT_L, KEY_SOFT_L, RAIL_STRIP, false,
-        0, 0, 0, 0,
-        PAL_A_BG_R, PAL_A_BG_G, PAL_A_BG_B,
-        PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B,
-        PAL_A_MID_R, PAL_A_MID_G, PAL_A_MID_B,
-        PAL_A_MID_R, PAL_A_MID_G, PAL_A_MID_B
+        PAL_B_HI_R, PAL_B_HI_G, PAL_B_HI_B
     };
     s_btns[BTN_IDX_SOFT_R] = (TouchButton){
-        CTRL_BTN_SOFT_R, "Pause", SCAN_SOFT_R, KEY_SOFT_R, RAIL_STRIP, false,
+        CTRL_BTN_SOFT_R, "Pause", SCAN_SOFT_R, KEY_SOFT_R, RAIL_RIGHT, false,
         0, 0, 0, 0,
         PAL_A_BG_R, PAL_A_BG_G, PAL_A_BG_B,
         PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B,
@@ -550,78 +539,47 @@ static void recompute_layout(int w, int h) {
     bool show_hex    = s_cfg.extra_buttons && s_is_hex_arena;
     float pill_h     = dp_px(s_is_portrait ? 27.0f : 25.0f);
 
-    /* ---- 1. Top Snakes Rail-Mounted Utility Strip (Menu / Cam / Brake / Pause) ---- */
-    s_btns[BTN_IDX_SOFT_L].visible = true;
+    /* ---- 1. Clean Top Snakes Side-Tab Utility Ribbon (Cam on left, Pause on right) ---- */
     s_btns[BTN_IDX_SOFT_R].visible = true;
+    s_btns[BTN_IDX_SOFT_R].rail    = RAIL_RIGHT;
 
     if (s_is_portrait) {
         float strip_w = max_f(dp_px(200.0f), right_edge - left_edge);
+        float pause_w = min_f(dp_px(90.0f), strip_w * 0.30f);
+        float cam_w   = min_f(dp_px(76.0f), strip_w * 0.26f);
+
         if (show_extras) {
-            s_btns[BTN_IDX_SOFT_L].rail   = RAIL_STRIP;
-            s_btns[BTN_IDX_SOFT_R].rail   = RAIL_STRIP;
-            s_btns[BTN_IDX_CAM].visible   = true;
-            s_btns[BTN_IDX_CAM].rail      = RAIL_STRIP;
-            s_btns[BTN_IDX_BRAKE].visible = true;
-            s_btns[BTN_IDX_BRAKE].rail    = RAIL_STRIP;
-
-            float gap     = dp_px(7.0f);
-            float rem     = strip_w - gap * 3.0f;
-            float menu_w  = max_f(dp_px(56.0f), rem * 0.24f);
-            float pause_w = max_f(dp_px(68.0f), rem * 0.28f);
-            float extra_w = max_f(dp_px(48.0f), (rem - menu_w - pause_w) * 0.5f);
-
-            float x = left_edge;
-            s_btns[BTN_IDX_SOFT_L].x0 = x; s_btns[BTN_IDX_SOFT_L].y0 = top_edge;
-            s_btns[BTN_IDX_SOFT_L].x1 = x + menu_w; s_btns[BTN_IDX_SOFT_L].y1 = top_edge + pill_h;
-            x += menu_w + gap;
-
-            s_btns[BTN_IDX_CAM].x0 = x; s_btns[BTN_IDX_CAM].y0 = top_edge;
-            s_btns[BTN_IDX_CAM].x1 = x + extra_w; s_btns[BTN_IDX_CAM].y1 = top_edge + pill_h;
-            x += extra_w + gap;
-
-            s_btns[BTN_IDX_BRAKE].x0 = x; s_btns[BTN_IDX_BRAKE].y0 = top_edge;
-            s_btns[BTN_IDX_BRAKE].x1 = x + extra_w; s_btns[BTN_IDX_BRAKE].y1 = top_edge + pill_h;
-            x += extra_w + gap;
-
-            s_btns[BTN_IDX_SOFT_R].x0 = x; s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
-            s_btns[BTN_IDX_SOFT_R].x1 = right_edge; s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
-        } else {
-            float soft_w = min_f(dp_px(92.0f), strip_w * 0.32f);
-            s_btns[BTN_IDX_SOFT_L].rail = RAIL_LEFT;
-            s_btns[BTN_IDX_SOFT_L].x0 = left_edge; s_btns[BTN_IDX_SOFT_L].y0 = top_edge;
-            s_btns[BTN_IDX_SOFT_L].x1 = left_edge + soft_w; s_btns[BTN_IDX_SOFT_L].y1 = top_edge + pill_h;
-
-            s_btns[BTN_IDX_SOFT_R].rail = RAIL_RIGHT;
-            s_btns[BTN_IDX_SOFT_R].x0 = right_edge - soft_w; s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
-            s_btns[BTN_IDX_SOFT_R].x1 = right_edge; s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
+            s_btns[BTN_IDX_CAM].visible = true;
+            s_btns[BTN_IDX_CAM].rail    = RAIL_LEFT;
+            s_btns[BTN_IDX_CAM].x0      = left_edge;
+            s_btns[BTN_IDX_CAM].y0      = top_edge;
+            s_btns[BTN_IDX_CAM].x1      = left_edge + cam_w;
+            s_btns[BTN_IDX_CAM].y1      = top_edge + pill_h;
         }
+
+        s_btns[BTN_IDX_SOFT_R].x0 = right_edge - pause_w;
+        s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
+        s_btns[BTN_IDX_SOFT_R].x1 = right_edge;
+        s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
+
         s_top_bar_bottom_px = top_edge + pill_h + dp_px(6.0f);
     } else {
-        float soft_w  = dp_px(74.0f);
-        float extra_w = dp_px(54.0f);
-        float gap     = dp_px(7.0f);
-
-        s_btns[BTN_IDX_SOFT_L].rail = show_extras ? RAIL_STRIP : RAIL_LEFT;
-        s_btns[BTN_IDX_SOFT_L].x0 = left_edge; s_btns[BTN_IDX_SOFT_L].y0 = top_edge;
-        s_btns[BTN_IDX_SOFT_L].x1 = left_edge + soft_w; s_btns[BTN_IDX_SOFT_L].y1 = top_edge + pill_h;
+        float pause_w = dp_px(78.0f);
+        float cam_w   = dp_px(66.0f);
 
         if (show_extras) {
-            float cam_x = left_edge + soft_w + gap;
             s_btns[BTN_IDX_CAM].visible = true;
-            s_btns[BTN_IDX_CAM].rail    = RAIL_STRIP;
-            s_btns[BTN_IDX_CAM].x0 = cam_x; s_btns[BTN_IDX_CAM].y0 = top_edge;
-            s_btns[BTN_IDX_CAM].x1 = cam_x + extra_w; s_btns[BTN_IDX_CAM].y1 = top_edge + pill_h;
-
-            float brk_r = right_edge - soft_w - gap;
-            s_btns[BTN_IDX_BRAKE].visible = true;
-            s_btns[BTN_IDX_BRAKE].rail    = RAIL_STRIP;
-            s_btns[BTN_IDX_BRAKE].x0 = brk_r - extra_w; s_btns[BTN_IDX_BRAKE].y0 = top_edge;
-            s_btns[BTN_IDX_BRAKE].x1 = brk_r; s_btns[BTN_IDX_BRAKE].y1 = top_edge + pill_h;
+            s_btns[BTN_IDX_CAM].rail    = RAIL_LEFT;
+            s_btns[BTN_IDX_CAM].x0      = left_edge;
+            s_btns[BTN_IDX_CAM].y0      = top_edge;
+            s_btns[BTN_IDX_CAM].x1      = left_edge + cam_w;
+            s_btns[BTN_IDX_CAM].y1      = top_edge + pill_h;
         }
 
-        s_btns[BTN_IDX_SOFT_R].rail = show_extras ? RAIL_STRIP : RAIL_RIGHT;
-        s_btns[BTN_IDX_SOFT_R].x0 = right_edge - soft_w; s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
-        s_btns[BTN_IDX_SOFT_R].x1 = right_edge; s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
+        s_btns[BTN_IDX_SOFT_R].x0 = right_edge - pause_w;
+        s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
+        s_btns[BTN_IDX_SOFT_R].x1 = right_edge;
+        s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
     }
 
     /* ---- 2. Bottom Snakes-Native Gameplay Controls ---- */
@@ -630,18 +588,12 @@ static void recompute_layout(int w, int h) {
     float side_r   = fw - (float)s_ins_r - side_gap;
 
     if (s_eff_layout == 2) {
-        /* Layout 2: Swipe / Tap Fullscreen — left-edge Item + right-edge Boost CSideTabButtons */
-        float bw = min_f(dp_px(84.0f) * scale, fw * (s_is_portrait ? 0.25f : 0.14f));
+        /* Layout 2: Swipe / Tap Fullscreen — left-edge Brake/Item + right-edge Boost CSideTabButtons */
+        float bw = min_f(dp_px(88.0f) * scale, fw * (s_is_portrait ? 0.26f : 0.145f));
         float bh = min_f(dp_px(40.0f) * scale, fh * (s_is_portrait ? 0.058f : 0.115f));
         float iw = bw * 0.88f;
         float ih = bh * 0.88f;
-
-        s_btns[BTN_IDX_ACT].visible = true;
-        s_btns[BTN_IDX_ACT].rail    = RAIL_LEFT;
-        s_btns[BTN_IDX_ACT].x0      = side_l;
-        s_btns[BTN_IDX_ACT].y0      = bottom_edge - ih;
-        s_btns[BTN_IDX_ACT].x1      = side_l + iw;
-        s_btns[BTN_IDX_ACT].y1      = bottom_edge;
+        float vgap = dp_px(10.0f);
 
         s_btns[BTN_IDX_BOOST].visible = true;
         s_btns[BTN_IDX_BOOST].rail    = RAIL_RIGHT;
@@ -650,28 +602,48 @@ static void recompute_layout(int w, int h) {
         s_btns[BTN_IDX_BOOST].x1      = side_r;
         s_btns[BTN_IDX_BOOST].y1      = bottom_edge;
 
-        float ctrl_top = s_btns[BTN_IDX_BOOST].y0;
+        float left_y = bottom_edge;
+        if (show_extras) {
+            float brkw = bw;
+            float brkh = bh;
+            s_btns[BTN_IDX_BRAKE].visible = true;
+            s_btns[BTN_IDX_BRAKE].rail    = RAIL_LEFT;
+            s_btns[BTN_IDX_BRAKE].x0      = side_l;
+            s_btns[BTN_IDX_BRAKE].y0      = left_y - brkh;
+            s_btns[BTN_IDX_BRAKE].x1      = side_l + brkw;
+            s_btns[BTN_IDX_BRAKE].y1      = left_y;
+            left_y = s_btns[BTN_IDX_BRAKE].y0 - vgap;
+        }
+
+        s_btns[BTN_IDX_ACT].visible = true;
+        s_btns[BTN_IDX_ACT].rail    = RAIL_LEFT;
+        s_btns[BTN_IDX_ACT].x0      = side_l;
+        s_btns[BTN_IDX_ACT].y0      = left_y - ih;
+        s_btns[BTN_IDX_ACT].x1      = side_l + iw;
+        s_btns[BTN_IDX_ACT].y1      = left_y;
+
+        float ctrl_top = min_f(s_btns[BTN_IDX_BOOST].y0, s_btns[BTN_IDX_ACT].y0);
         if (show_hex) {
             float hw = iw * 0.86f, hh = ih * 0.88f;
             s_btns[BTN_IDX_SHARP].visible = true;
             s_btns[BTN_IDX_SHARP].rail    = RAIL_LEFT;
             s_btns[BTN_IDX_SHARP].x0      = side_l;
-            s_btns[BTN_IDX_SHARP].y0      = s_btns[BTN_IDX_ACT].y0 - dp_px(10.0f) - hh;
+            s_btns[BTN_IDX_SHARP].y0      = s_btns[BTN_IDX_ACT].y0 - vgap - hh;
             s_btns[BTN_IDX_SHARP].x1      = side_l + hw;
-            s_btns[BTN_IDX_SHARP].y1      = s_btns[BTN_IDX_ACT].y0 - dp_px(10.0f);
+            s_btns[BTN_IDX_SHARP].y1      = s_btns[BTN_IDX_ACT].y0 - vgap;
             ctrl_top = min_f(ctrl_top, s_btns[BTN_IDX_SHARP].y0);
         }
         s_bottom_ctrl_top_px = ctrl_top - dp_px(12.0f);
     } else if (s_eff_layout == 1) {
-        /* Layout 1: Two-Thumb Left / Right CSideTabButton Steer Pads + Item / Boost side tabs */
+        /* Layout 1: Large Two-Thumb Left / Right CSideTabButton Steer Pads + Brake/Item & Boost tabs */
         float safe_w = max_f(dp_px(200.0f), side_r - side_l);
         float pad_w, pad_h;
         if (s_is_portrait) {
-            pad_w = min_f(dp_px(142.0f) * scale, (safe_w - dp_px(22.0f)) * 0.45f);
-            pad_h = min_f(dp_px(64.0f) * scale, fh * 0.092f);
+            pad_w = min_f(dp_px(174.0f) * scale, (safe_w - dp_px(14.0f)) * 0.485f);
+            pad_h = min_f(dp_px(96.0f) * scale, fh * 0.132f);
         } else {
-            pad_w = min_f(dp_px(132.0f) * scale, fw * 0.21f);
-            pad_h = min_f(dp_px(70.0f) * scale, fh * 0.24f);
+            pad_w = min_f(dp_px(176.0f) * scale, fw * 0.265f);
+            pad_h = min_f(dp_px(102.0f) * scale, fh * 0.310f);
         }
         s_pad_l[0] = side_l;
         s_pad_l[1] = bottom_edge - pad_h;
@@ -684,19 +656,13 @@ static void recompute_layout(int w, int h) {
         s_pad_r[3] = bottom_edge;
         s_split_visible = true;
 
-        float bw = min_f(dp_px(86.0f) * scale, pad_w * 0.72f);
-        float bh = min_f(dp_px(36.0f) * scale, fh * (s_is_portrait ? 0.052f : 0.106f));
+        float bw = min_f(dp_px(92.0f) * scale, pad_w * 0.68f);
+        float bh = min_f(dp_px(38.0f) * scale, fh * (s_is_portrait ? 0.052f : 0.110f));
         float iw = bw * 0.88f;
-        float ih = bh * 0.90f;
-        float gap_y = dp_px(12.0f);
+        float ih = bh * 0.88f;
+        float gap_y = dp_px(10.0f);
 
-        s_btns[BTN_IDX_ACT].visible = true;
-        s_btns[BTN_IDX_ACT].rail    = RAIL_LEFT;
-        s_btns[BTN_IDX_ACT].x0      = side_l;
-        s_btns[BTN_IDX_ACT].y0      = s_pad_l[1] - gap_y - ih;
-        s_btns[BTN_IDX_ACT].x1      = side_l + iw;
-        s_btns[BTN_IDX_ACT].y1      = s_pad_l[1] - gap_y;
-
+        /* Right thumb: Boost directly above Right Pad */
         s_btns[BTN_IDX_BOOST].visible = true;
         s_btns[BTN_IDX_BOOST].rail    = RAIL_RIGHT;
         s_btns[BTN_IDX_BOOST].x0      = side_r - bw;
@@ -704,18 +670,42 @@ static void recompute_layout(int w, int h) {
         s_btns[BTN_IDX_BOOST].x1      = side_r;
         s_btns[BTN_IDX_BOOST].y1      = s_pad_r[1] - gap_y;
 
-        if (show_hex) {
-            float hw = dp_px(56.0f) * scale;
-            s_btns[BTN_IDX_SHARP].visible = true;
-            s_btns[BTN_IDX_SHARP].rail    = RAIL_NONE;
-            s_btns[BTN_IDX_SHARP].x0      = s_btns[BTN_IDX_ACT].x1 + dp_px(8.0f);
-            s_btns[BTN_IDX_SHARP].y0      = s_btns[BTN_IDX_ACT].y0;
-            s_btns[BTN_IDX_SHARP].x1      = s_btns[BTN_IDX_SHARP].x0 + hw;
-            s_btns[BTN_IDX_SHARP].y1      = s_btns[BTN_IDX_ACT].y1;
+        /* Left thumb: Brake directly above Left Pad (symmetrical speed pair with Boost), Item above */
+        float left_y = s_pad_l[1] - gap_y;
+        if (show_extras) {
+            float brkw = bw;
+            float brkh = bh;
+            s_btns[BTN_IDX_BRAKE].visible = true;
+            s_btns[BTN_IDX_BRAKE].rail    = RAIL_LEFT;
+            s_btns[BTN_IDX_BRAKE].x0      = side_l;
+            s_btns[BTN_IDX_BRAKE].y0      = left_y - brkh;
+            s_btns[BTN_IDX_BRAKE].x1      = side_l + brkw;
+            s_btns[BTN_IDX_BRAKE].y1      = left_y;
+            left_y = s_btns[BTN_IDX_BRAKE].y0 - gap_y;
         }
-        s_bottom_ctrl_top_px = min_f(s_btns[BTN_IDX_ACT].y0, s_btns[BTN_IDX_BOOST].y0) - dp_px(12.0f);
+
+        s_btns[BTN_IDX_ACT].visible = true;
+        s_btns[BTN_IDX_ACT].rail    = RAIL_LEFT;
+        s_btns[BTN_IDX_ACT].x0      = side_l;
+        s_btns[BTN_IDX_ACT].y0      = left_y - ih;
+        s_btns[BTN_IDX_ACT].x1      = side_l + iw;
+        s_btns[BTN_IDX_ACT].y1      = left_y;
+
+        float ctrl_top = min_f(s_btns[BTN_IDX_ACT].y0, s_btns[BTN_IDX_BOOST].y0);
+        if (show_hex) {
+            float hw = min_f(dp_px(64.0f) * scale, bw * 0.78f);
+            float hh = ih;
+            s_btns[BTN_IDX_SHARP].visible = true;
+            s_btns[BTN_IDX_SHARP].rail    = RAIL_RIGHT;
+            s_btns[BTN_IDX_SHARP].x0      = side_r - hw;
+            s_btns[BTN_IDX_SHARP].y0      = s_btns[BTN_IDX_BOOST].y0 - gap_y - hh;
+            s_btns[BTN_IDX_SHARP].x1      = side_r;
+            s_btns[BTN_IDX_SHARP].y1      = s_btns[BTN_IDX_BOOST].y0 - gap_y;
+            ctrl_top = min_f(ctrl_top, s_btns[BTN_IDX_SHARP].y0);
+        }
+        s_bottom_ctrl_top_px = ctrl_top - dp_px(12.0f);
     } else {
-        /* Layout 0: Classic Snakes Octagonal D-Pad + Clean Right-Edge CSideTabButton Action Stack */
+        /* Layout 0: Classic Snakes Octagonal D-Pad + Right-Edge CSideTabButton Action Stack */
         if (s_is_portrait) {
             s_dpad_r = min_f(dp_px(60.0f) * scale, min_f(fw * 0.190f, fh * 0.114f));
         } else {
@@ -726,9 +716,11 @@ static void recompute_layout(int w, int h) {
 
         float bw = min_f(dp_px(90.0f) * scale, s_dpad_r * 1.50f);
         float bh = min_f(dp_px(42.0f) * scale, s_dpad_r * 0.70f);
-        float iw = min_f(dp_px(80.0f) * scale, bw * 0.90f);
-        float ih = min_f(dp_px(36.0f) * scale, bh * 0.86f);
-        float vgap = dp_px(12.0f) * min_f(1.1f, scale);
+        float brkw = min_f(dp_px(84.0f) * scale, bw * 0.93f);
+        float brkh = min_f(dp_px(36.0f) * scale, bh * 0.86f);
+        float iw = min_f(dp_px(80.0f) * scale, bw * 0.89f);
+        float ih = min_f(dp_px(34.0f) * scale, bh * 0.82f);
+        float vgap = dp_px(10.0f) * min_f(1.1f, scale);
 
         /* Boost: primary Profile-B CSideTabButton aligned neatly along lower-right */
         s_btns[BTN_IDX_BOOST].visible = true;
@@ -738,18 +730,31 @@ static void recompute_layout(int w, int h) {
         s_btns[BTN_IDX_BOOST].x1      = side_r;
         s_btns[BTN_IDX_BOOST].y1      = bottom_edge - dp_px(8.0f);
 
-        /* Item: secondary Profile-A CSideTabButton stacked cleanly above Boost */
+        float stack_y = s_btns[BTN_IDX_BOOST].y0 - vgap;
+
+        /* Brake: directly above Boost for immediate right-thumb speed control */
+        if (show_extras) {
+            s_btns[BTN_IDX_BRAKE].visible = true;
+            s_btns[BTN_IDX_BRAKE].rail    = RAIL_RIGHT;
+            s_btns[BTN_IDX_BRAKE].x0      = side_r - brkw;
+            s_btns[BTN_IDX_BRAKE].y0      = stack_y - brkh;
+            s_btns[BTN_IDX_BRAKE].x1      = side_r;
+            s_btns[BTN_IDX_BRAKE].y1      = stack_y;
+            stack_y = s_btns[BTN_IDX_BRAKE].y0 - vgap;
+        }
+
+        /* Item: Profile-A CSideTabButton stacked cleanly above Brake/Boost */
         s_btns[BTN_IDX_ACT].visible = true;
         s_btns[BTN_IDX_ACT].rail    = RAIL_RIGHT;
         s_btns[BTN_IDX_ACT].x0      = side_r - iw;
-        s_btns[BTN_IDX_ACT].y0      = s_btns[BTN_IDX_BOOST].y0 - vgap - ih;
+        s_btns[BTN_IDX_ACT].y0      = stack_y - ih;
         s_btns[BTN_IDX_ACT].x1      = side_r;
-        s_btns[BTN_IDX_ACT].y1      = s_btns[BTN_IDX_BOOST].y0 - vgap;
+        s_btns[BTN_IDX_ACT].y1      = stack_y;
 
         float top_act = s_btns[BTN_IDX_ACT].y0;
         if (show_hex) {
             float hw = min_f(dp_px(68.0f) * scale, iw * 0.86f);
-            float hh = min_f(dp_px(32.0f) * scale, ih * 0.88f);
+            float hh = min_f(dp_px(30.0f) * scale, ih * 0.90f);
             s_btns[BTN_IDX_SHARP].visible = true;
             s_btns[BTN_IDX_SHARP].rail    = RAIL_RIGHT;
             s_btns[BTN_IDX_SHARP].x0      = side_r - hw;
@@ -769,8 +774,10 @@ static void recompute_layout(int w, int h) {
         if (s_dpad_r > 0.0f) {
             s_dpad_cx = 2.0f * mid_x - s_dpad_cx;
         }
-        static const int kMirrorIdx[4] = { BTN_IDX_BOOST, BTN_IDX_OK, BTN_IDX_ACT, BTN_IDX_SHARP };
-        for (int i = 0; i < 4; i++) {
+        static const int kMirrorIdx[5] = {
+            BTN_IDX_BOOST, BTN_IDX_OK, BTN_IDX_ACT, BTN_IDX_SHARP, BTN_IDX_BRAKE
+        };
+        for (int i = 0; i < 5; i++) {
             TouchButton *b = &s_btns[kMirrorIdx[i]];
             if (!b->visible) continue;
             float ol = b->x0, or_ = b->x1;
@@ -1276,14 +1283,6 @@ static float top_strip_hairline_t(float bar_h) {
     return t;
 }
 
-static void draw_rail_gap_segment(float x0, float x1, float cy, float rh,
-                                  float fill_a, float hairline_t, float wing_a) {
-    if (x1 <= x0 + 0.5f) return;
-    gl_ui_fill_rect(x0, cy - rh, x1, cy + rh, PAL_A_BG_R, PAL_A_BG_G, PAL_A_BG_B, fill_a);
-    gl_ui_line(x0, cy - rh, x1, cy - rh, hairline_t, PAL_A_MID_R, PAL_A_MID_G, PAL_A_MID_B, wing_a);
-    gl_ui_line(x0, cy + rh, x1, cy + rh, hairline_t, PAL_A_MID_R, PAL_A_MID_G, PAL_A_MID_B, wing_a);
-}
-
 static void draw_button_native(int idx, int win_w, float opacity_mul) {
     const TouchButton *b = &s_btns[idx];
     if (!b->visible) return;
@@ -1312,14 +1311,6 @@ static void draw_button_native(int idx, int win_w, float opacity_mul) {
     } else if (b->rail == RAIL_NONE) {
         close_l = true;
         close_r = true;
-    } else if (b->rail == RAIL_STRIP && !s_is_portrait) {
-        /* Landscape top bar has two clusters flanking the score: close the two inner ends cleanly */
-        bool is_left_end = (s_btns[BTN_IDX_CAM].visible && idx == BTN_IDX_CAM) ||
-                           (!s_btns[BTN_IDX_CAM].visible && idx == BTN_IDX_SOFT_L);
-        bool is_right_start = (s_btns[BTN_IDX_BRAKE].visible && idx == BTN_IDX_BRAKE) ||
-                              (!s_btns[BTN_IDX_BRAKE].visible && idx == BTN_IDX_SOFT_R);
-        if (is_left_end)    close_r = true;
-        if (is_right_start) close_l = true;
     }
 
     /* Flat RGB444 fill with exact lerp_rgb444_white click flash */
@@ -1348,7 +1339,8 @@ static void draw_button_native(int idx, int win_w, float opacity_mul) {
         wing_a = min_f(1.0f, 0.98f * a_scale);
     } else {
         wr = b->rim_r; wg = b->rim_g; wb = b->rim_b;
-        float idle_wa = (b->rail == RAIL_STRIP) ? 0.80f : 0.90f;
+        bool is_top_util = (b->id == CTRL_BTN_CAM || b->id == CTRL_BTN_SOFT_R);
+        float idle_wa = is_top_util ? 0.80f : 0.90f;
         wing_a = clamp_f(idle_wa * a_scale, 0.34f, 0.96f);
     }
 
@@ -1498,8 +1490,8 @@ static void draw_steer_pad_native(const float r[4], bool is_left, int win_w,
     lerp_to_white(PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B, flash * 0.85f, &wr, &wg, &wb);
 
     float pw = r[2] - r[0], ph = r[3] - r[1];
-    float max_bevel = min_f(ph * 0.25f, 9.5f * s_virt_px);
-    float max_rh    = min_f(ph * 0.13f, 3.8f * s_virt_px);
+    float max_bevel = min_f(ph * 0.24f, 11.0f * s_virt_px);
+    float max_rh    = min_f(ph * 0.12f, 4.2f * s_virt_px);
 
     float rail_l = is_left ? 0.0f : -1.0f;
     float rail_r = is_left ? -1.0f : (float)win_w;
@@ -1515,11 +1507,11 @@ static void draw_steer_pad_native(const float r[4], bool is_left, int win_w,
     lerp_to_white(PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B, flash * 0.90f, &tr, &tg, &tb);
     float ta = clamp_f(0.96f * (0.60f + 0.40f * opacity_mul), 0.44f, 1.0f);
 
-    float tri_sz = min_f(dp_px(10.5f), min_f(pw, ph) * 0.16f);
-    draw_selector_tri(cx, cy - dp_px(8.5f), tri_sz, tri_sz * 0.90f,
+    float tri_sz = min_f(dp_px(13.5f), min_f(pw, ph) * 0.17f);
+    draw_selector_tri(cx, cy - ph * 0.13f, tri_sz, tri_sz * 0.90f,
                       is_left ? -90.0f : 90.0f, tr, tg, tb, ta);
-    gl_ui_text_centered(is_left ? "Left" : "Right", cx, cy + dp_px(12.5f),
-                        clamp_f(ph * 0.18f, dp_px(9.8f), dp_px(12.5f)),
+    gl_ui_text_centered(is_left ? "Left" : "Right", cx, cy + ph * 0.18f,
+                        clamp_f(ph * 0.17f, dp_px(10.5f), dp_px(14.0f)),
                         tr, tg, tb, ta);
 }
 
@@ -1579,53 +1571,6 @@ void touch_controls_render(int win_w, int win_h) {
         }
         gl_ui_end();
         return;
-    }
-
-    /* 1. Gap-only Snakes #110066 horizontal rails + matching top/bottom hairlines linking top utility strip
-     *    (zero double-blended overlap inside translucent buttons!) */
-    if (s_btns[BTN_IDX_SOFT_L].visible && s_btns[BTN_IDX_SOFT_L].rail == RAIL_STRIP) {
-        float rail_cy = (s_btns[BTN_IDX_SOFT_L].y0 + s_btns[BTN_IDX_SOFT_L].y1) * 0.5f;
-        float bar_h   = s_btns[BTN_IDX_SOFT_L].y1 - s_btns[BTN_IDX_SOFT_L].y0;
-        float rh      = max_f(1.5f, bar_h / 9.0f);
-        float a_scale = 0.56f + 0.44f * opacity_mul;
-        float rail_a  = clamp_f(0.91f * a_scale, 0.36f, 0.98f);
-        float wing_a  = clamp_f(0.80f * a_scale, 0.34f, 0.96f);
-        float ht      = top_strip_hairline_t(bar_h);
-
-        if (s_is_portrait) {
-            int order[4];
-            int count = 0;
-            order[count++] = BTN_IDX_SOFT_L;
-            if (s_btns[BTN_IDX_CAM].visible) order[count++] = BTN_IDX_CAM;
-            if (s_btns[BTN_IDX_BRAKE].visible) order[count++] = BTN_IDX_BRAKE;
-            order[count++] = BTN_IDX_SOFT_R;
-
-            float cur_x = 0.0f;
-            for (int i = 0; i < count; i++) {
-                draw_rail_gap_segment(cur_x, s_btns[order[i]].x0, rail_cy, rh, rail_a, ht, wing_a);
-                cur_x = s_btns[order[i]].x1;
-            }
-            draw_rail_gap_segment(cur_x, (float)win_w, rail_cy, rh, rail_a, ht, wing_a);
-        } else {
-            /* Left cluster: 0 -> Menu [-> Cam] */
-            int l_ord[2] = { BTN_IDX_SOFT_L, BTN_IDX_CAM };
-            int l_cnt = s_btns[BTN_IDX_CAM].visible ? 2 : 1;
-            float cur_x = 0.0f;
-            for (int i = 0; i < l_cnt; i++) {
-                draw_rail_gap_segment(cur_x, s_btns[l_ord[i]].x0, rail_cy, rh, rail_a, ht, wing_a);
-                cur_x = s_btns[l_ord[i]].x1;
-            }
-
-            /* Right cluster: [Brake ->] Pause -> win_w */
-            int r_ord[2];
-            int r_cnt = 0;
-            if (s_btns[BTN_IDX_BRAKE].visible) r_ord[r_cnt++] = BTN_IDX_BRAKE;
-            r_ord[r_cnt++] = BTN_IDX_SOFT_R;
-            for (int i = 0; i + 1 < r_cnt; i++) {
-                draw_rail_gap_segment(s_btns[r_ord[i]].x1, s_btns[r_ord[i + 1]].x0, rail_cy, rh, rail_a, ht, wing_a);
-            }
-            draw_rail_gap_segment(s_btns[r_ord[r_cnt - 1]].x1, (float)win_w, rail_cy, rh, rail_a, ht, wing_a);
-        }
     }
 
     if (s_eff_layout == 2) {

@@ -89,7 +89,8 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix" \
-            -DCMAKE_EXE_LINKER_FLAGS='-Wl,-rpath,$ORIGIN'
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN'
           cmake --build build -j"$(nproc)"
 
       - name: Stage and verify portable Linux bundle
@@ -102,6 +103,10 @@ jobs:
           chmod +x "$STAGE/snakes_recomp"
           echo "=== RUNPATH / NEEDED ==="
           readelf -d "$STAGE/snakes_recomp" | grep -E "NEEDED|RUNPATH|RPATH"
+          if ! readelf -d "$STAGE/snakes_recomp" | grep -Fq '[$ORIGIN]'; then
+            echo "::error::Expected RUNPATH [\$ORIGIN] not found in snakes_recomp!"
+            exit 1
+          fi
           echo "=== LDD CHECK ==="
           LDD_OUT=$(ldd "$STAGE/snakes_recomp")
           printf '%s\n' "$LDD_OUT"
