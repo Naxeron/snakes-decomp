@@ -200,8 +200,8 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
         jboolean hd_renderer, jboolean widescreen, jboolean hq_audio,
         jboolean audio_reverb, jint audio_volume,
         jboolean hd_font, jboolean high_fps, jboolean hd_fog,
-        jboolean hd_bloom, jint msaa_samples, jboolean show_fps,
-        jboolean smooth_sprites) {
+        jboolean hd_shaders, jboolean hd_bloom, jint msaa_samples,
+        jboolean show_fps, jint hd_sprites) {
     (void)env;
     (void)clazz;
     int msaa = (int)msaa_samples;
@@ -211,19 +211,23 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
     int vol = (int)audio_volume;
     if (vol < 0) vol = 0;
     else if (vol > 100) vol = 100;
+    int spr = (int)hd_sprites;
+    if (spr < 0) spr = 0;
+    else if (spr > 2) spr = 2;
     pthread_mutex_lock(&s_lock);
-    s_cfg_pending.hd_renderer    = (hd_renderer == JNI_TRUE);
-    s_cfg_pending.widescreen     = (widescreen == JNI_TRUE);
-    s_cfg_pending.hq_audio       = (hq_audio == JNI_TRUE);
-    s_cfg_pending.audio_reverb   = (audio_reverb == JNI_TRUE);
-    s_cfg_pending.audio_volume   = vol;
-    s_cfg_pending.hd_font        = (hd_font == JNI_TRUE);
-    s_cfg_pending.interp_60fps   = (high_fps == JNI_TRUE);
-    s_cfg_pending.hd_fog         = (hd_fog == JNI_TRUE);
-    s_cfg_pending.hd_bloom       = (hd_bloom == JNI_TRUE);
-    s_cfg_pending.msaa_samples   = msaa;
-    s_cfg_pending.show_fps       = (show_fps == JNI_TRUE);
-    s_cfg_pending.smooth_sprites = (smooth_sprites == JNI_TRUE);
+    s_cfg_pending.hd_renderer  = (hd_renderer == JNI_TRUE);
+    s_cfg_pending.widescreen   = (widescreen == JNI_TRUE);
+    s_cfg_pending.hq_audio     = (hq_audio == JNI_TRUE);
+    s_cfg_pending.audio_reverb = (audio_reverb == JNI_TRUE);
+    s_cfg_pending.audio_volume = vol;
+    s_cfg_pending.hd_font      = (hd_font == JNI_TRUE);
+    s_cfg_pending.interp_60fps = (high_fps == JNI_TRUE);
+    s_cfg_pending.hd_fog       = (hd_fog == JNI_TRUE);
+    s_cfg_pending.hd_shaders   = (hd_shaders == JNI_TRUE);
+    s_cfg_pending.hd_bloom     = (hd_bloom == JNI_TRUE);
+    s_cfg_pending.msaa_samples = msaa;
+    s_cfg_pending.show_fps     = (show_fps == JNI_TRUE);
+    s_cfg_pending.hd_sprites   = spr;
     s_cfg_dirty = true;
     pthread_mutex_unlock(&s_lock);
 }

@@ -15,10 +15,12 @@ typedef struct PortConfig {
     bool hd_font;         /* F8: FreeType native-HD TTF text vs crisp pixel font */
     bool interp_60fps;    /* F9: smooth 60/120/144+ Hz 3D engine-level high-FPS mode */
     bool hd_fog;          /* F10: smooth per-pixel GPU horizon fog & seamless toroidal wrap */
-    bool hd_bloom;        /* F12: optional dual-pass neon bloom on 3D arena/wireframes */
+    bool hd_shaders;      /* Shift+F10: 24-bit 3D lighting, specular/rim, cyber-glass tiles & horizon sky */
+    bool hd_bloom;        /* F12: dual-scale neon bloom on 3D arena/wireframes */
     int  msaa_samples;    /* Shift+F5: 0 (Off), 2 (2x), or 4 (4x) MSAA on HD FBO */
     bool show_fps;        /* F4: compact FPS & frame-time HUD overlay */
-    bool smooth_sprites;  /* Bilinear vs nearest filtering on 2D sprites */
+    int  hd_sprites;      /* Shift+F8: 0=Crisp Pixel, 1=Smooth Bilinear, 2=HD 4xBRZ */
+    bool smooth_sprites;  /* Legacy alias kept synced with hd_sprites >= 1 */
     bool skip_intro;      /* Skip ~22s boot splash logos while still running staged asset loaders */
     bool dump_dl_stats;   /* Diagnostic: log display-list opcode statistics */
 

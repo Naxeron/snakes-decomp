@@ -324,10 +324,13 @@ static void cycle_desktop_controls_preset(void) {
 }
 
 static void update_window_title(SDL_Window *win) {
-    char title[340];
+    char title[384];
     const char *aud_lbl = !g_cfg.hq_audio ? "8kHz" : (g_cfg.audio_reverb ? "44kHz+Rev" : "44kHz");
+    const char *spr_lbl = (g_cfg.hd_sprites >= 2) ? "4xBRZ" : (g_cfg.hd_sprites == 1 ? "Smooth" : "Px");
+    const char *fx_lbl  = (g_cfg.hd_fog && g_cfg.hd_shaders) ? "Fog+HD"
+                        : (g_cfg.hd_fog ? "Fog" : (g_cfg.hd_shaders ? "HD" : "Flat"));
     snprintf(title, sizeof(title),
-             "Snakes HD  |  F3:%s  F4:%s  F5:%s(%dx)  F6:%s  F7:%s  F8:%s  F9:%s  F10:%s  F12:%s  F11:Full",
+             "Snakes HD  |  F3:%s  F4:%s  F5:%s(%dx)  F6:%s  F7:%s  F8:%s/%s  F9:%s  F10:%s  F12:%s  F11:Full",
              desktop_preset_label(),
              g_cfg.show_fps     ? "FPS"      : "NoFPS",
              g_cfg.hd_renderer  ? "HD-GL"    : "Orig-SW",
@@ -335,8 +338,9 @@ static void update_window_title(SDL_Window *win) {
              g_cfg.widescreen   ? "16:9"     : "4:5",
              aud_lbl,
              g_cfg.hd_font      ? "HD-Font"  : "Px-Font",
+             spr_lbl,
              g_cfg.interp_60fps ? "High-FPS" : "21FPS",
-             g_cfg.hd_fog       ? "Fog"      : "NoFog",
+             fx_lbl,
              g_cfg.hd_bloom     ? "Bloom"    : "NoBloom");
     SDL_SetWindowTitle(win, title);
 }
@@ -737,6 +741,10 @@ int main(int argc, char **argv) {
             g_cfg.interp_60fps = false;
         } else if (strcmp(argv[i], "--no-fog") == 0) {
             g_cfg.hd_fog = false;
+        } else if (strcmp(argv[i], "--no-hd-shaders") == 0) {
+            g_cfg.hd_shaders = false;
+        } else if (strcmp(argv[i], "--hd-shaders") == 0) {
+            g_cfg.hd_shaders = true;
         } else if (strcmp(argv[i], "--no-bloom") == 0) {
             g_cfg.hd_bloom = false;
         } else if (strcmp(argv[i], "--bloom") == 0) {
@@ -746,7 +754,14 @@ int main(int argc, char **argv) {
             g_cfg.msaa_samples = (v <= 0) ? 0 : (v <= 2 ? 2 : 4);
         } else if (strcmp(argv[i], "--fps") == 0) {
             g_cfg.show_fps = true;
+        } else if (strcmp(argv[i], "--pixel-sprites") == 0) {
+            g_cfg.hd_sprites = 0;
+            g_cfg.smooth_sprites = false;
         } else if (strcmp(argv[i], "--smooth-sprites") == 0) {
+            g_cfg.hd_sprites = 1;
+            g_cfg.smooth_sprites = true;
+        } else if (strcmp(argv[i], "--hd-sprites") == 0) {
+            g_cfg.hd_sprites = 2;
             g_cfg.smooth_sprites = true;
         } else if (strcmp(argv[i], "--skip-intro") == 0) {
             g_cfg.skip_intro = true;
@@ -1064,12 +1079,19 @@ int main(int argc, char **argv) {
                         g_cfg.hq_audio = !g_cfg.hq_audio;
                         audio_hq_reset();
                         cfg_changed = true;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F8 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                        g_cfg.hd_sprites = (g_cfg.hd_sprites >= 2) ? 1 : (g_cfg.hd_sprites == 1 ? 0 : 2);
+                        g_cfg.smooth_sprites = (g_cfg.hd_sprites > 0);
+                        cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F8) {
                         g_cfg.hd_font = !g_cfg.hd_font;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F9) {
                         g_cfg.interp_60fps = !g_cfg.interp_60fps;
                         interp_reset();
+                        cfg_changed = true;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F10 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                        g_cfg.hd_shaders = !g_cfg.hd_shaders;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F10) {
                         g_cfg.hd_fog = !g_cfg.hd_fog;
@@ -1168,10 +1190,12 @@ int main(int argc, char **argv) {
             g_cfg.hd_font        = acfg.hd_font;
             g_cfg.interp_60fps   = acfg.interp_60fps;
             g_cfg.hd_fog         = acfg.hd_fog;
+            g_cfg.hd_shaders     = acfg.hd_shaders;
             g_cfg.hd_bloom       = acfg.hd_bloom;
             g_cfg.msaa_samples   = (acfg.msaa_samples <= 0) ? 0 : (acfg.msaa_samples <= 2 ? 2 : 4);
             g_cfg.show_fps       = acfg.show_fps;
-            g_cfg.smooth_sprites = acfg.smooth_sprites;
+            g_cfg.hd_sprites     = acfg.hd_sprites < 0 ? 0 : (acfg.hd_sprites > 2 ? 2 : acfg.hd_sprites);
+            g_cfg.smooth_sprites = (g_cfg.hd_sprites > 0);
             audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
             if (need_interp_reset) interp_reset();
             if (need_audio_reset)  audio_hq_reset();

@@ -996,8 +996,15 @@ public final class SnakesGameActivity extends SDLActivity
         }));
         displayTab.addView(SnakesUi.makeDivider(this));
 
+        displayTab.addView(new SnakesUi.ToggleRow(this, "HD Lighting & Backdrop",
+                "Smooth 24-bit sheen, cyber-glass tiles & starfield", prefs.hdShaders, v -> {
+            prefs.hdShaders = v;
+            applyLivePrefs();
+        }));
+        displayTab.addView(SnakesUi.makeDivider(this));
+
         displayTab.addView(new SnakesUi.ToggleRow(this, "Neon Bloom",
-                "Soft glow on lit tiles, snakes & pickups", prefs.hdBloom, v -> {
+                "Dual-scale screen-blended glow on lit 3D neon", prefs.hdBloom, v -> {
             prefs.hdBloom = v;
             applyLivePrefs();
         }));
@@ -1051,10 +1058,39 @@ public final class SnakesGameActivity extends SDLActivity
         }));
         displayTab.addView(SnakesUi.makeDivider(this));
 
-        displayTab.addView(new SnakesUi.ToggleRow(this, "Smooth 2D Sprites", null, prefs.smoothSprites, v -> {
-            prefs.smoothSprites = v;
+        displayTab.addView(SnakesUi.makeSectionLabel(this, "2D SPRITE UPSCALING", 10, 6));
+        SnakesUi.HexBarButton btnSprPx     = makeSegBtn("Pixel", 34f);
+        SnakesUi.HexBarButton btnSprSmooth = makeSegBtn("Smooth", 34f);
+        SnakesUi.HexBarButton btnSprXbrz   = makeSegBtn("4xBRZ", 34f);
+        Runnable syncSprBtns = () -> {
+            btnSprPx.setStyle(prefs.hdSprites == GamePrefs.SPRITES_PIXEL
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+            btnSprSmooth.setStyle(prefs.hdSprites == GamePrefs.SPRITES_SMOOTH
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+            btnSprXbrz.setStyle(prefs.hdSprites >= GamePrefs.SPRITES_XBRZ
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        };
+        syncSprBtns.run();
+        btnSprPx.setOnClickListener(v -> {
+            prefs.hdSprites = GamePrefs.SPRITES_PIXEL;
+            syncSprBtns.run();
             applyLivePrefs();
-        }));
+        });
+        btnSprSmooth.setOnClickListener(v -> {
+            prefs.hdSprites = GamePrefs.SPRITES_SMOOTH;
+            syncSprBtns.run();
+            applyLivePrefs();
+        });
+        btnSprXbrz.setOnClickListener(v -> {
+            prefs.hdSprites = GamePrefs.SPRITES_XBRZ;
+            syncSprBtns.run();
+            applyLivePrefs();
+        });
+        LinearLayout sprRow = makeSegRow(btnSprPx, btnSprSmooth, btnSprXbrz);
+        LinearLayout.LayoutParams sprLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sprLp.bottomMargin = dp(8);
+        displayTab.addView(sprRow, sprLp);
         displayTab.addView(SnakesUi.makeDivider(this));
 
         displayTab.addView(SnakesUi.makeSectionLabel(this, "AUDIO", 10, 2));

@@ -27,6 +27,10 @@ public final class GamePrefs {
     public static final int STEER_4WAY_FIXED  = 1;
     public static final int STEER_4WAY_CHASE  = 2;
 
+    public static final int SPRITES_PIXEL  = 0;
+    public static final int SPRITES_SMOOTH = 1;
+    public static final int SPRITES_XBRZ   = 2;
+
     public boolean hdRenderer    = true;
     public boolean widescreen    = true;
     public boolean hqAudio       = true;
@@ -35,10 +39,11 @@ public final class GamePrefs {
     public boolean hdFont        = true;
     public boolean highFps       = true;
     public boolean hdFog         = true;
+    public boolean hdShaders     = true;
     public boolean hdBloom       = true;
     public int     msaaSamples   = 4;     // 0, 2, or 4
     public boolean showFps       = false;
-    public boolean smoothSprites = false;
+    public int     hdSprites     = SPRITES_XBRZ;
     public boolean skipIntro     = false;
 
     public String  touchMode     = TOUCH_AUTO;
@@ -152,10 +157,15 @@ public final class GamePrefs {
             p.hdFont        = Boolean.parseBoolean(props.getProperty("hdFont", "true"));
             p.highFps       = Boolean.parseBoolean(props.getProperty("highFps", "true"));
             p.hdFog         = Boolean.parseBoolean(props.getProperty("hdFog", "true"));
+            p.hdShaders     = Boolean.parseBoolean(props.getProperty("hdShaders", "true"));
             p.hdBloom       = Boolean.parseBoolean(props.getProperty("hdBloom", "true"));
             p.msaaSamples   = sanitizeMsaa(parseIntClamped(props, "msaaSamples", 4, 0, 4));
             p.showFps       = Boolean.parseBoolean(props.getProperty("showFps", "false"));
-            p.smoothSprites = Boolean.parseBoolean(props.getProperty("smoothSprites", "false"));
+            if (props.containsKey("hdSprites")) {
+                p.hdSprites = parseIntClamped(props, "hdSprites", SPRITES_XBRZ, SPRITES_PIXEL, SPRITES_XBRZ);
+            } else {
+                p.hdSprites = SPRITES_XBRZ;
+            }
             p.skipIntro     = Boolean.parseBoolean(props.getProperty("skipIntro", "false"));
             p.touchMode     = props.getProperty("touchMode", TOUCH_AUTO);
             if (!TOUCH_AUTO.equals(p.touchMode) && !TOUCH_ALWAYS.equals(p.touchMode) && !TOUCH_HIDDEN.equals(p.touchMode)) {
@@ -205,10 +215,13 @@ public final class GamePrefs {
         props.setProperty("hdFont", Boolean.toString(hdFont));
         props.setProperty("highFps", Boolean.toString(highFps));
         props.setProperty("hdFog", Boolean.toString(hdFog));
+        props.setProperty("hdShaders", Boolean.toString(hdShaders));
         props.setProperty("hdBloom", Boolean.toString(hdBloom));
         props.setProperty("msaaSamples", Integer.toString(sanitizeMsaa(msaaSamples)));
         props.setProperty("showFps", Boolean.toString(showFps));
-        props.setProperty("smoothSprites", Boolean.toString(smoothSprites));
+        int spr = Math.max(SPRITES_PIXEL, Math.min(SPRITES_XBRZ, hdSprites));
+        props.setProperty("hdSprites", Integer.toString(spr));
+        props.setProperty("smoothSprites", Boolean.toString(spr > SPRITES_PIXEL));
         props.setProperty("skipIntro", Boolean.toString(skipIntro));
         props.setProperty("touchMode", touchMode);
         props.setProperty("touchOpacity", Integer.toString(touchOpacity));
@@ -268,6 +281,7 @@ public final class GamePrefs {
         if (!hdFont)       args.add("--pixel-font");
         if (!highFps)      args.add("--no-high-fps");
         if (!hdFog)        args.add("--no-fog");
+        if (!hdShaders)    args.add("--no-hd-shaders");
         if (!hdBloom)      args.add("--no-bloom");
         int msaa = sanitizeMsaa(msaaSamples);
         if (msaa != 4) {
@@ -275,7 +289,9 @@ public final class GamePrefs {
             args.add(Integer.toString(msaa));
         }
         if (showFps)       args.add("--fps");
-        if (smoothSprites) args.add("--smooth-sprites");
+        if (hdSprites == SPRITES_PIXEL)       args.add("--pixel-sprites");
+        else if (hdSprites == SPRITES_SMOOTH) args.add("--smooth-sprites");
+        else                                  args.add("--hd-sprites");
         if (skipIntro)     args.add("--skip-intro");
 
         if (ctrlTapLatch)  args.add("--ctrl-tap-latch");
@@ -304,8 +320,9 @@ public final class GamePrefs {
         SnakesNative.nativeSetConfig(
                 hdRenderer, widescreen, hqAudio, audioReverb,
                 Math.max(0, Math.min(100, audioVolume)),
-                hdFont, highFps, hdFog,
-                hdBloom, sanitizeMsaa(msaaSamples), showFps, smoothSprites);
+                hdFont, highFps, hdFog, hdShaders,
+                hdBloom, sanitizeMsaa(msaaSamples), showFps,
+                Math.max(SPRITES_PIXEL, Math.min(SPRITES_XBRZ, hdSprites)));
         SnakesNative.nativeSetControls(
                 ctrlTapLatch, ctrlTurnQueue, ctrlCornerGrace, ctrlSteerMode,
                 ctrlTurnSnap, ctrlCamStiffness, ctrlLowLatency);

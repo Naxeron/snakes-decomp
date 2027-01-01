@@ -67,10 +67,11 @@ public final class SnakesNative {
             boolean hdFont,
             boolean highFps,
             boolean hdFog,
+            boolean hdShaders,
             boolean hdBloom,
             int msaaSamples,
             boolean showFps,
-            boolean smoothSprites
+            int hdSprites
     );
     public static native void nativeSetControls(
             boolean tapLatch,

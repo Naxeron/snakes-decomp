@@ -31,9 +31,11 @@ void hooks_init_defaults(void) {
     g_cfg.hd_font           = true;
     g_cfg.interp_60fps      = true;
     g_cfg.hd_fog            = true;
+    g_cfg.hd_shaders        = true;
     g_cfg.hd_bloom          = true;
     g_cfg.msaa_samples      = 4;
     g_cfg.show_fps          = false;
+    g_cfg.hd_sprites        = 2;
     g_cfg.smooth_sprites    = false;
     g_cfg.skip_intro        = false;
     g_cfg.dump_dl_stats     = false;
@@ -87,6 +89,7 @@ bool hooks_load_ini(const char *save_dir) {
     FILE *f = fopen(path, "r");
     if (!f) return false;
     char line[256];
+    bool saw_hd_sprites = false;
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
         while (*p && isspace((unsigned char)*p)) p++;
@@ -110,10 +113,18 @@ bool hooks_load_ini(const char *save_dir) {
         else if (SDL_strcasecmp(k, "hd_font") == 0)            g_cfg.hd_font           = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "interp_60fps") == 0)       g_cfg.interp_60fps      = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "hd_fog") == 0)             g_cfg.hd_fog            = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "hd_shaders") == 0)         g_cfg.hd_shaders        = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "hd_bloom") == 0)           g_cfg.hd_bloom          = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "msaa_samples") == 0)       g_cfg.msaa_samples      = sanitize_msaa(atoi(v));
         else if (SDL_strcasecmp(k, "show_fps") == 0)           g_cfg.show_fps          = parse_ini_bool(v);
-        else if (SDL_strcasecmp(k, "smooth_sprites") == 0)     g_cfg.smooth_sprites    = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "hd_sprites") == 0) {
+            g_cfg.hd_sprites = clamp_int(atoi(v), 0, 2);
+            g_cfg.smooth_sprites = (g_cfg.hd_sprites == 1);
+            saw_hd_sprites = true;
+        } else if (SDL_strcasecmp(k, "smooth_sprites") == 0) {
+            g_cfg.smooth_sprites = parse_ini_bool(v);
+            if (!saw_hd_sprites && g_cfg.smooth_sprites) g_cfg.hd_sprites = 1;
+        }
         else if (SDL_strcasecmp(k, "skip_intro") == 0)         g_cfg.skip_intro        = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "ctrl_tap_latch") == 0)     g_cfg.ctrl_tap_latch    = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "ctrl_turn_queue") == 0)    g_cfg.ctrl_turn_queue   = parse_ini_bool(v);
@@ -141,10 +152,12 @@ bool hooks_save_ini(const char *save_dir) {
     fprintf(f, "hd_font=%d\n", g_cfg.hd_font ? 1 : 0);
     fprintf(f, "interp_60fps=%d\n", g_cfg.interp_60fps ? 1 : 0);
     fprintf(f, "hd_fog=%d\n", g_cfg.hd_fog ? 1 : 0);
+    fprintf(f, "hd_shaders=%d\n", g_cfg.hd_shaders ? 1 : 0);
     fprintf(f, "hd_bloom=%d\n", g_cfg.hd_bloom ? 1 : 0);
     fprintf(f, "msaa_samples=%d\n", sanitize_msaa(g_cfg.msaa_samples));
     fprintf(f, "show_fps=%d\n", g_cfg.show_fps ? 1 : 0);
-    fprintf(f, "smooth_sprites=%d\n", g_cfg.smooth_sprites ? 1 : 0);
+    fprintf(f, "hd_sprites=%d\n", clamp_int(g_cfg.hd_sprites, 0, 2));
+    fprintf(f, "smooth_sprites=%d\n", (g_cfg.hd_sprites == 1) ? 1 : 0);
     fprintf(f, "skip_intro=%d\n", g_cfg.skip_intro ? 1 : 0);
     fprintf(f, "\n[audio]\n");
     fprintf(f, "hq_audio=%d\n", g_cfg.hq_audio ? 1 : 0);

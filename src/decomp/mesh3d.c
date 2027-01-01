@@ -3,15 +3,48 @@
 #include "../runtime/mem.h"
 #include "../runtime/hooks.h"
 #include "../renderer/gl_renderer.h"
+#include <math.h>
 #include <stdio.h>
+
+/*
+ * HD-only metadata packed into unused upper bits of TDlVert::clip (bits 0..5 are Symbian outcodes):
+ *   bit 31      (0x80000000): GPU per-pixel fog active
+ *   bit 30      (0x40000000): Emissive fog mode (!iFogEnabled)
+ *   bit 29      (0x20000000): True 3D geometry marker (always set when iIs3DMode != 0 in HD mode)
+ *   bits 27..28 (0x18000000): HD material class:
+ *                               0 = plain / 2D UI
+ *                               1 = 3D cyber-glass floor tile (quad / hex)
+ *                               2 = 3D smooth-lit solid (24-bit diff in bits 8..15, spec/rim in bits 16..23)
+ *                               3 = 3D pre-shaded solid (walls / pyramids / cubes)
+ */
+#define HD_CLIP_FOG_ACTIVE  0x80000000u
+#define HD_CLIP_FOG_EMIS    0x40000000u
+#define HD_CLIP_IS_3D       0x20000000u
+#define HD_CLIP_MAT_SHIFT   27u
+#define HD_CLIP_DIFF_SHIFT  8u
+#define HD_CLIP_SPEC_SHIFT  16u
 
 static inline bool hd_gpu_fog_active(const CRenderer3D *r) {
     return r->iIs3DMode != 0 && g_cfg.hd_renderer && g_cfg.hd_fog && gl_renderer_is_ready();
 }
 
+static inline bool hd_3d_shaders_active(const CRenderer3D *r) {
+    return r->iIs3DMode != 0 && g_cfg.hd_renderer && g_cfg.hd_shaders && gl_renderer_is_ready();
+}
+
+static inline uint32_t hd_pack_clip_flags(const CRenderer3D *r, uint32_t clip, uint32_t hd_extra) {
+    uint32_t out = clip & 0x3Fu;
+    if (hd_gpu_fog_active(r)) {
+        out |= HD_CLIP_FOG_ACTIVE | (r->iFogEnabled ? 0u : HD_CLIP_FOG_EMIS);
+    }
+    if (r->iIs3DMode != 0 && g_cfg.hd_renderer && gl_renderer_is_ready()) {
+        out |= HD_CLIP_IS_3D | hd_extra;
+    }
+    return out;
+}
+
 static inline uint32_t hd_fog_clip_flags(const CRenderer3D *r, uint32_t clip) {
-    if (!hd_gpu_fog_active(r)) return clip;
-    return clip | 0x80000000u | (r->iFogEnabled ? 0u : 0x40000000u);
+    return hd_pack_clip_flags(r, clip, 0u);
 }
 
 /* ================= Display-List Vertex Layout (20 bytes) ================= */
@@ -125,9 +158,9 @@ static inline bool is_backface_culled(const CRenderer3D *r,
     return cross < 0;
 }
 
-static void apply_face_lighting(const CRenderer3D *r, const TRendMaterial *mat,
-                                const TVector4 *w0, const TVector4 *w1, const TVector4 *w2,
-                                uint32_t *colors, int32_t nverts) {
+static uint32_t apply_face_lighting(const CRenderer3D *r, const TRendMaterial *mat,
+                                    const TVector4 *w0, const TVector4 *w1, const TVector4 *w2,
+                                    uint32_t *colors, int32_t nverts) {
     TVector4 e1 = { w1->x - w0->x, w1->y - w0->y, w1->z - w0->z, FX_ONE };
     TVector4 e2 = { w2->x - w0->x, w2->y - w0->y, w2->z - w0->z, FX_ONE };
     TVector4 a, b;
@@ -140,6 +173,58 @@ static void apply_face_lighting(const CRenderer3D *r, const TRendMaterial *mat,
         fx_mul(a.x, b.y) - fx_mul(a.y, b.x),
         FX_ONE
     };
+
+    /* Smooth 24-bit floating-point directional + hemisphere + specular/rim lighting for HD GL */
+    if (hd_3d_shaders_active(r) && (mat->iColorMode == 1 || mat->iColorMode == 2)) {
+        float fnx = (float)n.x, fny = (float)n.y, fnz = (float)n.z;
+        float flen = sqrtf(fnx * fnx + fny * fny + fnz * fnz);
+        if (flen > 1e-4f) {
+            float inv = 1.0f / flen;
+            fnx *= inv; fny *= inv; fnz *= inv;
+        } else {
+            fnx = 0.0f; fny = 1.0f; fnz = 0.0f;
+        }
+        float lx = (float)r->iLightDir.x / 4096.0f;
+        float ly = (float)r->iLightDir.y / 4096.0f;
+        float lz = (float)r->iLightDir.z / 4096.0f;
+        float llen = sqrtf(lx * lx + ly * ly + lz * lz);
+        if (llen > 1e-4f) { lx /= llen; ly /= llen; lz /= llen; }
+        else              { lx = 0.35f; ly = 0.85f; lz = -0.39f; }
+
+        float l_int = (float)r->iLightIntensity / 4096.0f;
+        if (l_int < 0.25f) l_int = 0.25f;
+        if (l_int > 1.50f) l_int = 1.50f;
+
+        float ndotl = fnx * lx + fny * ly + fnz * lz;
+        /* Rich 24-bit directional contrast + subtle hemisphere lift for sculpted 3D snake & pickups */
+        float diff = 0.54f + 0.52f * l_int * ndotl + 0.10f * fny;
+        if (diff < 0.22f) diff = 0.22f;
+        if (diff > 1.25f) diff = 1.25f;
+
+        /* Blinn-Phong glossy highlight + subtle top/grazing neon rim */
+        float vx = 0.16f, vy = 0.72f, vz = -0.68f;
+        float hx = lx + vx, hy = ly + vy, hz = lz + vz;
+        float hlen = sqrtf(hx * hx + hy * hy + hz * hz);
+        if (hlen > 1e-4f) { hx /= hlen; hy /= hlen; hz /= hlen; }
+        float ndoth = fnx * hx + fny * hy + fnz * hz;
+        if (ndoth < 0.0f) ndoth = 0.0f;
+        float spec = powf(ndoth, 8.0f) * 0.54f;
+        float rim_f = 1.0f - fabsf(fnz);
+        float rim = (rim_f * rim_f) * 0.26f * (fny > -0.2f ? (0.45f + 0.55f * (fny > 0.0f ? fny : 0.0f)) : 0.2f);
+        float sheen = spec + rim;
+        if (sheen > 0.95f) sheen = 0.95f;
+
+        if (mat->iColorMode == 2) {
+            uint32_t c0 = colors[0];
+            for (int32_t k = 1; k < nverts; k++) colors[k] = c0;
+        }
+        uint32_t diff8 = (uint32_t)(int)(diff * (255.0f / 1.35f) + 0.5f);
+        if (diff8 > 255u) diff8 = 255u;
+        uint32_t spec8 = (uint32_t)(int)(sheen * 255.0f + 0.5f);
+        if (spec8 > 255u) spec8 = 255u;
+        return (2u << HD_CLIP_MAT_SHIFT) | (diff8 << HD_CLIP_DIFF_SHIFT) | (spec8 << HD_CLIP_SPEC_SHIFT);
+    }
+
     TFixed len = math_fixed_sqrt(vec3_dot(&n, &n));
     if (len != 0) vec3_div_eq(&n, len);
 
@@ -162,6 +247,7 @@ static void apply_face_lighting(const CRenderer3D *r, const TRendMaterial *mat,
         uint32_t lit = (uint32_t)lut[(level << 12) | (c & 0xFFFu)] | (c & 0xF000u);
         for (int32_t k = 0; k < nverts; k++) colors[k] = lit;
     }
+    return 0u;
 }
 
 static inline uint32_t *dl_begin_packet(CRenderer3D *r, uint32_t tag) {
@@ -176,19 +262,27 @@ static inline uint32_t *dl_begin_packet(CRenderer3D *r, uint32_t tag) {
     return pkt;
 }
 
-static inline void dl_emit_vert(CRenderer3D *r, uint32_t *pkt, bool first,
-                                TFixed x, TFixed y, TFixed z, uint32_t color, uint32_t clip) {
+static inline void dl_emit_vert_ex(CRenderer3D *r, uint32_t *pkt, bool first,
+                                   TFixed x, TFixed y, TFixed z, uint32_t color,
+                                   uint32_t clip, uint32_t hd_extra) {
     TDlVert *dv = GUEST_PTR(TDlVert, r->iDlCursor);
     dv->x = x;
     dv->y = y;
     dv->z = z;
     bool gpu_fog = hd_gpu_fog_active(r);
     dv->color = gpu_fog ? color : rend_apply_depth_fog(r, color, z);
-    dv->clip  = gpu_fog ? hd_fog_clip_flags(r, clip) : clip;
+    dv->clip  = (r->iIs3DMode != 0 && g_cfg.hd_renderer && gl_renderer_is_ready())
+                ? hd_pack_clip_flags(r, clip, hd_extra)
+                : clip;
     if (first || z < (int32_t)pkt[0]) {
         pkt[0] = (uint32_t)z;
     }
     r->iDlCursor += sizeof(TDlVert);
+}
+
+static inline void dl_emit_vert(CRenderer3D *r, uint32_t *pkt, bool first,
+                                TFixed x, TFixed y, TFixed z, uint32_t color, uint32_t clip) {
+    dl_emit_vert_ex(r, pkt, first, x, y, z, color, clip, 0u);
 }
 
 static inline uint32_t line_packet_tag(const CRenderer3D *r, const TRendMaterial *mat, bool aa) {
@@ -308,14 +402,18 @@ void rend_draw_primitives(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     for (int32_t k = 0; k < sides; k++) colors[k] = c;
                 }
 
+                uint32_t hd_extra = 0u;
                 if (r->iSaveWorldVerts) {
                     /* Original quirk: r6 stays at worldVerts[0] across faces in non-indexed 0x41/0x61 */
-                    apply_face_lighting(r, mat, &wv[0], &wv[1], &wv[2], colors, sides);
+                    hd_extra = apply_face_lighting(r, mat, &wv[0], &wv[1], &wv[2], colors, sides);
+                } else if (hd_3d_shaders_active(r)) {
+                    hd_extra = (1u << HD_CLIP_MAT_SHIFT);
                 }
 
                 uint32_t *pkt = dl_begin_packet(r, tag);
                 for (int32_t k = 0; k < sides; k++) {
-                    dl_emit_vert(r, pkt, k == 0, sv[i + k].x, sv[i + k].y, sv[i + k].w, colors[k], codes[i + k]);
+                    dl_emit_vert_ex(r, pkt, k == 0, sv[i + k].x, sv[i + k].y, sv[i + k].w,
+                                    colors[k], codes[i + k], hd_extra);
                 }
                 pkt[0] = (uint32_t)((int32_t)pkt[0] - r->iZBias);
             }
@@ -456,14 +554,17 @@ void rend_draw_indexed(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     colors[0] = colors[1] = colors[2] = c;
                 }
 
+                uint32_t hd_extra = 0u;
                 if (r->iSaveWorldVerts) {
-                    apply_face_lighting(r, mat, &wv[i0], &wv[i1], &wv[i2], colors, 3);
+                    hd_extra = apply_face_lighting(r, mat, &wv[i0], &wv[i1], &wv[i2], colors, 3);
+                } else if (hd_3d_shaders_active(r)) {
+                    hd_extra = (3u << HD_CLIP_MAT_SHIFT);
                 }
 
                 uint32_t *pkt = dl_begin_packet(r, tag);
-                dl_emit_vert(r, pkt, true,  sv[i0].x, sv[i0].y, sv[i0].w, colors[0], codes[i0]);
-                dl_emit_vert(r, pkt, false, sv[i1].x, sv[i1].y, sv[i1].w, colors[1], codes[i1]);
-                dl_emit_vert(r, pkt, false, sv[i2].x, sv[i2].y, sv[i2].w, colors[2], codes[i2]);
+                dl_emit_vert_ex(r, pkt, true,  sv[i0].x, sv[i0].y, sv[i0].w, colors[0], codes[i0], hd_extra);
+                dl_emit_vert_ex(r, pkt, false, sv[i1].x, sv[i1].y, sv[i1].w, colors[1], codes[i1], hd_extra);
+                dl_emit_vert_ex(r, pkt, false, sv[i2].x, sv[i2].y, sv[i2].w, colors[2], codes[i2], hd_extra);
                 pkt[0] = (uint32_t)((int32_t)pkt[0] - r->iZBias);
             }
             break;
@@ -490,14 +591,17 @@ void rend_draw_indexed(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     for (int32_t k = 0; k < sides; k++) colors[k] = c;
                 }
 
+                uint32_t hd_extra = 0u;
                 if (r->iSaveWorldVerts) {
-                    apply_face_lighting(r, mat, &wv[fidx[0]], &wv[fidx[1]], &wv[fidx[2]], colors, sides);
+                    hd_extra = apply_face_lighting(r, mat, &wv[fidx[0]], &wv[fidx[1]], &wv[fidx[2]], colors, sides);
+                } else if (hd_3d_shaders_active(r)) {
+                    hd_extra = (1u << HD_CLIP_MAT_SHIFT);
                 }
 
                 uint32_t *pkt = dl_begin_packet(r, tag);
                 for (int32_t k = 0; k < sides; k++) {
                     uint32_t vi = fidx[k];
-                    dl_emit_vert(r, pkt, k == 0, sv[vi].x, sv[vi].y, sv[vi].w, colors[k], codes[vi]);
+                    dl_emit_vert_ex(r, pkt, k == 0, sv[vi].x, sv[vi].y, sv[vi].w, colors[k], codes[vi], hd_extra);
                 }
                 pkt[0] = (uint32_t)((int32_t)pkt[0] - r->iZBias);
             }

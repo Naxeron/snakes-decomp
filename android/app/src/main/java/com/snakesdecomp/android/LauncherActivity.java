@@ -87,11 +87,15 @@ public final class LauncherActivity extends AppCompatActivity {
     private SnakesUi.HexBarButton btnOptMsaa0;
     private SnakesUi.HexBarButton btnOptMsaa2;
     private SnakesUi.HexBarButton btnOptMsaa4;
+    private SnakesUi.HexBarButton btnOptSprPx;
+    private SnakesUi.HexBarButton btnOptSprSmooth;
+    private SnakesUi.HexBarButton btnOptSprXbrz;
     private SnakesUi.ToggleRow swSkipIntro;
     private SnakesUi.ToggleRow swHdRenderer;
     private SnakesUi.ToggleRow swWidescreen;
     private SnakesUi.ToggleRow swHighFps;
     private SnakesUi.ToggleRow swHdFog;
+    private SnakesUi.ToggleRow swHdShaders;
     private SnakesUi.ToggleRow swHdBloom;
     private SnakesUi.ToggleRow swShowFps;
     private SnakesUi.ToggleRow swHdFont;
@@ -419,8 +423,16 @@ public final class LauncherActivity extends AppCompatActivity {
         panel.addView(swHdFog);
         panel.addView(SnakesUi.makeDivider(this));
 
+        swHdShaders = new SnakesUi.ToggleRow(this, "HD Lighting & Backdrop",
+                "Smooth 24-bit sheen, cyber-glass tiles & starfield", prefs.hdShaders, v -> {
+            prefs.hdShaders = v;
+            prefs.save(this);
+        });
+        panel.addView(swHdShaders);
+        panel.addView(SnakesUi.makeDivider(this));
+
         swHdBloom = new SnakesUi.ToggleRow(this, "Neon Bloom",
-                "Soft glow around lit tiles, snakes & pickups", prefs.hdBloom, v -> {
+                "Dual-scale screen-blended glow on lit 3D neon", prefs.hdBloom, v -> {
             prefs.hdBloom = v;
             prefs.save(this);
         });
@@ -466,6 +478,31 @@ public final class LauncherActivity extends AppCompatActivity {
             prefs.save(this);
         });
         panel.addView(swHdFont);
+        panel.addView(SnakesUi.makeDivider(this));
+
+        panel.addView(SnakesUi.makeSectionLabel(this, "2D SPRITE UPSCALING", 10, 6));
+        btnOptSprPx     = makeOptSegBtn("Pixel");
+        btnOptSprSmooth = makeOptSegBtn("Smooth");
+        btnOptSprXbrz   = makeOptSegBtn("4xBRZ");
+        btnOptSprPx.setOnClickListener(v -> {
+            prefs.hdSprites = GamePrefs.SPRITES_PIXEL;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptSprSmooth.setOnClickListener(v -> {
+            prefs.hdSprites = GamePrefs.SPRITES_SMOOTH;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        btnOptSprXbrz.setOnClickListener(v -> {
+            prefs.hdSprites = GamePrefs.SPRITES_XBRZ;
+            prefs.save(this);
+            syncToggleViews();
+        });
+        LinearLayout sprRow = makeOptSegRow(btnOptSprPx, btnOptSprSmooth, btnOptSprXbrz);
+        LinearLayout.LayoutParams sprLp = matchWrap();
+        sprLp.bottomMargin = dp(8);
+        panel.addView(sprRow, sprLp);
         panel.addView(SnakesUi.makeDivider(this));
 
         panel.addView(SnakesUi.makeSectionLabel(this, "AUDIO", 10, 2));
@@ -802,11 +839,24 @@ public final class LauncherActivity extends AppCompatActivity {
             btnOptMsaa4.setStyle(prefs.msaaSamples >= 4
                     ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
         }
+        if (btnOptSprPx != null) {
+            btnOptSprPx.setStyle(prefs.hdSprites == GamePrefs.SPRITES_PIXEL
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptSprSmooth != null) {
+            btnOptSprSmooth.setStyle(prefs.hdSprites == GamePrefs.SPRITES_SMOOTH
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
+        if (btnOptSprXbrz != null) {
+            btnOptSprXbrz.setStyle(prefs.hdSprites >= GamePrefs.SPRITES_XBRZ
+                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
+        }
         if (swSkipIntro != null)  swSkipIntro.setChecked(prefs.skipIntro);
         if (swHdRenderer != null) swHdRenderer.setChecked(prefs.hdRenderer);
         if (swWidescreen != null) swWidescreen.setChecked(prefs.widescreen);
         if (swHighFps != null)    swHighFps.setChecked(prefs.highFps);
         if (swHdFog != null)      swHdFog.setChecked(prefs.hdFog);
+        if (swHdShaders != null)  swHdShaders.setChecked(prefs.hdShaders);
         if (swHdBloom != null)    swHdBloom.setChecked(prefs.hdBloom);
         if (swShowFps != null)    swShowFps.setChecked(prefs.showFps);
         if (swHdFont != null)     swHdFont.setChecked(prefs.hdFont);

@@ -17,6 +17,7 @@ set(SNAKES_SOURCES
     src/runtime/hooks.c
     src/runtime/interp.c
     src/renderer/gl_renderer.c
+    src/renderer/xbrz_lite.c
     src/audio/audio_hq.c
     src/decomp/math3d.c
     src/decomp/camera3d.c

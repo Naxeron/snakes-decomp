@@ -20,10 +20,11 @@ typedef struct AndroidConfigUpdate {
     bool hd_font;
     bool interp_60fps;
     bool hd_fog;
+    bool hd_shaders;
     bool hd_bloom;
     int  msaa_samples;
     bool show_fps;
-    bool smooth_sprites;
+    int  hd_sprites;
 } AndroidConfigUpdate;
 
 typedef struct AndroidControlConfig {
