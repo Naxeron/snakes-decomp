@@ -1349,12 +1349,13 @@ bool menu_port_handle_pointer(Cpu *cpu, int ev_type, float norm_x, float norm_y,
     uint32_t top_node = (stack != 0) ? mem_r32(stack + 4u) : 0u;
     uint32_t page     = (top_node != 0) ? mem_r32(top_node + 0x10u) : 0u;
 
-    /* No menu active -> allow tap-to-continue on Boot Splash / Level Intro / Complete / Life Lost / Game Over / Credits / Attract Demo */
+    /* No menu active -> allow tap-to-continue on Boot Splash / Tutorial Briefing / Level Intro / Complete / Life Lost / Game Over / Credits / Attract Demo */
     if (exiting == 0 && page == 0) {
         uint32_t state = mem_r32(s_eng_va + ENG_OFF_STATE);
         bool tap_screen = (state == 0u || state == 5u || state == 6u || state == 7u ||
-                           state == 10u || state == 14u || state == 15u ||
-                           state == 18u || state == 19u);
+                           state == 8u || state == 9u || state == 10u ||
+                           state == 13u || state == 14u || state == 15u ||
+                           state == 16u || state == 17u || state == 18u || state == 19u);
         if (!tap_screen) {
             clear_pointer_state();
             return false;
@@ -1365,9 +1366,19 @@ bool menu_port_handle_pointer(Cpu *cpu, int ev_type, float norm_x, float norm_y,
         }
         if (ev_type == 2 && s_ptr_splash_down) {
             s_ptr_splash_down = false;
-            rt_send_key(cpu, 167, 0xF845, 3);
-            rt_send_key(cpu, 167, 0xF845, 1);
-            rt_send_key(cpu, 167, 0xF845, 2);
+            AndroidTouchConfig tc;
+            android_bridge_get_touch_config(&tc);
+            if (tc.haptics) android_bridge_push_haptic(HAPTIC_UI_TAP);
+            if (state == 18u) {
+                /* Credits exits on Right Softkey (0xA5) / '7' */
+                rt_send_key(cpu, 165, 0xF843, 3);
+                rt_send_key(cpu, 165, 0xF843, 1);
+                rt_send_key(cpu, 165, 0xF843, 2);
+            } else {
+                rt_send_key(cpu, 167, 0xF845, 3);
+                rt_send_key(cpu, 167, 0xF845, 1);
+                rt_send_key(cpu, 167, 0xF845, 2);
+            }
             return true;
         }
         return s_ptr_splash_down;
@@ -1432,7 +1443,13 @@ bool menu_port_handle_pointer(Cpu *cpu, int ev_type, float norm_x, float norm_y,
         clear_pointer_state();
 
         if (empty_page == page && mem_r32(mgr + 0x20u) == 0) {
+            uint32_t stk = mem_r32(mgr + 0x10u);
+            uint32_t before_top = (stk != 0) ? mem_r32(stk + 4u) : 0u;
             send_menu_key_tap(cpu, mgr, 0xA7u);
+            uint32_t after_top = (stk != 0) ? mem_r32(stk + 4u) : 0u;
+            if (after_top == before_top && mem_r32(mgr + 0x14u) == 0) {
+                send_menu_key_tap(cpu, mgr, 0xA5u);
+            }
             return true;
         }
         if (down_slider != 0 && down_page == page) {

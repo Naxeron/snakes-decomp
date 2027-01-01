@@ -71,7 +71,8 @@ typedef enum TouchCtrlId {
     CTRL_BTN_BRAKE,
     CTRL_BTN_SOFT_L,
     CTRL_BTN_SOFT_R,
-    CTRL_BTN_SETTINGS
+    CTRL_BTN_SETTINGS,
+    CTRL_BTN_PROMPT
 } TouchCtrlId;
 
 enum {
@@ -84,6 +85,7 @@ enum {
     BTN_IDX_SOFT_L,
     BTN_IDX_SOFT_R,
     BTN_IDX_SETTINGS,
+    BTN_IDX_PROMPT,
     BTN_COUNT
 };
 
@@ -141,6 +143,8 @@ static AndroidTouchConfig s_cfg;
 static bool         s_in_gameplay = false;
 static bool         s_is_hex_arena = false;
 static bool         s_in_menu = false;
+static bool         s_prompt_continue = false;
+static bool         s_prompt_back = false;
 static bool         s_gamepad_present = false;
 static int          s_prev_mode_sig = -1;
 
@@ -224,6 +228,11 @@ static void init_buttons_spec(void) {
     };
     s_btns[BTN_IDX_SETTINGS] = (TouchButton){
         CTRL_BTN_SETTINGS, "", NULL, 0, 0, false, true,
+        0, 0, 0, 0, 0, 0, 0,
+        0.067f, 0.000f, 0.400f,  0.667f, 0.667f, 1.000f
+    };
+    s_btns[BTN_IDX_PROMPT] = (TouchButton){
+        CTRL_BTN_PROMPT, "Continue", NULL, SCAN_SELECT, KEY_SELECT, false, false,
         0, 0, 0, 0, 0, 0, 0,
         0.067f, 0.000f, 0.400f,  0.667f, 0.667f, 1.000f
     };
@@ -382,9 +391,11 @@ static void recompute_layout(int w, int h) {
 
     android_bridge_get_touch_config(&s_cfg);
     int rt_flags = android_bridge_get_runtime_flags();
-    s_in_gameplay  = (rt_flags & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0;
-    s_is_hex_arena = (rt_flags & ANDROID_RT_FLAG_HEX_ARENA) != 0;
-    s_in_menu      = (rt_flags & ANDROID_RT_FLAG_IN_MENU) != 0;
+    s_in_gameplay     = (rt_flags & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0;
+    s_is_hex_arena    = (rt_flags & ANDROID_RT_FLAG_HEX_ARENA) != 0;
+    s_in_menu         = (rt_flags & ANDROID_RT_FLAG_IN_MENU) != 0;
+    s_prompt_continue = (rt_flags & ANDROID_RT_FLAG_PROMPT_CONTINUE) != 0;
+    s_prompt_back     = (rt_flags & ANDROID_RT_FLAG_PROMPT_BACK) != 0;
     s_gamepad_present = (android_bridge_get_gamepad_count() > 0) || android_bridge_has_java_gamepad();
 
     bool want_controls;
@@ -432,6 +443,23 @@ static void recompute_layout(int w, int h) {
         s_btns[BTN_IDX_SETTINGS].y0 = top_edge;
         s_btns[BTN_IDX_SETTINGS].x1 = right_edge;
         s_btns[BTN_IDX_SETTINGS].y1 = top_edge + gear_h;
+
+        /* Native Snakes pointed-hex prompt pill on Tutorial Briefing (Continue) & Credits (Back) */
+        if (want_controls && (s_prompt_continue || s_prompt_back)) {
+            float safe_w = max_f(dp_px(160.0f), right_edge - left_edge);
+            float pw = min_f(dp_px(s_is_portrait ? 200.0f : 188.0f), safe_w * 0.64f);
+            float ph = dp_px(36.0f);
+            float mid_x = (left_edge + right_edge) * 0.5f;
+            float py1 = bottom_edge - dp_px(s_is_portrait ? 18.0f : 4.0f);
+            s_btns[BTN_IDX_PROMPT].visible = true;
+            s_btns[BTN_IDX_PROMPT].label   = s_prompt_continue ? "Continue" : "Back";
+            s_btns[BTN_IDX_PROMPT].scan    = s_prompt_continue ? SCAN_SELECT : SCAN_SOFT_R;
+            s_btns[BTN_IDX_PROMPT].key     = s_prompt_continue ? KEY_SELECT  : KEY_SOFT_R;
+            s_btns[BTN_IDX_PROMPT].x0      = mid_x - pw * 0.5f;
+            s_btns[BTN_IDX_PROMPT].y0      = py1 - ph;
+            s_btns[BTN_IDX_PROMPT].x1      = mid_x + pw * 0.5f;
+            s_btns[BTN_IDX_PROMPT].y1      = py1;
+        }
         return;
     }
 
@@ -818,6 +846,18 @@ bool touch_controls_handle_finger(Cpu *cpu, int ev_type, SDL_FingerID fid,
             return true;
         }
 
+        /* 0b. Interstitial Continue / Back pointed-hex prompt pill (Tutorial Briefing / Credits) */
+        if (hit_button(&s_btns[BTN_IDX_PROMPT], px, py, dp_px(10.0f))) {
+            TouchSlot *sl = alloc_slot(fid);
+            if (sl) {
+                sl->target      = CTRL_BTN_PROMPT;
+                sl->active_scan = s_btns[BTN_IDX_PROMPT].scan;
+                sl->active_key  = s_btns[BTN_IDX_PROMPT].key;
+                g_rt.frame_dirty = true;
+            }
+            return true;
+        }
+
         /* When not in active gameplay (or controls hidden), let finger pass cleanly to menu direct touch! */
         if (!s_show_gameplay_controls) {
             return false;
@@ -826,7 +866,7 @@ bool touch_controls_handle_finger(Cpu *cpu, int ev_type, SDL_FingerID fid,
         /* 1. Action & utility buttons first (so Swipe/Tap never steals button taps) */
         float slop = dp_px(8.0f);
         for (int i = 0; i < BTN_COUNT; i++) {
-            if (i == BTN_IDX_SETTINGS) continue;
+            if (i == BTN_IDX_SETTINGS || i == BTN_IDX_PROMPT) continue;
             if (hit_button(&s_btns[i], px, py, slop)) {
                 TouchSlot *sl = alloc_slot(fid);
                 if (sl) {
@@ -964,6 +1004,14 @@ bool touch_controls_handle_finger(Cpu *cpu, int ev_type, SDL_FingerID fid,
                 if (s_cfg.haptics) android_bridge_push_haptic(HAPTIC_UI_TAP);
                 touch_controls_release_all(cpu);
                 menu_port_open_settings(cpu);
+            }
+            g_rt.frame_dirty = true;
+        } else if (target == CTRL_BTN_PROMPT) {
+            if (hit_button(&s_btns[BTN_IDX_PROMPT], px, py, dp_px(16.0f)) && sc != 0) {
+                if (s_cfg.haptics) android_bridge_push_haptic(HAPTIC_UI_TAP);
+                rt_send_key(cpu, sc, kc, 3);
+                rt_send_key(cpu, sc, kc, 1);
+                rt_send_key(cpu, sc, kc, 2);
             }
             g_rt.frame_dirty = true;
         } else if (sc != 0) {
@@ -1296,6 +1344,31 @@ void touch_controls_render(int win_w, int win_h) {
         /* Subtle corner Gear chip during menus / gamepad / hidden mode */
         draw_utility_chip(&s_btns[BTN_IDX_SETTINGS], is_ctrl_pressed(CTRL_BTN_SETTINGS),
                           min_f(opacity_mul, 0.62f));
+
+        /* Native Snakes pointed-hex prompt bar on Tutorial Briefing ("Continue") & Credits ("Back") */
+        if (s_btns[BTN_IDX_PROMPT].visible) {
+            const TouchButton *pb = &s_btns[BTN_IDX_PROMPT];
+            bool pressed = is_ctrl_pressed(CTRL_BTN_PROMPT);
+            float cy = (pb->y0 + pb->y1) * 0.5f;
+            float rail_h = dp_px(3.2f);
+            gl_ui_fill_rect(0.0f, cy - rail_h, pb->x0 + dp_px(8.0f), cy + rail_h,
+                            0.067f, 0.000f, 0.400f, 0.85f);
+            gl_ui_fill_rect(pb->x1 - dp_px(8.0f), cy - rail_h, (float)win_w, cy + rail_h,
+                            0.067f, 0.000f, 0.400f, 0.85f);
+            float hex[12];
+            build_pointed_hex(hex, pb->x0, pb->y0, pb->x1, pb->y1);
+            float fr = pb->fill_r, fg = pb->fill_g, fb = pb->fill_b;
+            if (pressed) blend_press_flash(fr, fg, fb, &fr, &fg, &fb);
+            gl_ui_fill_poly(hex, 6, fr, fg, fb, pressed ? 0.96f : 0.90f, true);
+            gl_ui_stroke_poly(hex, 6, dp_px(pressed ? 2.0f : 1.5f),
+                              pressed ? 1.0f : 0.667f,
+                              pressed ? 1.0f : 0.667f,
+                              1.0f,
+                              pressed ? 1.0f : 0.92f);
+            draw_ui_label(pb->label, (pb->x0 + pb->x1) * 0.5f, cy, dp_px(12.2f),
+                          1.0f, 1.0f, 1.0f, 0.98f);
+        }
+
         gl_ui_end();
         return;
     }

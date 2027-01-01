@@ -48,9 +48,11 @@ typedef struct AndroidTouchConfig {
     bool haptics;
 } AndroidTouchConfig;
 
-#define ANDROID_RT_FLAG_IN_GAMEPLAY  (1 << 0)
-#define ANDROID_RT_FLAG_HEX_ARENA    (1 << 1)
-#define ANDROID_RT_FLAG_IN_MENU      (1 << 2)
+#define ANDROID_RT_FLAG_IN_GAMEPLAY      (1 << 0)
+#define ANDROID_RT_FLAG_HEX_ARENA        (1 << 1)
+#define ANDROID_RT_FLAG_IN_MENU          (1 << 2)
+#define ANDROID_RT_FLAG_PROMPT_CONTINUE  (1 << 3)
+#define ANDROID_RT_FLAG_PROMPT_BACK      (1 << 4)
 
 #define ANDROID_FILE_ACT_NONE          0
 #define ANDROID_FILE_ACT_EXPORT_SAVES  1

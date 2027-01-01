@@ -1440,6 +1440,10 @@ bool decomp_engine_tick_frame(Cpu *cpu) {
     }
     if (menu_active || cur_state == 1u) {
         rt_flags |= ANDROID_RT_FLAG_IN_MENU;
+    } else if (cur_state == 13u && mem_r32(eng_va + 0x18E8u) == 1u) {
+        rt_flags |= ANDROID_RT_FLAG_PROMPT_CONTINUE;
+    } else if (cur_state == 18u) {
+        rt_flags |= ANDROID_RT_FLAG_PROMPT_BACK;
     }
     android_bridge_set_runtime_flags(rt_flags);
     return true;
