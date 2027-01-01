@@ -37,8 +37,22 @@ typedef struct AndroidControlConfig {
     bool low_latency;
 } AndroidControlConfig;
 
+typedef struct AndroidTouchConfig {
+    int  touch_mode;     /* 0=Auto, 1=Always, 2=Hidden */
+    int  touch_layout;   /* 0=D-Pad, 1=L/R Pads, 2=Swipe/Tap */
+    bool smart_dpad;
+    bool extra_buttons;
+    int  touch_scale;    /* 80..125% */
+    int  touch_opacity;  /* 30..100% */
+    bool touch_mirror;
+    bool haptics;
+} AndroidTouchConfig;
+
 #define ANDROID_RT_FLAG_IN_GAMEPLAY  (1 << 0)
 #define ANDROID_RT_FLAG_HEX_ARENA    (1 << 1)
+#define ANDROID_RT_FLAG_IN_OPTIONS   (1 << 2)
+
+struct PortConfig;
 
 #ifdef __ANDROID__
 void android_bridge_init(void);
@@ -47,6 +61,11 @@ void android_bridge_shutdown(void);
 bool android_bridge_poll_key(AndroidKeyEvent *out);
 bool android_bridge_poll_config(AndroidConfigUpdate *out);
 bool android_bridge_poll_controls(AndroidControlConfig *out);
+bool android_bridge_poll_open_options(void);
+void android_bridge_get_touch_config(AndroidTouchConfig *out);
+void android_bridge_set_touch_config(const AndroidTouchConfig *cfg);
+void android_bridge_notify_prefs_changed(const struct PortConfig *cfg, const AndroidTouchConfig *touch);
+void android_bridge_request_open_files(void);
 bool android_bridge_get_viewport(int *x, int *y, int *w, int *h);
 bool android_bridge_quit_requested(void);
 bool android_bridge_is_settings_paused(void);
@@ -61,6 +80,23 @@ static inline void android_bridge_shutdown(void) {}
 static inline bool android_bridge_poll_key(AndroidKeyEvent *out) { (void)out; return false; }
 static inline bool android_bridge_poll_config(AndroidConfigUpdate *out) { (void)out; return false; }
 static inline bool android_bridge_poll_controls(AndroidControlConfig *out) { (void)out; return false; }
+static inline bool android_bridge_poll_open_options(void) { return false; }
+static inline void android_bridge_get_touch_config(AndroidTouchConfig *out) {
+    if (!out) return;
+    out->touch_mode    = 0;
+    out->touch_layout  = 0;
+    out->smart_dpad    = true;
+    out->extra_buttons = true;
+    out->touch_scale   = 100;
+    out->touch_opacity = 72;
+    out->touch_mirror  = false;
+    out->haptics       = true;
+}
+static inline void android_bridge_set_touch_config(const AndroidTouchConfig *cfg) { (void)cfg; }
+static inline void android_bridge_notify_prefs_changed(const struct PortConfig *cfg, const AndroidTouchConfig *touch) {
+    (void)cfg; (void)touch;
+}
+static inline void android_bridge_request_open_files(void) {}
 static inline bool android_bridge_get_viewport(int *x, int *y, int *w, int *h) {
     (void)x; (void)y; (void)w; (void)h;
     return false;

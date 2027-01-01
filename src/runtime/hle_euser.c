@@ -1330,7 +1330,7 @@ bool hle_euser(Cpu *cpu, int ord, const char *name) {
         case 22: { /* CTimer::After(TTimeIntervalMicroSeconds32) */
             ActiveObj *a = hle_active_find_or_add(r[0]);
             a->is_timer = true;
-            uint64_t now = rt_now_us();
+            uint64_t now = (g_rt.pump_now_us > 0) ? g_rt.pump_now_us : rt_now_us();
             if (!g_rt.use_virtual_time && g_cfg.interp_60fps &&
                 mem_r32(r[0]) == 0x1009B2CCu && (r[1] == 0xB71Au || r[1] == 0xF423u)) {
                 /* Drift-free phase-locked 3/64s (46,875 us) or 4/64s (62,500 us) game tick clock */

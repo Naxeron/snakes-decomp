@@ -58,6 +58,7 @@ typedef struct RuntimeState {
     uint32_t doc_addr;
     uint32_t appui_addr;
     uint32_t main_control_addr;
+    uint32_t sw_backbuf_bmp;
     uint32_t font_latin_bold12;
     uint32_t font_latin_bold19;
     uint32_t font_latin_plain12;
@@ -69,6 +70,7 @@ typedef struct RuntimeState {
     /* Virtual time (for deterministic headless stepping or real time) */
     bool     use_virtual_time;
     uint64_t virtual_time_us;
+    uint64_t pump_now_us;
 
     /* Audio */
     HostAudioState audio;
@@ -85,6 +87,7 @@ void hle_init(const char *app_dir, const char *save_dir);
 uint64_t rt_now_us(void);
 void rt_pump_actives(Cpu *cpu);
 void rt_pump_actives_at(Cpu *cpu, uint64_t now);
+void rt_pump_audio_only(Cpu *cpu);
 void rt_drain_ready_actives(Cpu *cpu);
 void rt_send_key(Cpu *cpu, int scan_code, int key_code, int event_type); /* 1=EEventKey, 2=EEventKeyUp, 3=EEventKeyDown */
 void rt_present_bitmap(uint32_t bitmap_guest_addr);

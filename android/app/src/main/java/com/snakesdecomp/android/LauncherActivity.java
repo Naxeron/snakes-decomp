@@ -30,18 +30,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Clean, authentic Snakes-styled launcher and setup flow:
- *   - Home: real user-imported mainlogo.spt (or quiet clean-room emblem) + full-bleed
- *     edge-to-edge cobalt pointed-hexagon menu bars (Play Snakes / Options / Game Files)
- *   - Options: focused settings view with smooth animated switches
- *   - Game Files: streamlined N-Gage .ZIP / Symbian S60 .SIS/.SISX importer & save backup/restore
+ * Clean, authentic Snakes-styled setup launcher & Game Files manager:
+ *   - Home: user-imported mainlogo.spt (or quiet clean-room emblem) + full-bleed
+ *     cobalt pointed-hexagon menu bars (Play Snakes / Game Files).
+ *   - Game Files: N-Gage .ZIP / Symbian S60 .SIS/.SISX importer & save backup/restore.
+ * All visual, audio, control, and touch options now live natively inside the game itself.
  */
 public final class LauncherActivity extends AppCompatActivity {
 
     public static final String EXTRA_STAY_IN_SETUP = "com.snakesdecomp.android.STAY_IN_SETUP";
     public static final String EXTRA_INITIAL_PAGE  = "com.snakesdecomp.android.INITIAL_PAGE";
 
-    private enum Page { HOME, OPTIONS, FILES }
+    private enum Page { HOME, FILES }
 
     private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private GamePrefs prefs;
@@ -52,7 +52,6 @@ public final class LauncherActivity extends AppCompatActivity {
     private SnakesUi.LogoHeaderView logoHeader;
 
     private View pageHome;
-    private View pageOptions;
     private View pageFiles;
 
     // Home page dynamic elements
@@ -75,35 +74,6 @@ public final class LauncherActivity extends AppCompatActivity {
     private SnakesUi.HexBarButton btnHomeImportPkg;
     private SnakesUi.HexBarButton btnHomeImportFolder;
     private SnakesUi.HexBarButton btnHomePlay;
-
-    // Options controls & switches
-    private TextView optPresetBadge;
-    private SnakesUi.HexBarButton btnOptPreOrig;
-    private SnakesUi.HexBarButton btnOptPreCrisp;
-    private SnakesUi.HexBarButton btnOptPreArcade;
-    private SnakesUi.HexBarButton btnOptLayDpad;
-    private SnakesUi.HexBarButton btnOptLaySplit;
-    private SnakesUi.HexBarButton btnOptLaySwipe;
-    private SnakesUi.HexBarButton btnOptMsaa0;
-    private SnakesUi.HexBarButton btnOptMsaa2;
-    private SnakesUi.HexBarButton btnOptMsaa4;
-    private SnakesUi.HexBarButton btnOptSprPx;
-    private SnakesUi.HexBarButton btnOptSprSmooth;
-    private SnakesUi.HexBarButton btnOptSprXbrz;
-    private SnakesUi.ToggleRow swSkipIntro;
-    private SnakesUi.ToggleRow swHdRenderer;
-    private SnakesUi.ToggleRow swWidescreen;
-    private SnakesUi.ToggleRow swHighFps;
-    private SnakesUi.ToggleRow swHdFog;
-    private SnakesUi.ToggleRow swHdShaders;
-    private SnakesUi.ToggleRow swHdBloom;
-    private SnakesUi.ToggleRow swShowFps;
-    private SnakesUi.ToggleRow swHdFont;
-    private SnakesUi.ToggleRow swHqAudio;
-    private SnakesUi.ToggleRow swAudioReverb;
-    private TextView audioVolLabel;
-    private SnakesUi.EvolverSlider audioVolSlider;
-    private SnakesUi.ToggleRow swHaptics;
 
     private final ActivityResultLauncher<String[]> packagePicker =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::handlePackageSelected);
@@ -143,12 +113,9 @@ public final class LauncherActivity extends AppCompatActivity {
         });
 
         buildUi();
-        syncToggleViews();
         String initPage = getIntent() != null ? getIntent().getStringExtra(EXTRA_INITIAL_PAGE) : null;
         if ("files".equals(initPage)) {
             showPage(Page.FILES, false);
-        } else if ("options".equals(initPage)) {
-            showPage(Page.OPTIONS, false);
         }
         refreshStatus();
         loadLogoAsync();
@@ -159,7 +126,6 @@ public final class LauncherActivity extends AppCompatActivity {
         super.onResume();
         if (pageHome != null) {
             prefs = GamePrefs.load(this);
-            syncToggleViews();
             refreshStatus();
             loadLogoAsync();
         }
@@ -199,12 +165,9 @@ public final class LauncherActivity extends AppCompatActivity {
         });
 
         pageHome = buildHomePage();
-        pageOptions = buildOptionsPage();
         pageFiles = buildFilesPage();
 
         pageHost.addView(pageHome, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        pageHost.addView(pageOptions, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         pageHost.addView(pageFiles, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -238,10 +201,6 @@ public final class LauncherActivity extends AppCompatActivity {
         btnHomePlay.setOnClickListener(v -> launchGame(false));
         homeReadyStack.addView(btnHomePlay, railLp(dp(10)));
 
-        SnakesUi.HexBarButton btnHomeOptions = makeRailButton("Options", SnakesUi.HexBarButton.Style.SECONDARY, 46f);
-        btnHomeOptions.setOnClickListener(v -> showPage(Page.OPTIONS, true));
-        homeReadyStack.addView(btnHomeOptions, railLp(dp(10)));
-
         SnakesUi.HexBarButton btnHomeFiles = makeRailButton("Game Files", SnakesUi.HexBarButton.Style.SECONDARY, 46f);
         btnHomeFiles.setOnClickListener(v -> showPage(Page.FILES, true));
         homeReadyStack.addView(btnHomeFiles, railLp(dp(10)));
@@ -269,10 +228,6 @@ public final class LauncherActivity extends AppCompatActivity {
         btnHomeImportFolder.setOnClickListener(v -> folderPicker.launch(null));
         homeEmptyStack.addView(btnHomeImportFolder, railLp(dp(10)));
 
-        SnakesUi.HexBarButton btnEmptyOptions = makeRailButton("Options", SnakesUi.HexBarButton.Style.SECONDARY, 46f);
-        btnEmptyOptions.setOnClickListener(v -> showPage(Page.OPTIONS, true));
-        homeEmptyStack.addView(btnEmptyOptions, railLp(dp(10)));
-
         homeProgress = makeProgressBar();
         homeEmptyStack.addView(homeProgress, centeredBoxLp(dp(14), dp(4)));
 
@@ -292,276 +247,6 @@ public final class LauncherActivity extends AppCompatActivity {
         return scroll;
     }
 
-    private View buildOptionsPage() {
-        ScrollView scroll = makeCleanScroll();
-
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setGravity(Gravity.CENTER_HORIZONTAL);
-        outer.setPadding(0, dp(10), 0, dp(24));
-        scroll.addView(outer, matchWrap());
-
-        outer.addView(SnakesUi.makePageTitle(this, "Options"));
-
-        LinearLayout panel = makePanel();
-        outer.addView(panel, centeredPanelLp(dp(18)));
-
-        // Controls Preset + Touch Layout quick selectors (full Controls Lab available live in-game)
-        LinearLayout preHdr = new LinearLayout(this);
-        preHdr.setOrientation(LinearLayout.HORIZONTAL);
-        preHdr.setGravity(Gravity.CENTER_VERTICAL);
-        preHdr.setPadding(dp(4), dp(4), dp(4), dp(6));
-
-        TextView preTitle = new TextView(this);
-        preTitle.setText("CONTROLS PRESET");
-        preTitle.setTextColor(SnakesUi.TEXT_PERIWINKLE);
-        preTitle.setTextSize(12f);
-        preTitle.setTypeface(SnakesUi.boldTypeface());
-        preTitle.setLetterSpacing(0.08f);
-        preHdr.addView(preTitle, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        optPresetBadge = new TextView(this);
-        optPresetBadge.setTextSize(11.5f);
-        optPresetBadge.setTypeface(SnakesUi.mediumTypeface());
-        preHdr.addView(optPresetBadge);
-        panel.addView(preHdr);
-
-        btnOptPreOrig   = makeOptSegBtn("Original");
-        btnOptPreCrisp  = makeOptSegBtn("Crisp");
-        btnOptPreArcade = makeOptSegBtn("Arcade");
-        btnOptPreOrig.setOnClickListener(v -> {
-            prefs.applyPresetOriginal();
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptPreCrisp.setOnClickListener(v -> {
-            prefs.applyPresetCrisp();
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptPreArcade.setOnClickListener(v -> {
-            prefs.applyPresetArcade();
-            if (GamePrefs.LAYOUT_SPLIT.equals(prefs.touchLayout)) {
-                prefs.touchLayout = GamePrefs.LAYOUT_DPAD;
-            }
-            prefs.save(this);
-            syncToggleViews();
-        });
-        panel.addView(makeOptSegRow(btnOptPreOrig, btnOptPreCrisp, btnOptPreArcade));
-
-        panel.addView(SnakesUi.makeSectionLabel(this, "TOUCH LAYOUT", 12, 6));
-
-        btnOptLayDpad  = makeOptSegBtn("D-Pad");
-        btnOptLaySplit = makeOptSegBtn("L/R Pads");
-        btnOptLaySwipe = makeOptSegBtn("Swipe/Tap");
-        btnOptLayDpad.setOnClickListener(v -> {
-            prefs.touchLayout = GamePrefs.LAYOUT_DPAD;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptLaySplit.setOnClickListener(v -> {
-            prefs.touchLayout = GamePrefs.LAYOUT_SPLIT;
-            if (prefs.ctrlSteerMode == GamePrefs.STEER_4WAY_FIXED) {
-                prefs.ctrlSteerMode = GamePrefs.STEER_RELATIVE;
-            }
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptLaySwipe.setOnClickListener(v -> {
-            prefs.touchLayout = GamePrefs.LAYOUT_SWIPE;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        panel.addView(makeOptSegRow(btnOptLayDpad, btnOptLaySplit, btnOptLaySwipe));
-
-        TextView labNote = new TextView(this);
-        labNote.setText("Tune every steering, camera & touch slider live in-game via the gear button");
-        labNote.setTextColor(SnakesUi.TEXT_MUTED);
-        labNote.setTextSize(11.5f);
-        labNote.setPadding(dp(4), dp(6), dp(4), dp(10));
-        panel.addView(labNote);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swSkipIntro = new SnakesUi.ToggleRow(this, "Skip Intro Logos",
-                "Boot straight to the menu", prefs.skipIntro, v -> {
-            prefs.skipIntro = v;
-            prefs.save(this);
-        });
-        panel.addView(swSkipIntro);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swHdRenderer = new SnakesUi.ToggleRow(this, "HD OpenGL Renderer",
-                "MSAA 3D polygons vs original 176×208", prefs.hdRenderer, v -> {
-            prefs.hdRenderer = v;
-            prefs.save(this);
-        });
-        panel.addView(swHdRenderer);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swWidescreen = new SnakesUi.ToggleRow(this, "Widescreen Landscape",
-                "Expand 3D field of view when rotated", prefs.widescreen, v -> {
-            prefs.widescreen = v;
-            prefs.save(this);
-        });
-        panel.addView(swWidescreen);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swHighFps = new SnakesUi.ToggleRow(this, "High-FPS Interpolation",
-                "Smooth 60/120 Hz camera & snake motion", prefs.highFps, v -> {
-            prefs.highFps = v;
-            prefs.save(this);
-        });
-        panel.addView(swHighFps);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swHdFog = new SnakesUi.ToggleRow(this, "Horizon Fog & Wrap",
-                "Distance fog and toroidal arena edges", prefs.hdFog, v -> {
-            prefs.hdFog = v;
-            prefs.save(this);
-        });
-        panel.addView(swHdFog);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swHdShaders = new SnakesUi.ToggleRow(this, "HD Lighting & Backdrop",
-                "Smooth 24-bit sheen, cyber-glass tiles & starfield", prefs.hdShaders, v -> {
-            prefs.hdShaders = v;
-            prefs.save(this);
-        });
-        panel.addView(swHdShaders);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swHdBloom = new SnakesUi.ToggleRow(this, "Neon Bloom",
-                "Dual-scale screen-blended glow on lit 3D neon", prefs.hdBloom, v -> {
-            prefs.hdBloom = v;
-            prefs.save(this);
-        });
-        panel.addView(swHdBloom);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        panel.addView(SnakesUi.makeSectionLabel(this, "ANTI-ALIASING (MSAA)", 10, 6));
-        btnOptMsaa0 = makeOptSegBtn("Off");
-        btnOptMsaa2 = makeOptSegBtn("2x");
-        btnOptMsaa4 = makeOptSegBtn("4x");
-        btnOptMsaa0.setOnClickListener(v -> {
-            prefs.msaaSamples = 0;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptMsaa2.setOnClickListener(v -> {
-            prefs.msaaSamples = 2;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptMsaa4.setOnClickListener(v -> {
-            prefs.msaaSamples = 4;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        LinearLayout msaaRow = makeOptSegRow(btnOptMsaa0, btnOptMsaa2, btnOptMsaa4);
-        LinearLayout.LayoutParams msaaLp = matchWrap();
-        msaaLp.bottomMargin = dp(8);
-        panel.addView(msaaRow, msaaLp);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swShowFps = new SnakesUi.ToggleRow(this, "FPS & Frame-Time HUD",
-                "Compact performance badge at bottom center", prefs.showFps, v -> {
-            prefs.showFps = v;
-            prefs.save(this);
-        });
-        panel.addView(swShowFps);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swHdFont = new SnakesUi.ToggleRow(this, "HD Vector Fonts",
-                "Crisp FreeType text vs original pixel font", prefs.hdFont, v -> {
-            prefs.hdFont = v;
-            prefs.save(this);
-        });
-        panel.addView(swHdFont);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        panel.addView(SnakesUi.makeSectionLabel(this, "2D SPRITE UPSCALING", 10, 6));
-        btnOptSprPx     = makeOptSegBtn("Pixel");
-        btnOptSprSmooth = makeOptSegBtn("Smooth");
-        btnOptSprXbrz   = makeOptSegBtn("4xBRZ");
-        btnOptSprPx.setOnClickListener(v -> {
-            prefs.hdSprites = GamePrefs.SPRITES_PIXEL;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptSprSmooth.setOnClickListener(v -> {
-            prefs.hdSprites = GamePrefs.SPRITES_SMOOTH;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        btnOptSprXbrz.setOnClickListener(v -> {
-            prefs.hdSprites = GamePrefs.SPRITES_XBRZ;
-            prefs.save(this);
-            syncToggleViews();
-        });
-        LinearLayout sprRow = makeOptSegRow(btnOptSprPx, btnOptSprSmooth, btnOptSprXbrz);
-        LinearLayout.LayoutParams sprLp = matchWrap();
-        sprLp.bottomMargin = dp(8);
-        panel.addView(sprRow, sprLp);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        panel.addView(SnakesUi.makeSectionLabel(this, "AUDIO", 10, 2));
-
-        swHqAudio = new SnakesUi.ToggleRow(this, "HD 44.1 kHz Stereo Audio",
-                "15-voice stereo mixer, exciter & smooth resampling", prefs.hqAudio, v -> {
-            prefs.hqAudio = v;
-            prefs.save(this);
-        });
-        panel.addView(swHqAudio);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swAudioReverb = new SnakesUi.ToggleRow(this, "Studio Space Reverb",
-                "Cyber-arcade stereo room ambience (HD audio)", prefs.audioReverb, v -> {
-            prefs.audioReverb = v;
-            prefs.save(this);
-        });
-        panel.addView(swAudioReverb);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        audioVolLabel = new TextView(this);
-        audioVolLabel.setTextColor(SnakesUi.TEXT_WHITE);
-        audioVolLabel.setTextSize(13.5f);
-        audioVolLabel.setTypeface(SnakesUi.mediumTypeface());
-        audioVolLabel.setPadding(dp(4), dp(8), dp(4), dp(0));
-        panel.addView(audioVolLabel);
-
-        TextView audioVolSub = new TextView(this);
-        audioVolSub.setText("0% mutes game audio and lets background music keep playing");
-        audioVolSub.setTextColor(SnakesUi.TEXT_MUTED);
-        audioVolSub.setTextSize(11.5f);
-        audioVolSub.setPadding(dp(4), dp(1), dp(4), dp(2));
-        panel.addView(audioVolSub);
-
-        audioVolSlider = new SnakesUi.EvolverSlider(
-                this, 0, 100, prefs.audioVolume, (val, finalCommit) -> {
-            prefs.audioVolume = val;
-            audioVolLabel.setText(val <= 0 ? "Master Volume: Muted" : "Master Volume: " + val + "%");
-            if (finalCommit) {
-                prefs.save(this);
-            }
-        });
-        panel.addView(audioVolSlider);
-        panel.addView(SnakesUi.makeDivider(this));
-
-        swHaptics = new SnakesUi.ToggleRow(this, "Haptics & Vibration",
-                "Tactile feedback on controls, pickups & hits", prefs.haptics, v -> {
-            prefs.haptics = v;
-            prefs.save(this);
-        });
-        panel.addView(swHaptics);
-
-        SnakesUi.HexBarButton btnBack = makeRailButton("Back", SnakesUi.HexBarButton.Style.PRIMARY, 46f);
-        btnBack.setOnClickListener(v -> showPage(Page.HOME, true));
-        outer.addView(btnBack, railLp(0));
-
-        return scroll;
-    }
-
     private View buildFilesPage() {
         ScrollView scroll = makeCleanScroll();
 
@@ -574,7 +259,7 @@ public final class LauncherActivity extends AppCompatActivity {
         outer.addView(SnakesUi.makePageTitle(this, "Game Files"));
 
         LinearLayout infoPanel = makePanel();
-        outer.addView(infoPanel, centeredPanelLp(dp(18)));
+        outer.addView(infoPanel, centeredPanelLp(dp(16)));
 
         filesEditionText = new TextView(this);
         filesEditionText.setTextColor(SnakesUi.TEXT_WHITE);
@@ -639,8 +324,8 @@ public final class LauncherActivity extends AppCompatActivity {
 
     private void showPage(Page target, boolean animate) {
         currentPage = target;
-        View[] pages = { pageHome, pageOptions, pageFiles };
-        Page[] ids = { Page.HOME, Page.OPTIONS, Page.FILES };
+        View[] pages = { pageHome, pageFiles };
+        Page[] ids = { Page.HOME, Page.FILES };
         for (int i = 0; i < pages.length; i++) {
             View v = pages[i];
             if (v == null) continue;
@@ -657,13 +342,10 @@ public final class LauncherActivity extends AppCompatActivity {
                 v.setVisibility(View.GONE);
             }
         }
-        // Keep D-pad / gamepad focus anchored to the visible page
         View focusTarget = null;
         if (target == Page.HOME) {
             focusTarget = (homeReadyStack != null && homeReadyStack.getVisibility() == View.VISIBLE)
                     ? btnHomePlay : btnHomeImportPkg;
-        } else if (target == Page.OPTIONS) {
-            focusTarget = btnOptPreCrisp;
         } else if (target == Page.FILES) {
             focusTarget = btnFilesImportPkg;
         }
@@ -764,113 +446,6 @@ public final class LauncherActivity extends AppCompatActivity {
         });
     }
 
-    private SnakesUi.HexBarButton makeOptSegBtn(String label) {
-        SnakesUi.HexBarButton b = new SnakesUi.HexBarButton(
-                this, label, SnakesUi.HexBarButton.Style.SECONDARY);
-        b.setShowRails(false);
-        b.setBarHeightDp(35f);
-        return b;
-    }
-
-    private LinearLayout makeOptSegRow(SnakesUi.HexBarButton... buttons) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < buttons.length; i++) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i < buttons.length - 1) {
-                lp.setMarginEnd(dp(6));
-            }
-            row.addView(buttons[i], lp);
-        }
-        return row;
-    }
-
-    private void syncToggleViews() {
-        String pre = prefs.currentPresetName();
-        if (btnOptPreOrig != null) {
-            btnOptPreOrig.setStyle("original".equals(pre)
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptPreCrisp != null) {
-            btnOptPreCrisp.setStyle("crisp".equals(pre)
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptPreArcade != null) {
-            btnOptPreArcade.setStyle("arcade".equals(pre)
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (optPresetBadge != null) {
-            if ("original".equals(pre)) {
-                optPresetBadge.setText("Original");
-                optPresetBadge.setTextColor(SnakesUi.TEXT_PERIWINKLE);
-            } else if ("crisp".equals(pre)) {
-                optPresetBadge.setText("Crisp");
-                optPresetBadge.setTextColor(SnakesUi.ACCENT_GREEN);
-            } else if ("arcade".equals(pre)) {
-                optPresetBadge.setText("Arcade");
-                optPresetBadge.setTextColor(SnakesUi.ACCENT_CYAN);
-            } else {
-                optPresetBadge.setText("Custom");
-                optPresetBadge.setTextColor(SnakesUi.EVOLVER_HI);
-            }
-        }
-        if (btnOptLayDpad != null) {
-            btnOptLayDpad.setStyle(GamePrefs.LAYOUT_DPAD.equals(prefs.touchLayout)
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptLaySplit != null) {
-            btnOptLaySplit.setStyle(GamePrefs.LAYOUT_SPLIT.equals(prefs.touchLayout)
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptLaySwipe != null) {
-            btnOptLaySwipe.setStyle(GamePrefs.LAYOUT_SWIPE.equals(prefs.touchLayout)
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptMsaa0 != null) {
-            btnOptMsaa0.setStyle(prefs.msaaSamples == 0
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptMsaa2 != null) {
-            btnOptMsaa2.setStyle(prefs.msaaSamples == 2
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptMsaa4 != null) {
-            btnOptMsaa4.setStyle(prefs.msaaSamples >= 4
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptSprPx != null) {
-            btnOptSprPx.setStyle(prefs.hdSprites == GamePrefs.SPRITES_PIXEL
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptSprSmooth != null) {
-            btnOptSprSmooth.setStyle(prefs.hdSprites == GamePrefs.SPRITES_SMOOTH
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (btnOptSprXbrz != null) {
-            btnOptSprXbrz.setStyle(prefs.hdSprites >= GamePrefs.SPRITES_XBRZ
-                    ? SnakesUi.HexBarButton.Style.PRIMARY : SnakesUi.HexBarButton.Style.SECONDARY);
-        }
-        if (swSkipIntro != null)  swSkipIntro.setChecked(prefs.skipIntro);
-        if (swHdRenderer != null) swHdRenderer.setChecked(prefs.hdRenderer);
-        if (swWidescreen != null) swWidescreen.setChecked(prefs.widescreen);
-        if (swHighFps != null)    swHighFps.setChecked(prefs.highFps);
-        if (swHdFog != null)      swHdFog.setChecked(prefs.hdFog);
-        if (swHdShaders != null)  swHdShaders.setChecked(prefs.hdShaders);
-        if (swHdBloom != null)    swHdBloom.setChecked(prefs.hdBloom);
-        if (swShowFps != null)    swShowFps.setChecked(prefs.showFps);
-        if (swHdFont != null)     swHdFont.setChecked(prefs.hdFont);
-        if (swHqAudio != null)    swHqAudio.setChecked(prefs.hqAudio);
-        if (swAudioReverb != null) swAudioReverb.setChecked(prefs.audioReverb);
-        if (audioVolLabel != null) {
-            audioVolLabel.setText(prefs.audioVolume <= 0
-                    ? "Master Volume: Muted"
-                    : "Master Volume: " + prefs.audioVolume + "%");
-        }
-        if (audioVolSlider != null) audioVolSlider.setValue(prefs.audioVolume);
-        if (swHaptics != null)    swHaptics.setChecked(prefs.haptics);
-    }
-
     private void setImporting(boolean busy) {
         int vis = busy ? View.VISIBLE : View.GONE;
         if (homeProgress != null) homeProgress.setVisibility(vis);
@@ -917,7 +492,9 @@ public final class LauncherActivity extends AppCompatActivity {
             homeReadyStack.setVisibility(View.VISIBLE);
             homeEmptyStack.setVisibility(View.GONE);
             btnHomePlay.setEnabled(true);
-            homeStatusLine.setText(st.shortLabel);
+            String vp = prefs != null ? prefs.currentVisualPresetName() : "upgraded";
+            String vpLabel = "vanilla".equals(vp) ? "Vanilla" : ("upgraded".equals(vp) ? "Upgraded HD" : "Custom");
+            homeStatusLine.setText(st.shortLabel + "  •  " + vpLabel + "  •  Options in-game");
             btnFilesImportPkg.setStyle(SnakesUi.HexBarButton.Style.SECONDARY);
             btnFilesRemove.setVisibility(View.VISIBLE);
         } else {

@@ -9,6 +9,7 @@
 #include "runtime/hle.h"
 #include "runtime/hooks.h"
 #include "runtime/interp.h"
+#include "runtime/ingame_options.h"
 #include "renderer/gl_renderer.h"
 #include "audio/audio_hq.h"
 #include "platform/android_bridge.h"
@@ -143,13 +144,21 @@ static void gamepad_handle_axis(Cpu *cpu, SDL_GamepadAxis axis, int16_t value) {
         bool want_pos = s_stick_dir[pos_i] ? (value >  thresh_off) : (value >  thresh_on);
         if (want_neg != s_stick_dir[neg_i]) {
             s_stick_dir[neg_i] = want_neg;
-            rt_send_key(cpu, dir_scan[neg_i], dir_key[neg_i], want_neg ? 3 : 2);
-            if (want_neg) rt_send_key(cpu, dir_scan[neg_i], dir_key[neg_i], 1);
+            if (ingame_options_is_open()) {
+                ingame_options_handle_symbian_key(cpu, dir_scan[neg_i], want_neg);
+            } else {
+                rt_send_key(cpu, dir_scan[neg_i], dir_key[neg_i], want_neg ? 3 : 2);
+                if (want_neg) rt_send_key(cpu, dir_scan[neg_i], dir_key[neg_i], 1);
+            }
         }
         if (want_pos != s_stick_dir[pos_i]) {
             s_stick_dir[pos_i] = want_pos;
-            rt_send_key(cpu, dir_scan[pos_i], dir_key[pos_i], want_pos ? 3 : 2);
-            if (want_pos) rt_send_key(cpu, dir_scan[pos_i], dir_key[pos_i], 1);
+            if (ingame_options_is_open()) {
+                ingame_options_handle_symbian_key(cpu, dir_scan[pos_i], want_pos);
+            } else {
+                rt_send_key(cpu, dir_scan[pos_i], dir_key[pos_i], want_pos ? 3 : 2);
+                if (want_pos) rt_send_key(cpu, dir_scan[pos_i], dir_key[pos_i], 1);
+            }
         }
     } else if (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
         int ti = (axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) ? 1 : 0;
@@ -157,8 +166,10 @@ static void gamepad_handle_axis(Cpu *cpu, SDL_GamepadAxis axis, int16_t value) {
         bool want = s_trig_state[ti] ? (value > 6000) : (value > 11000);
         if (want != s_trig_state[ti]) {
             s_trig_state[ti] = want;
-            rt_send_key(cpu, sc, sc, want ? 3 : 2);
-            if (want) rt_send_key(cpu, sc, sc, 1);
+            if (!ingame_options_is_open()) {
+                rt_send_key(cpu, sc, sc, want ? 3 : 2);
+                if (want) rt_send_key(cpu, sc, sc, 1);
+            }
         }
     }
 }
@@ -276,72 +287,25 @@ static bool sdl_can_accept_pcm(void) {
 }
 
 static const char *desktop_preset_label(void) {
-    if (!g_cfg.ctrl_tap_latch && !g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
-        g_cfg.ctrl_steer_mode == 0 && g_cfg.ctrl_turn_snap == 0 &&
-        g_cfg.ctrl_cam_stiffness == 35 && !g_cfg.ctrl_low_latency) {
-        return "Orig";
-    }
-    if (g_cfg.ctrl_tap_latch && g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
-        g_cfg.ctrl_steer_mode == 0 && g_cfg.ctrl_turn_snap == 65 &&
-        g_cfg.ctrl_cam_stiffness == 75 && g_cfg.ctrl_low_latency) {
-        return "Crisp";
-    }
-    if (g_cfg.ctrl_tap_latch && g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
-        g_cfg.ctrl_steer_mode == 1 && g_cfg.ctrl_turn_snap == 100 &&
-        g_cfg.ctrl_cam_stiffness == 95 && g_cfg.ctrl_low_latency) {
-        return "Arcade";
-    }
-    return "Custom";
+    return hooks_controls_preset_name(hooks_get_controls_preset());
 }
 
 static void cycle_desktop_controls_preset(void) {
-    const char *cur = desktop_preset_label();
-    if (strcmp(cur, "Orig") == 0) {
-        g_cfg.ctrl_tap_latch     = true;
-        g_cfg.ctrl_turn_queue    = true;
-        g_cfg.ctrl_corner_grace  = 0;
-        g_cfg.ctrl_steer_mode    = 0;
-        g_cfg.ctrl_turn_snap     = 65;
-        g_cfg.ctrl_cam_stiffness = 75;
-        g_cfg.ctrl_low_latency   = true;
-    } else if (strcmp(cur, "Crisp") == 0) {
-        g_cfg.ctrl_tap_latch     = true;
-        g_cfg.ctrl_turn_queue    = true;
-        g_cfg.ctrl_corner_grace  = 0;
-        g_cfg.ctrl_steer_mode    = 1;
-        g_cfg.ctrl_turn_snap     = 100;
-        g_cfg.ctrl_cam_stiffness = 95;
-        g_cfg.ctrl_low_latency   = true;
-    } else {
-        g_cfg.ctrl_tap_latch     = false;
-        g_cfg.ctrl_turn_queue    = false;
-        g_cfg.ctrl_corner_grace  = 0;
-        g_cfg.ctrl_steer_mode    = 0;
-        g_cfg.ctrl_turn_snap     = 0;
-        g_cfg.ctrl_cam_stiffness = 35;
-        g_cfg.ctrl_low_latency   = false;
-    }
+    ControlsPreset cur = hooks_get_controls_preset();
+    if (cur == CTRL_PRESET_ORIGINAL)      hooks_apply_controls_preset(CTRL_PRESET_CRISP);
+    else if (cur == CTRL_PRESET_CRISP)    hooks_apply_controls_preset(CTRL_PRESET_ARCADE);
+    else                                  hooks_apply_controls_preset(CTRL_PRESET_ORIGINAL);
 }
 
 static void update_window_title(SDL_Window *win) {
     char title[384];
+    const char *vis_lbl = hooks_visual_preset_name(hooks_get_visual_preset());
     const char *aud_lbl = !g_cfg.hq_audio ? "8kHz" : (g_cfg.audio_reverb ? "44kHz+Rev" : "44kHz");
-    const char *spr_lbl = (g_cfg.hd_sprites >= 2) ? "4xBRZ" : (g_cfg.hd_sprites == 1 ? "Smooth" : "Px");
-    const char *fx_lbl  = (g_cfg.hd_fog && g_cfg.hd_shaders) ? "Fog+HD"
-                        : (g_cfg.hd_fog ? "Fog" : (g_cfg.hd_shaders ? "HD" : "Flat"));
     snprintf(title, sizeof(title),
-             "Snakes HD  |  F3:%s  F4:%s  F5:%s(%dx)  F6:%s  F7:%s  F8:%s/%s  F9:%s  F10:%s  F12:%s  F11:Full",
+             "Snakes HD  |  F2:Options  Visuals:%s  Ctrl(F3):%s  Audio(F7):%s  F11:Full",
+             vis_lbl,
              desktop_preset_label(),
-             g_cfg.show_fps     ? "FPS"      : "NoFPS",
-             g_cfg.hd_renderer  ? "HD-GL"    : "Orig-SW",
-             g_cfg.msaa_samples,
-             g_cfg.widescreen   ? "16:9"     : "4:5",
-             aud_lbl,
-             g_cfg.hd_font      ? "HD-Font"  : "Px-Font",
-             spr_lbl,
-             g_cfg.interp_60fps ? "High-FPS" : "21FPS",
-             fx_lbl,
-             g_cfg.hd_bloom     ? "Bloom"    : "NoBloom");
+             aud_lbl);
     SDL_SetWindowTitle(win, title);
 }
 
@@ -722,6 +686,10 @@ int main(int argc, char **argv) {
             headless_steps = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--gl-headless") == 0) {
             gl_headless = 1;
+        } else if (strcmp(argv[i], "--vanilla") == 0) {
+            hooks_apply_visual_preset(VISUAL_PRESET_VANILLA);
+        } else if (strcmp(argv[i], "--upgraded") == 0) {
+            hooks_apply_visual_preset(VISUAL_PRESET_UPGRADED);
         } else if (strcmp(argv[i], "--software") == 0) {
             g_cfg.hd_renderer = false;
         } else if (strcmp(argv[i], "--no-widescreen") == 0) {
@@ -814,6 +782,7 @@ int main(int argc, char **argv) {
     APP_LOG("[BOOT] app_dir=%s save_dir=%s app_path=%s\n", app_dir, save_dir, app_path);
     if (!mem_init(app_path)) return 1;
     hle_init(app_dir, save_dir);
+    ingame_options_init();
     g_rt.trace_hle = trace;
 
     Cpu cpu;
@@ -990,9 +959,18 @@ int main(int argc, char **argv) {
     bool is_fullscreen = false;
     bool app_paused = false;
     bool prev_settings_paused = false;
+    bool prev_opts_open = false;
+    bool prev_hq_audio = g_cfg.hq_audio;
     bool need_gl_rebind = false;
     bool need_gl_rebuild = false;
+    SDL_FingerID opt_finger_id = 0;
+    bool opt_finger_active = false;
     while (!g_rt.quit_requested) {
+        int pres_x = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_x : 0;
+        int pres_y = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_y : 0;
+        int pres_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
+        int pres_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_TERMINATING) {
@@ -1005,7 +983,7 @@ int main(int argc, char **argv) {
                     }
                 }
                 /* Auto-pause active gameplay cleanly before backgrounding */
-                if (!android_bridge_is_settings_paused() &&
+                if (!android_bridge_is_settings_paused() && !ingame_options_is_open() &&
                     (android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0) {
                     rt_send_key(&cpu, 165, 0xF843, 3);
                     rt_send_key(&cpu, 165, 0xF843, 1);
@@ -1041,9 +1019,23 @@ int main(int argc, char **argv) {
             } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
                 gamepad_close(ev.gdevice.which);
             } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+                bool down = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+                if (ingame_options_is_open()) {
+                    if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
+                        ingame_options_handle_symbian_key(&cpu, '1', down);
+                    } else if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+                        ingame_options_handle_symbian_key(&cpu, '3', down);
+                    } else {
+                        int sc, kc;
+                        if (map_gamepad_button((SDL_GamepadButton)ev.gbutton.button, &sc, &kc)) {
+                            ingame_options_handle_symbian_key(&cpu, sc, down);
+                        }
+                    }
+                    continue;
+                }
                 int sc, kc;
                 if (map_gamepad_button((SDL_GamepadButton)ev.gbutton.button, &sc, &kc)) {
-                    if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                    if (down) {
                         rt_send_key(&cpu, sc, kc, 3);
                         rt_send_key(&cpu, sc, kc, 1);
                     } else {
@@ -1052,8 +1044,82 @@ int main(int argc, char **argv) {
                 }
             } else if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
                 gamepad_handle_axis(&cpu, (SDL_GamepadAxis)ev.gaxis.axis, ev.gaxis.value);
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                if (ingame_options_is_open() && ev.button.button == SDL_BUTTON_LEFT &&
+                    ev.button.which != SDL_TOUCH_MOUSEID && pres_w > 0 && pres_h > 0) {
+                    int log_w = draw_w, log_h = draw_h;
+                    SDL_GetWindowSize(win, &log_w, &log_h);
+                    float sx = (log_w > 0) ? ((float)draw_w / (float)log_w) : 1.0f;
+                    float sy = (log_h > 0) ? ((float)draw_h / (float)log_h) : 1.0f;
+                    float px = ev.button.x * sx;
+                    float py = ev.button.y * sy;
+                    float nx = (px - (float)pres_x) / (float)pres_w;
+                    float ny = (py - (float)pres_y) / (float)pres_h;
+                    ingame_options_handle_pointer(&cpu,
+                        ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? 0 : 2, nx, ny);
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+                if (ingame_options_is_open() && (ev.motion.state & SDL_BUTTON_LMASK) &&
+                    ev.motion.which != SDL_TOUCH_MOUSEID && pres_w > 0 && pres_h > 0) {
+                    int log_w = draw_w, log_h = draw_h;
+                    SDL_GetWindowSize(win, &log_w, &log_h);
+                    float sx = (log_w > 0) ? ((float)draw_w / (float)log_w) : 1.0f;
+                    float sy = (log_h > 0) ? ((float)draw_h / (float)log_h) : 1.0f;
+                    float px = ev.motion.x * sx;
+                    float py = ev.motion.y * sy;
+                    float nx = (px - (float)pres_x) / (float)pres_w;
+                    float ny = (py - (float)pres_y) / (float)pres_h;
+                    ingame_options_handle_pointer(&cpu, 1, nx, ny);
+                }
+            } else if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
+                if (ingame_options_is_open()) {
+                    ingame_options_handle_wheel(ev.wheel.y);
+                }
+            } else if (ev.type == SDL_EVENT_FINGER_DOWN ||
+                       ev.type == SDL_EVENT_FINGER_MOTION ||
+                       ev.type == SDL_EVENT_FINGER_UP) {
+                if (ingame_options_is_open() && pres_w > 0 && pres_h > 0) {
+                    float px = ev.tfinger.x * (float)draw_w;
+                    float py = ev.tfinger.y * (float)draw_h;
+                    float nx = (px - (float)pres_x) / (float)pres_w;
+                    float ny = (py - (float)pres_y) / (float)pres_h;
+                    if (ev.type == SDL_EVENT_FINGER_DOWN) {
+                        if (!opt_finger_active &&
+                            px >= (float)pres_x && px <= (float)(pres_x + pres_w) &&
+                            py >= (float)pres_y && py <= (float)(pres_y + pres_h)) {
+                            opt_finger_active = true;
+                            opt_finger_id = ev.tfinger.fingerID;
+                            ingame_options_handle_pointer(&cpu, 0, nx, ny);
+                        }
+                    } else if (opt_finger_active && ev.tfinger.fingerID == opt_finger_id) {
+                        if (ev.type == SDL_EVENT_FINGER_UP) {
+                            opt_finger_active = false;
+                            ingame_options_handle_pointer(&cpu, 2, nx, ny);
+                        } else {
+                            ingame_options_handle_pointer(&cpu, 1, nx, ny);
+                        }
+                    }
+                }
             } else if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
-                if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
+                bool down = (ev.type == SDL_EVENT_KEY_DOWN);
+                if (down && !ev.key.repeat) {
+                    if (ev.key.scancode == SDL_SCANCODE_F11 ||
+                        (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
+                        is_fullscreen = !is_fullscreen;
+                        SDL_SetWindowFullscreen(win, is_fullscreen);
+                        continue;
+                    }
+                    if (ev.key.scancode == SDL_SCANCODE_F2) {
+                        bool in_play = (android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0;
+                        ingame_options_toggle(&cpu, in_play);
+                        continue;
+                    }
+                }
+                if (ingame_options_is_open()) {
+                    ingame_options_handle_sdl_key(&cpu, ev.key.scancode, down);
+                    continue;
+                }
+                if (down && !ev.key.repeat) {
                     bool cfg_changed = false;
                     if (ev.key.scancode == SDL_SCANCODE_F3) {
                         cycle_desktop_controls_preset();
@@ -1065,11 +1131,14 @@ int main(int argc, char **argv) {
                         g_cfg.msaa_samples = (g_cfg.msaa_samples >= 4) ? 2 : (g_cfg.msaa_samples == 2 ? 0 : 4);
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F5) {
-                        g_cfg.hd_renderer = !g_cfg.hd_renderer;
-                        interp_reset();
+                        VisualPreset next = (hooks_get_visual_preset() == VISUAL_PRESET_VANILLA)
+                            ? VISUAL_PRESET_UPGRADED : VISUAL_PRESET_VANILLA;
+                        hooks_apply_visual_preset(next);
+                        interp_reset_timing();
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F6) {
                         g_cfg.widescreen = !g_cfg.widescreen;
+                        if (g_cfg.widescreen) g_cfg.hd_renderer = true;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F7 && (ev.key.mod & SDL_KMOD_SHIFT)) {
                         g_cfg.audio_reverb = !g_cfg.audio_reverb;
@@ -1081,29 +1150,30 @@ int main(int argc, char **argv) {
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F8 && (ev.key.mod & SDL_KMOD_SHIFT)) {
                         g_cfg.hd_sprites = (g_cfg.hd_sprites >= 2) ? 1 : (g_cfg.hd_sprites == 1 ? 0 : 2);
-                        g_cfg.smooth_sprites = (g_cfg.hd_sprites > 0);
+                        g_cfg.smooth_sprites = (g_cfg.hd_sprites == 1);
+                        if (g_cfg.hd_sprites > 0) g_cfg.hd_renderer = true;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F8) {
                         g_cfg.hd_font = !g_cfg.hd_font;
+                        if (g_cfg.hd_font) g_cfg.hd_renderer = true;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F9) {
                         g_cfg.interp_60fps = !g_cfg.interp_60fps;
-                        interp_reset();
+                        if (g_cfg.interp_60fps) g_cfg.hd_renderer = true;
+                        interp_reset_timing();
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F10 && (ev.key.mod & SDL_KMOD_SHIFT)) {
                         g_cfg.hd_shaders = !g_cfg.hd_shaders;
+                        if (g_cfg.hd_shaders) g_cfg.hd_renderer = true;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F10) {
                         g_cfg.hd_fog = !g_cfg.hd_fog;
+                        if (g_cfg.hd_fog) g_cfg.hd_renderer = true;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F12) {
                         g_cfg.hd_bloom = !g_cfg.hd_bloom;
+                        if (g_cfg.hd_bloom) g_cfg.hd_renderer = true;
                         cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F11 ||
-                               (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
-                        is_fullscreen = !is_fullscreen;
-                        SDL_SetWindowFullscreen(win, is_fullscreen);
-                        continue;
                     }
                     if (cfg_changed) {
                         g_rt.frame_dirty = true;
@@ -1116,7 +1186,7 @@ int main(int argc, char **argv) {
                 }
                 int sc, kc;
                 if (map_sdl_key(ev.key.scancode, &sc, &kc)) {
-                    if (ev.type == SDL_EVENT_KEY_DOWN) {
+                    if (down) {
                         if (!ev.key.repeat) rt_send_key(&cpu, sc, kc, 3);
                         rt_send_key(&cpu, sc, kc, 1);
                     } else {
@@ -1136,6 +1206,11 @@ int main(int argc, char **argv) {
             continue;
         }
 
+        if (android_bridge_poll_open_options()) {
+            bool in_play = (android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0;
+            ingame_options_toggle(&cpu, in_play);
+        }
+
         /* Drain Android JNI bridge updates (touch keys, live HD toggles, viewport rect) */
         AndroidKeyEvent akev;
         while (android_bridge_poll_key(&akev)) {
@@ -1146,6 +1221,8 @@ int main(int argc, char **argv) {
                         held_vkeys[i].held = false;
                     }
                 }
+            } else if (ingame_options_is_open()) {
+                ingame_options_handle_symbian_key(&cpu, akev.scan_code, akev.pressed);
             } else if (akev.pressed) {
                 bool already = false;
                 for (int i = 0; i < 32; i++) {
@@ -1195,9 +1272,9 @@ int main(int argc, char **argv) {
             g_cfg.msaa_samples   = (acfg.msaa_samples <= 0) ? 0 : (acfg.msaa_samples <= 2 ? 2 : 4);
             g_cfg.show_fps       = acfg.show_fps;
             g_cfg.hd_sprites     = acfg.hd_sprites < 0 ? 0 : (acfg.hd_sprites > 2 ? 2 : acfg.hd_sprites);
-            g_cfg.smooth_sprites = (g_cfg.hd_sprites > 0);
+            g_cfg.smooth_sprites = (g_cfg.hd_sprites == 1);
             audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
-            if (need_interp_reset) interp_reset();
+            if (need_interp_reset) interp_reset_timing();
             if (need_audio_reset)  audio_hq_reset();
             g_rt.frame_dirty = true;
         }
@@ -1219,7 +1296,39 @@ int main(int argc, char **argv) {
             g_rt.frame_dirty = true;
         }
 
-        bool settings_paused = android_bridge_is_settings_paused();
+        if (g_cfg.hq_audio != prev_hq_audio) {
+            prev_hq_audio = g_cfg.hq_audio;
+            audio_hq_reset();
+        }
+        if (ingame_options_consume_config_changed()) {
+#ifndef __ANDROID__
+            update_window_title(win);
+#endif
+        }
+
+        bool opts_open = ingame_options_is_open();
+        if (opts_open != prev_opts_open) {
+            prev_opts_open = opts_open;
+            opt_finger_active = false;
+            if (opts_open) {
+                /* Release any held virtual touch keys so nothing sticks when resuming */
+                for (int i = 0; i < 32; i++) {
+                    if (held_vkeys[i].held) {
+                        rt_send_key(&cpu, held_vkeys[i].scan, held_vkeys[i].key, 2);
+                        held_vkeys[i].held = false;
+                    }
+                }
+            }
+            /* Keep Android UI in sync with in-options flag immediately */
+            uint32_t rt_flags = android_bridge_get_runtime_flags();
+            if (opts_open) rt_flags |= ANDROID_RT_FLAG_IN_OPTIONS;
+            else           rt_flags &= ~ANDROID_RT_FLAG_IN_OPTIONS;
+            android_bridge_set_runtime_flags(rt_flags);
+            g_rt.frame_dirty = true;
+        }
+
+        bool ext_settings_paused = android_bridge_is_settings_paused();
+        bool settings_paused = ext_settings_paused || opts_open;
         if (settings_paused != prev_settings_paused) {
             prev_settings_paused = settings_paused;
             if (!settings_paused) {
@@ -1234,7 +1343,8 @@ int main(int argc, char **argv) {
         android_bridge_get_audio_focus(&focus_paused, &focus_duck);
         float user_vol = (float)g_cfg.audio_volume / 100.0f;
         bool want_silent_pace = focus_paused || (g_cfg.audio_volume <= 0);
-        bool want_dev_paused  = app_paused || settings_paused || want_silent_pace;
+        /* Keep audio stream live while native in-game Options is open for instant Audio feedback */
+        bool want_dev_paused  = app_paused || ext_settings_paused || want_silent_pace;
 
         audio_hq_set_host_gain(user_vol, focus_paused ? 0.0f : focus_duck);
         s_raw_host_gain = user_vol * (focus_paused ? 0.0f : focus_duck);
@@ -1266,12 +1376,18 @@ int main(int argc, char **argv) {
         int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
 
         if (settings_paused) {
-            /* Keep simulation & audio frozen while Android Settings overlay is open,
-               but re-render the current frozen scene if the user toggles graphics live or returns from background! */
-            if (g_rt.frame_dirty) {
+            /* Keep simulation frozen while Options is open, while still pumping live audio
+               and instantaneously re-rendering the scene when toggling Vanilla <-> Upgraded! */
+            if (opts_open && !app_paused) {
+                rt_pump_audio_only(&cpu);
+            }
+            bool vis_dirty = ingame_options_consume_visual_dirty();
+            if (vis_dirty || g_rt.frame_dirty) {
                 gl_renderer_resize(fb_w, fb_h);
                 if (g_cfg.hd_renderer && gl_renderer_is_ready() && interp_has_snapshot()) {
                     interp_render_frame(&cpu, 1.0f);
+                } else if (!g_cfg.hd_renderer && interp_has_snapshot()) {
+                    interp_render_software_preview(&cpu);
                 }
                 bool use_gl = g_cfg.hd_renderer && gl_renderer_is_ready() && gl_renderer_has_valid_frame();
                 gl_renderer_present(draw_w, draw_h, g_rt.screen_rgba, use_gl);
@@ -1282,10 +1398,13 @@ int main(int argc, char **argv) {
                     g_rt.frame_dirty = false;
                 }
             } else {
-                SDL_Delay(16);
+                SDL_Delay(opts_open ? 8 : 16);
             }
             continue;
         }
+
+        /* Execute any deferred Symbian submenu navigation (e.g. Rebind Keys / Language) after closing Options */
+        ingame_options_run_pending_nav(&cpu);
 
         uint64_t frame_us = rt_now_us();
         rt_pump_actives_at(&cpu, frame_us);

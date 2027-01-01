@@ -83,6 +83,7 @@ typedef struct SnapSnake {
     int32_t    num_rings;
     TVector4   ring_pos[MAX_SNAKE_RINGS];
     TVector4   ring_rot[MAX_SNAKE_RINGS];
+    TFixed     ring_scale[MAX_SNAKE_RINGS];
 
     /* Score popups (chain & total) */
     int32_t    chain_popup_vals[16];
@@ -270,6 +271,7 @@ typedef struct InterpSnakeCache {
     int32_t  num_rings;
     TVector4 ring_pos[MAX_SNAKE_RINGS];
     TVector4 ring_rot[MAX_SNAKE_RINGS];
+    TFixed   ring_scale[MAX_SNAKE_RINGS];
     uint32_t orbit_va;
     bool     orbit_valid;
     float    orbit_phase;
@@ -300,6 +302,12 @@ static uint64_t s_period_us         = 46875ull;
 static TMatrix4x4 s_saved_curve_mats[256];
 static int32_t    s_saved_curve_count = 0;
 
+/* Pending corner-grace rewind delta (consumed on next render to smoothly decay only real rewinds) */
+static uint32_t s_pending_rewind_va = 0;
+static double   s_pending_rewind_dx = 0.0;
+static double   s_pending_rewind_dy = 0.0;
+static double   s_pending_rewind_dz = 0.0;
+
 /* Continuous-time 60/120/144 Hz critically-damped visual camera state (gameplay HD mode) */
 typedef struct VisCamState {
     bool     valid;
@@ -312,9 +320,11 @@ typedef struct VisCamState {
     double   rot_y, vel_rot_y;
     double   rot_z, vel_rot_z;
 
-    double   pos_x, vel_pos_x;
-    double   pos_y, vel_pos_y;
-    double   pos_z, vel_pos_z;
+    /* Zero-lag residual offset: strictly 0 during all normal straight/turn motion;
+     * non-zero ONLY for ~80 ms after an explicit Corner Grace rewind to hide the jump. */
+    double   rewind_off_x;
+    double   rewind_off_y;
+    double   rewind_off_z;
 } VisCamState;
 
 static VisCamState s_vis_cam;
@@ -357,35 +367,6 @@ static inline void smooth_damp_angle(double *cur, double *vel, double target, do
     *vel = v1;
 }
 
-/* Exact analytical critically-damped 2nd-order spring on grid coords with optional toroidal wrap */
-static inline void smooth_damp_wrapped(double *cur, double *vel, double target,
-                                       double period, bool wrap, double tau, double dt) {
-    double e0 = *cur - target;
-    if (wrap && period > 0.0) {
-        double half = period * 0.5;
-        if (e0 >  half) e0 -= period;
-        else if (e0 < -half) e0 += period;
-    }
-    if (fabs(e0) > 16384.0 || tau <= 1e-4) {
-        *cur = target;
-        *vel = 0.0;
-        return;
-    }
-    double w  = 2.0 / tau;
-    double v0 = *vel;
-    double ex = exp(-w * dt);
-    double c2 = v0 + w * e0;
-    double e1 = (e0 + c2 * dt) * ex;
-    double v1 = (v0 - w * c2 * dt) * ex;
-    double res = target + e1;
-    if (wrap && period > 0.0) {
-        res = fmod(res, period);
-        if (res < 0.0) res += period;
-    }
-    *cur = res;
-    *vel = v1;
-}
-
 static inline float lerpf(float a, float b, float t) {
     return a + (b - a) * t;
 }
@@ -411,15 +392,12 @@ static inline TVector4 lerp_vec3(const TVector4 *a, const TVector4 *b, float t) 
 /* Toroidal-aware coordinate lerp with teleport snap (> 4 tiles) */
 static inline TFixed lerp_coord_wrapped(TFixed a, TFixed b, float t, TFixed period_fp, bool can_wrap) {
     TFixed d = b - a;
-    bool wrapped = false;
     if (can_wrap && period_fp > 0) {
         TFixed half = period_fp >> 1;
         if (d > half) {
             d -= period_fp;
-            wrapped = true;
         } else if (d < -half) {
             d += period_fp;
-            wrapped = true;
         }
     }
     /* Snap across teleports or discontinuous resets (> 4 grid units) */
@@ -764,6 +742,12 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
                 }
                 ss->ring_pos[slot] = p;
                 ss->ring_rot[slot] = rt;
+                /* Smoothly blend food-bulge scale across ring[idx] and ring[idx+1] using iSubFrac
+                 * so food lumps glide down the snake body instead of blinking on alternating ring steps. */
+                int32_t idx_next = (idx + 1) & 0x3F;
+                TFixed sc0 = (ring[idx].iFlags & 0x400u) ? 0x666 : 0x400;
+                TFixed sc1 = (ring[idx_next].iFlags & 0x400u) ? 0x666 : 0x400;
+                ss->ring_scale[slot] = sc0 + fx_mul(sc1 - sc0, s->iSubFrac);
                 slot++;
             }
             ss->num_rings = slot;
@@ -1046,9 +1030,20 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                     sc->ring_rot[k].y = lerp_angle_fx(ps->ring_rot[k].y, cs->ring_rot[k].y, t);
                     sc->ring_rot[k].z = lerp_angle_fx(ps->ring_rot[k].z, cs->ring_rot[k].z, t);
                     sc->ring_rot[k].w = FX_ONE;
+                    sc->ring_scale[k] = lerp_fx(ps->ring_scale[k], cs->ring_scale[k], t);
+                } else if (ps->num_rings > 0) {
+                    int prev_tail = ps->num_rings - 1;
+                    sc->ring_pos[k] = lerp_grid_world_pos(&ps->ring_pos[prev_tail], &cs->ring_pos[k], t,
+                                                          arena_w_fp, arena_h_fp, wrap_x, wrap_z);
+                    sc->ring_rot[k].x = lerp_angle_fx(ps->ring_rot[prev_tail].x, cs->ring_rot[k].x, t);
+                    sc->ring_rot[k].y = lerp_angle_fx(ps->ring_rot[prev_tail].y, cs->ring_rot[k].y, t);
+                    sc->ring_rot[k].z = lerp_angle_fx(ps->ring_rot[prev_tail].z, cs->ring_rot[k].z, t);
+                    sc->ring_rot[k].w = FX_ONE;
+                    sc->ring_scale[k] = lerp_fx(ps->ring_scale[prev_tail], cs->ring_scale[k], t);
                 } else {
-                    sc->ring_pos[k] = cs->ring_pos[k];
-                    sc->ring_rot[k] = cs->ring_rot[k];
+                    sc->ring_pos[k]   = cs->ring_pos[k];
+                    sc->ring_rot[k]   = cs->ring_rot[k];
+                    sc->ring_scale[k] = cs->ring_scale[k];
                 }
             }
 
@@ -1173,28 +1168,52 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                     s_vis_cam.vel_rot_x      = 0.0;
                     s_vis_cam.vel_rot_y      = 0.0;
                     s_vis_cam.vel_rot_z      = 0.0;
-                    s_vis_cam.pos_x          = (double)vs->head_pos.x;
-                    s_vis_cam.pos_y          = (double)vs->head_pos.y;
-                    s_vis_cam.pos_z          = (double)vs->head_pos.z;
-                    s_vis_cam.vel_pos_x      = 0.0;
-                    s_vis_cam.vel_pos_y      = 0.0;
-                    s_vis_cam.vel_pos_z      = 0.0;
+                    s_vis_cam.rewind_off_x   = 0.0;
+                    s_vis_cam.rewind_off_y   = 0.0;
+                    s_vis_cam.rewind_off_z   = 0.0;
+                    s_pending_rewind_va      = 0;
                 } else {
                     double dt = (double)(render_now_us - s_vis_cam.last_us) * 1e-6;
                     if (dt < 0.0005) dt = 0.0005;
                     if (dt > 0.05)   dt = 0.05;
                     s_vis_cam.last_us = render_now_us;
 
-                    /* Smooth grid-space anchor absorbs Corner Grace rewinds & sharp corner kinks */
-                    bool smooth_pos = (g_cfg.ctrl_corner_grace > 0 || g_cfg.ctrl_turn_snap > 0 ||
-                                       g_cfg.ctrl_low_latency);
-                    double tau_pos = smooth_pos ? 0.026 : 0.0;
-                    smooth_damp_wrapped(&s_vis_cam.pos_x, &s_vis_cam.vel_pos_x, (double)vs->head_pos.x,
-                                        (double)arena_w_fp, wrap_x, tau_pos, dt);
-                    smooth_damp_wrapped(&s_vis_cam.pos_y, &s_vis_cam.vel_pos_y, (double)vs->head_pos.y,
-                                        0.0, false, tau_pos, dt);
-                    smooth_damp_wrapped(&s_vis_cam.pos_z, &s_vis_cam.vel_pos_z, (double)vs->head_pos.z,
-                                        (double)arena_h_fp, wrap_z, tau_pos, dt);
+                    /* Zero-lag lock to interpolated head position; absorb ONLY genuine Corner Grace
+                     * rewind jumps with a fast exponentially decaying residual offset so straight runs
+                     * and turns have strictly 0 camera-vs-snake slippage! */
+                    if (s_pending_rewind_va == vs->va) {
+                        double dx = s_pending_rewind_dx;
+                        double dy = s_pending_rewind_dy;
+                        double dz = s_pending_rewind_dz;
+                        if (wrap_x && arena_w_fp > 0) {
+                            double half = (double)arena_w_fp * 0.5;
+                            if (dx >  half) dx -= (double)arena_w_fp;
+                            else if (dx < -half) dx += (double)arena_w_fp;
+                        }
+                        if (wrap_z && arena_h_fp > 0) {
+                            double half = (double)arena_h_fp * 0.5;
+                            if (dz >  half) dz -= (double)arena_h_fp;
+                            else if (dz < -half) dz += (double)arena_h_fp;
+                        }
+                        if (fabs(dx) < 16384.0 && fabs(dy) < 16384.0 && fabs(dz) < 16384.0) {
+                            s_vis_cam.rewind_off_x += dx;
+                            s_vis_cam.rewind_off_y += dy;
+                            s_vis_cam.rewind_off_z += dz;
+                        }
+                        s_pending_rewind_va = 0;
+                    }
+                    if (fabs(s_vis_cam.rewind_off_x) > 0.25 ||
+                        fabs(s_vis_cam.rewind_off_y) > 0.25 ||
+                        fabs(s_vis_cam.rewind_off_z) > 0.25) {
+                        double decay = exp(-dt / 0.028);
+                        s_vis_cam.rewind_off_x *= decay;
+                        s_vis_cam.rewind_off_y *= decay;
+                        s_vis_cam.rewind_off_z *= decay;
+                    } else {
+                        s_vis_cam.rewind_off_x = 0.0;
+                        s_vis_cam.rewind_off_y = 0.0;
+                        s_vis_cam.rewind_off_z = 0.0;
+                    }
 
                     double u = clampd((double)(g_cfg.ctrl_cam_stiffness - 35) / 65.0, 0.0, 1.0);
                     double tau_rot = 0.115 * pow(0.028 / 0.115, u);
@@ -1205,7 +1224,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
 
                     double target_rx, target_ry, target_rz;
                     if (is_chase) {
-                        TFixed cam_gx = (TFixed)llround(s_vis_cam.pos_x);
+                        TFixed cam_gx = vs->head_pos.x + (TFixed)llround(s_vis_cam.rewind_off_x);
                         if (arena_w_fp > 0) {
                             if (wrap_x) {
                                 while (cam_gx < 0) cam_gx += arena_w_fp;
@@ -1242,9 +1261,9 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                 }
 
                 TVector4 cam_grid_pos;
-                cam_grid_pos.x = (TFixed)llround(s_vis_cam.pos_x);
-                cam_grid_pos.y = (TFixed)llround(s_vis_cam.pos_y);
-                cam_grid_pos.z = (TFixed)llround(s_vis_cam.pos_z);
+                cam_grid_pos.x = vs->head_pos.x + (TFixed)llround(s_vis_cam.rewind_off_x);
+                cam_grid_pos.y = vs->head_pos.y + (TFixed)llround(s_vis_cam.rewind_off_y);
+                cam_grid_pos.z = vs->head_pos.z + (TFixed)llround(s_vis_cam.rewind_off_z);
                 cam_grid_pos.w = FX_ONE;
                 if (arena_w_fp > 0) {
                     if (wrap_x) {
@@ -1670,6 +1689,7 @@ void interp_reset(void) {
     memset(&s_subframe_fx, 0, sizeof(s_subframe_fx));
     memset(s_snake_cache, 0, sizeof(s_snake_cache));
     memset(&s_vis_cam, 0, sizeof(s_vis_cam));
+    s_pending_rewind_va = 0;
     s_curr_idx          = 0;
     s_has_prev          = false;
     s_pending_tick_us   = 0;
@@ -1686,6 +1706,7 @@ void interp_reset(void) {
 
 void interp_reset_timing(void) {
     memset(&s_vis_cam, 0, sizeof(s_vis_cam));
+    s_pending_rewind_va = 0;
     s_has_prev          = false;
     s_pending_tick_us   = 0;
     s_pending_period_us = 46875ull;
@@ -1729,7 +1750,7 @@ void interp_get_subframe_fx(InterpRenderFx *out_fx) {
 }
 
 void interp_on_tick_end(uint32_t eng_va) {
-    if (!g_cfg.hd_renderer || !gl_renderer_is_ready()) return;
+    if (!gl_renderer_is_ready()) return;
 
     int prev_idx = s_curr_idx;
     if (s_snaps[prev_idx].valid) {
@@ -1747,6 +1768,14 @@ void interp_on_tick_end(uint32_t eng_va) {
         s_ideal_tick_us = rt_now_us();
         s_period_us     = 46875ull;
     }
+}
+
+void interp_notify_snake_rewind(uint32_t snake_va, const TVector4 *old_head, const TVector4 *new_head) {
+    if (!old_head || !new_head) return;
+    s_pending_rewind_va = snake_va;
+    s_pending_rewind_dx = (double)(old_head->x - new_head->x);
+    s_pending_rewind_dy = (double)(old_head->y - new_head->y);
+    s_pending_rewind_dz = (double)(old_head->z - new_head->z);
 }
 
 float interp_compute_alpha(uint64_t now_us) {
@@ -1808,6 +1837,63 @@ void interp_render_frame_at(Cpu *cpu, uint64_t now_us) {
     interp_render_frame_internal(cpu, interp_compute_alpha(now_us), now_us);
 }
 
+void interp_render_software_preview(Cpu *cpu) {
+    const SceneSnapshot *curr = &s_snaps[s_curr_idx];
+    if (!curr->valid || !g_rt.sw_backbuf_bmp) return;
+
+    uint32_t saved_r[16];
+    memcpy(saved_r, cpu->r, sizeof(saved_r));
+
+    /* Preserve renderer clear/fade counters so software preview is strictly read-only */
+    uint32_t rend_va = curr->rend_va;
+    uint32_t saved_fade_mode = mem_r32(rend_va + 0x29Cu);
+    uint32_t saved_fade_val  = mem_r32(rend_va + 0x2A0u);
+    uint32_t saved_cm_val    = mem_r32(rend_va + 0x2A8u);
+    uint8_t  saved_cm_dir    = mem_r8(rend_va + 0x2ACu);
+
+    bool prev_hd = g_cfg.hd_renderer;
+    bool saved_snake_valid[MAX_SNAKES];
+    for (int i = 0; i < MAX_SNAKES; i++) {
+        saved_snake_valid[i] = s_snake_cache[i].valid;
+        s_snake_cache[i].valid = false;
+    }
+    bool saved_bg_valid = s_menu_bg_valid;
+    s_menu_bg_valid = false;
+
+    g_cfg.hd_renderer   = false;
+    g_interp_subframe   = true;
+    g_interp_alpha      = 1.0f;
+
+    /* Reset display list and rebuild + rasterize onto guest 176x208 software bitmap */
+    cpu->r[0]  = rend_va;
+    cpu->r[14] = 0xDEAD0000u;
+    recomp_call(cpu, 0x10038504u);
+
+    cpu->r[0]  = curr->eng_va;
+    cpu->r[14] = 0xDEAD0000u;
+    recomp_call(cpu, 0x10017730u);
+
+    cpu->r[0]  = rend_va;
+    cpu->r[14] = 0xDEAD0000u;
+    recomp_call(cpu, 0x1006F980u);
+
+    mem_w32(rend_va + 0x29Cu, saved_fade_mode);
+    mem_w32(rend_va + 0x2A0u, saved_fade_val);
+    mem_w32(rend_va + 0x2A8u, saved_cm_val);
+    mem_w8(rend_va + 0x2ACu, saved_cm_dir);
+
+    for (int i = 0; i < MAX_SNAKES; i++) {
+        s_snake_cache[i].valid = saved_snake_valid[i];
+    }
+    s_menu_bg_valid     = saved_bg_valid;
+    g_interp_subframe   = false;
+    g_cfg.hd_renderer   = prev_hd;
+    g_rt.gl_frame_ready = false;
+    rt_present_bitmap(g_rt.sw_backbuf_bmp);
+
+    memcpy(cpu->r, saved_r, sizeof(saved_r));
+}
+
 /* ================= Decomp Pose Query Hooks ================= */
 
 static inline const InterpSnakeCache *find_snake_cache(const CSnake *s) {
@@ -1829,12 +1915,13 @@ bool interp_get_snake_head(const CSnake *s, TVector4 *out_pos, TVector4 *out_rot
     return true;
 }
 
-bool interp_get_snake_ring(const CSnake *s, int32_t ring_slot, TVector4 *out_pos, TVector4 *out_rot) {
+bool interp_get_snake_ring(const CSnake *s, int32_t ring_slot, TVector4 *out_pos, TVector4 *out_rot, TFixed *out_scale) {
     if (!g_interp_subframe) return false;
     const InterpSnakeCache *sc = find_snake_cache(s);
     if (!sc || ring_slot < 0 || ring_slot >= sc->num_rings) return false;
-    if (out_pos) *out_pos = sc->ring_pos[ring_slot];
-    if (out_rot) *out_rot = sc->ring_rot[ring_slot];
+    if (out_pos)   *out_pos   = sc->ring_pos[ring_slot];
+    if (out_rot)   *out_rot   = sc->ring_rot[ring_slot];
+    if (out_scale) *out_scale = sc->ring_scale[ring_slot];
     return true;
 }
 

@@ -869,7 +869,8 @@ static void snake_draw_mesh(CSnake *s, CRenderer3D *r) {
 
         int32_t idx = (s->iRingHead - i) & 0x3F;
         int32_t ring_slot = (i - 2) >> 1;
-        if (!(g_interp_subframe && interp_get_snake_ring(s, ring_slot, &pos, &rot))) {
+        TFixed sc = (ring[idx].iFlags & 0x400u) ? 0x666 : 0x400;
+        if (!(g_interp_subframe && interp_get_snake_ring(s, ring_slot, &pos, &rot, &sc))) {
             pos = ring[idx].iWorldPos;
             rot = ring[idx].iRot;
 
@@ -890,7 +891,6 @@ static void snake_draw_mesh(CSnake *s, CRenderer3D *r) {
             }
         }
 
-        TFixed sc = (ring[idx].iFlags & 0x400u) ? 0x666 : 0x400;
         snake_build_seg_matrix(a, s->iArena, &pos, &rot, sc, false, &last_mat);
 
         for (int v = 0; v < 5; v++)

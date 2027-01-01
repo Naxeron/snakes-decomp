@@ -34,6 +34,20 @@ typedef struct PortConfig {
     bool ctrl_low_latency;  /* Visual-synced center turns & zero-lag 60/120 Hz camera lead */
 } PortConfig;
 
+/* Visual & Controls preset identifiers */
+typedef enum VisualPreset {
+    VISUAL_PRESET_VANILLA  = 0,
+    VISUAL_PRESET_UPGRADED = 1,
+    VISUAL_PRESET_CUSTOM   = 2
+} VisualPreset;
+
+typedef enum ControlsPreset {
+    CTRL_PRESET_ORIGINAL = 0,
+    CTRL_PRESET_CRISP    = 1,
+    CTRL_PRESET_ARCADE   = 2,
+    CTRL_PRESET_CUSTOM   = 3
+} ControlsPreset;
+
 /* Gameplay haptic / rumble events emitted by human snake actions (host-only) */
 enum {
     HAPTIC_NONE   = 0,
@@ -46,10 +60,16 @@ enum {
 
 extern PortConfig g_cfg;
 
-void hooks_init_defaults(void);
-void hooks_print_stats(void);
-bool hooks_load_ini(const char *save_dir);
-bool hooks_save_ini(const char *save_dir);
+void         hooks_init_defaults(void);
+void         hooks_apply_visual_preset(VisualPreset preset);
+VisualPreset hooks_get_visual_preset(void);
+const char  *hooks_visual_preset_name(VisualPreset preset);
+void         hooks_apply_controls_preset(ControlsPreset preset);
+ControlsPreset hooks_get_controls_preset(void);
+const char  *hooks_controls_preset_name(ControlsPreset preset);
+void         hooks_print_stats(void);
+bool         hooks_load_ini(const char *save_dir);
+bool         hooks_save_ini(const char *save_dir);
 
 void hooks_push_haptic(int event_id);
 int  hooks_pop_haptic(void);

@@ -67,6 +67,44 @@ public final class GamePrefs {
     public boolean smartDpad        = true;
     public boolean extraButtons     = true;
 
+    public void applyVisualPresetVanilla() {
+        hdRenderer  = false;
+        widescreen  = false;
+        highFps     = false;
+        hdFog       = false;
+        hdShaders   = false;
+        hdBloom     = false;
+        msaaSamples = 0;
+        hdFont      = false;
+        hdSprites   = SPRITES_PIXEL;
+    }
+
+    public void applyVisualPresetUpgraded() {
+        hdRenderer  = true;
+        widescreen  = true;
+        highFps     = true;
+        hdFog       = true;
+        hdShaders   = true;
+        hdBloom     = true;
+        msaaSamples = 4;
+        hdFont      = true;
+        hdSprites   = SPRITES_XBRZ;
+    }
+
+    public String currentVisualPresetName() {
+        if (!hdRenderer && !widescreen && !highFps && !hdFog && !hdShaders
+                && !hdBloom && sanitizeMsaa(msaaSamples) == 0 && !hdFont
+                && hdSprites == SPRITES_PIXEL) {
+            return "vanilla";
+        }
+        if (hdRenderer && widescreen && highFps && hdFog && hdShaders
+                && hdBloom && sanitizeMsaa(msaaSamples) == 4 && hdFont
+                && hdSprites == SPRITES_XBRZ) {
+            return "upgraded";
+        }
+        return "custom";
+    }
+
     public void applyPresetOriginal() {
         ctrlTapLatch     = false;
         ctrlTurnQueue    = false;
@@ -316,6 +354,72 @@ public final class GamePrefs {
         return args.toArray(new String[0]);
     }
 
+    public int touchModeToInt() {
+        if (TOUCH_ALWAYS.equals(touchMode)) return 1;
+        if (TOUCH_HIDDEN.equals(touchMode)) return 2;
+        return 0;
+    }
+
+    public static String touchModeFromInt(int v) {
+        if (v == 1) return TOUCH_ALWAYS;
+        if (v == 2) return TOUCH_HIDDEN;
+        return TOUCH_AUTO;
+    }
+
+    public int touchLayoutToInt() {
+        if (LAYOUT_SPLIT.equals(touchLayout)) return 1;
+        if (LAYOUT_SWIPE.equals(touchLayout)) return 2;
+        return 0;
+    }
+
+    public static String touchLayoutFromInt(int v) {
+        if (v == 1) return LAYOUT_SPLIT;
+        if (v == 2) return LAYOUT_SWIPE;
+        return LAYOUT_DPAD;
+    }
+
+    public void pushTouchToNative() {
+        SnakesNative.nativeSetTouchConfig(
+                touchModeToInt(), touchLayoutToInt(),
+                smartDpad, extraButtons,
+                Math.max(80, Math.min(125, touchScale)),
+                Math.max(30, Math.min(100, touchOpacity)),
+                touchMirror, haptics);
+    }
+
+    public void applyFromNativeArray(int[] arr) {
+        if (arr == null || arr.length < 29) return;
+        hdRenderer       = (arr[0] != 0);
+        widescreen       = (arr[1] != 0);
+        hqAudio          = (arr[2] != 0);
+        audioReverb      = (arr[3] != 0);
+        audioVolume      = Math.max(0, Math.min(100, arr[4]));
+        hdFont           = (arr[5] != 0);
+        highFps          = (arr[6] != 0);
+        hdFog            = (arr[7] != 0);
+        hdShaders        = (arr[8] != 0);
+        hdBloom          = (arr[9] != 0);
+        msaaSamples      = sanitizeMsaa(arr[10]);
+        showFps          = (arr[11] != 0);
+        hdSprites        = Math.max(SPRITES_PIXEL, Math.min(SPRITES_XBRZ, arr[12]));
+        skipIntro        = (arr[13] != 0);
+        ctrlTapLatch     = (arr[14] != 0);
+        ctrlTurnQueue    = (arr[15] != 0);
+        ctrlCornerGrace  = Math.max(0, Math.min(2, arr[16]));
+        ctrlSteerMode    = Math.max(0, Math.min(2, arr[17]));
+        ctrlTurnSnap     = Math.max(0, Math.min(100, arr[18]));
+        ctrlCamStiffness = Math.max(35, Math.min(100, arr[19]));
+        ctrlLowLatency   = (arr[20] != 0);
+        touchMode        = touchModeFromInt(arr[21]);
+        touchLayout      = touchLayoutFromInt(arr[22]);
+        smartDpad        = (arr[23] != 0);
+        extraButtons     = (arr[24] != 0);
+        touchScale       = Math.max(80, Math.min(125, arr[25]));
+        touchOpacity     = Math.max(30, Math.min(100, arr[26]));
+        touchMirror      = (arr[27] != 0);
+        haptics          = (arr[28] != 0);
+    }
+
     public void pushToNative() {
         SnakesNative.nativeSetConfig(
                 hdRenderer, widescreen, hqAudio, audioReverb,
@@ -326,5 +430,6 @@ public final class GamePrefs {
         SnakesNative.nativeSetControls(
                 ctrlTapLatch, ctrlTurnQueue, ctrlCornerGrace, ctrlSteerMode,
                 ctrlTurnSnap, ctrlCamStiffness, ctrlLowLatency);
+        pushTouchToNative();
     }
 }

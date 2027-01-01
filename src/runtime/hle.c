@@ -137,8 +137,8 @@ void rt_pump_actives(Cpu *cpu) {
     rt_pump_actives_at(cpu, rt_now_us());
 }
 
-void rt_pump_actives_at(Cpu *cpu, uint64_t now) {
-    /* Fire pending audio callbacks first */
+void rt_pump_audio_only(Cpu *cpu) {
+    /* Fire pending audio callbacks */
     if (g_rt.audio.pending_open_cb && g_rt.audio.callback_obj) {
         g_rt.audio.pending_open_cb = false;
         g_rt.audio.opened = true;
@@ -154,6 +154,13 @@ void rt_pump_actives_at(Cpu *cpu, uint64_t now) {
             guest_vcall(cpu, g_rt.audio.callback_obj, 12, 0, des, 0);
         }
     }
+}
+
+void rt_pump_actives_at(Cpu *cpu, uint64_t now) {
+    uint64_t prev_pump_now = g_rt.pump_now_us;
+    g_rt.pump_now_us = now;
+
+    rt_pump_audio_only(cpu);
 
     /* Check active objects */
     for (int i = 0; i < g_rt.num_actives; i++) {
@@ -187,6 +194,8 @@ void rt_pump_actives_at(Cpu *cpu, uint64_t now) {
             }
         }
     }
+
+    g_rt.pump_now_us = prev_pump_now;
 }
 
 /* Drain immediately-ready non-timer CActives (e.g., CSnakesView -> CScreenBlitter

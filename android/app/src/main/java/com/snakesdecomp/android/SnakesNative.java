@@ -46,6 +46,7 @@ public final class SnakesNative {
 
     public static final int RT_FLAG_IN_GAMEPLAY = 1;
     public static final int RT_FLAG_HEX_ARENA   = 2;
+    public static final int RT_FLAG_IN_OPTIONS  = 4;
 
     public static final int HAPTIC_NONE   = 0;
     public static final int HAPTIC_PICKUP = 1;
@@ -89,4 +90,17 @@ public final class SnakesNative {
     public static native int  nativeGetGamepadCount();
     public static native int  nativeGetRuntimeFlags();
     public static native int  nativePollHapticEvent();
+    public static native void nativeRequestOpenOptions();
+    public static native void nativeSetTouchConfig(
+            int touchMode,
+            int touchLayout,
+            boolean smartDpad,
+            boolean extraButtons,
+            int touchScale,
+            int touchOpacity,
+            boolean touchMirror,
+            boolean haptics
+    );
+    public static native int[]   nativePollSavedPrefs();
+    public static native boolean nativePollOpenFilesRequest();
 }

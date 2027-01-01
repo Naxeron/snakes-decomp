@@ -1485,7 +1485,9 @@ bool decomp_blitter_run_l(Cpu *cpu) {
 
     uint32_t dsa = mem_r32(obj + 0x20u);
     uint32_t gc = mem_r32(dsa + 0x18u);
-    call_vtbl(cpu, gc, 0xC0u, obj + 0x18u, mem_r32(obj + 0x24u)); /* BitBlt(TPoint, bmp) */
+    uint32_t bmp = mem_r32(obj + 0x24u);
+    if (bmp) g_rt.sw_backbuf_bmp = bmp;
+    call_vtbl(cpu, gc, 0xC0u, obj + 0x18u, bmp); /* BitBlt(TPoint, bmp) */
     call_guest(cpu, IMP_CFBS_SCREEN_UPDATE, mem_r32(mem_r32(obj + 0x20u) + 0x1Cu), 0, 0, 0);
     return true;
 }

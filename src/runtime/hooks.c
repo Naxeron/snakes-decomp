@@ -56,6 +56,110 @@ void hooks_init_defaults(void) {
     s_sprite_flags_seen = 0;
 }
 
+void hooks_apply_visual_preset(VisualPreset preset) {
+    if (preset == VISUAL_PRESET_VANILLA) {
+        g_cfg.hd_renderer    = false;
+        g_cfg.widescreen     = false;
+        g_cfg.interp_60fps   = false;
+        g_cfg.hd_fog         = false;
+        g_cfg.hd_shaders     = false;
+        g_cfg.hd_bloom       = false;
+        g_cfg.msaa_samples   = 0;
+        g_cfg.hd_font        = false;
+        g_cfg.hd_sprites     = 0;
+        g_cfg.smooth_sprites = false;
+    } else if (preset == VISUAL_PRESET_UPGRADED) {
+        g_cfg.hd_renderer    = true;
+        g_cfg.widescreen     = true;
+        g_cfg.interp_60fps   = true;
+        g_cfg.hd_fog         = true;
+        g_cfg.hd_shaders     = true;
+        g_cfg.hd_bloom       = true;
+        g_cfg.msaa_samples   = 4;
+        g_cfg.hd_font        = true;
+        g_cfg.hd_sprites     = 2;
+        g_cfg.smooth_sprites = false;
+    }
+}
+
+VisualPreset hooks_get_visual_preset(void) {
+    if (!g_cfg.hd_renderer && !g_cfg.widescreen && !g_cfg.interp_60fps &&
+        !g_cfg.hd_fog && !g_cfg.hd_shaders && !g_cfg.hd_bloom &&
+        g_cfg.msaa_samples == 0 && !g_cfg.hd_font && g_cfg.hd_sprites == 0) {
+        return VISUAL_PRESET_VANILLA;
+    }
+    if (g_cfg.hd_renderer && g_cfg.widescreen && g_cfg.interp_60fps &&
+        g_cfg.hd_fog && g_cfg.hd_shaders && g_cfg.hd_bloom &&
+        g_cfg.msaa_samples == 4 && g_cfg.hd_font && g_cfg.hd_sprites == 2) {
+        return VISUAL_PRESET_UPGRADED;
+    }
+    return VISUAL_PRESET_CUSTOM;
+}
+
+const char *hooks_visual_preset_name(VisualPreset preset) {
+    switch (preset) {
+        case VISUAL_PRESET_VANILLA:  return "Vanilla";
+        case VISUAL_PRESET_UPGRADED: return "Upgraded";
+        default:                     return "Custom";
+    }
+}
+
+void hooks_apply_controls_preset(ControlsPreset preset) {
+    if (preset == CTRL_PRESET_ORIGINAL) {
+        g_cfg.ctrl_tap_latch     = false;
+        g_cfg.ctrl_turn_queue    = false;
+        g_cfg.ctrl_corner_grace  = 0;
+        g_cfg.ctrl_steer_mode    = 0;
+        g_cfg.ctrl_turn_snap     = 0;
+        g_cfg.ctrl_cam_stiffness = 35;
+        g_cfg.ctrl_low_latency   = false;
+    } else if (preset == CTRL_PRESET_CRISP) {
+        g_cfg.ctrl_tap_latch     = true;
+        g_cfg.ctrl_turn_queue    = true;
+        g_cfg.ctrl_corner_grace  = 0;
+        g_cfg.ctrl_steer_mode    = 0;
+        g_cfg.ctrl_turn_snap     = 65;
+        g_cfg.ctrl_cam_stiffness = 75;
+        g_cfg.ctrl_low_latency   = true;
+    } else if (preset == CTRL_PRESET_ARCADE) {
+        g_cfg.ctrl_tap_latch     = true;
+        g_cfg.ctrl_turn_queue    = true;
+        g_cfg.ctrl_corner_grace  = 0;
+        g_cfg.ctrl_steer_mode    = 1;
+        g_cfg.ctrl_turn_snap     = 100;
+        g_cfg.ctrl_cam_stiffness = 95;
+        g_cfg.ctrl_low_latency   = true;
+    }
+}
+
+ControlsPreset hooks_get_controls_preset(void) {
+    if (!g_cfg.ctrl_tap_latch && !g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
+        g_cfg.ctrl_steer_mode == 0 && g_cfg.ctrl_turn_snap == 0 &&
+        g_cfg.ctrl_cam_stiffness == 35 && !g_cfg.ctrl_low_latency) {
+        return CTRL_PRESET_ORIGINAL;
+    }
+    if (g_cfg.ctrl_tap_latch && g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
+        g_cfg.ctrl_steer_mode == 0 && g_cfg.ctrl_turn_snap == 65 &&
+        g_cfg.ctrl_cam_stiffness == 75 && g_cfg.ctrl_low_latency) {
+        return CTRL_PRESET_CRISP;
+    }
+    if (g_cfg.ctrl_tap_latch && g_cfg.ctrl_turn_queue && g_cfg.ctrl_corner_grace == 0 &&
+        g_cfg.ctrl_steer_mode == 1 && g_cfg.ctrl_turn_snap == 100 &&
+        g_cfg.ctrl_cam_stiffness == 95 && g_cfg.ctrl_low_latency) {
+        return CTRL_PRESET_ARCADE;
+    }
+    return CTRL_PRESET_CUSTOM;
+}
+
+const char *hooks_controls_preset_name(ControlsPreset preset) {
+    switch (preset) {
+        case CTRL_PRESET_ORIGINAL: return "Original";
+        case CTRL_PRESET_CRISP:    return "Crisp";
+        case CTRL_PRESET_ARCADE:   return "Arcade";
+        default:                   return "Custom";
+    }
+}
+
 void hooks_push_haptic(int event_id) {
     if (event_id > s_pending_haptic) {
         s_pending_haptic = event_id;

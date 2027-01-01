@@ -41,13 +41,15 @@ void     interp_record_render_fx(const InterpRenderFx *fx);
 void     interp_get_subframe_fx(InterpRenderFx *out_fx);
 
 void     interp_on_tick_end(uint32_t eng_va);
+void     interp_notify_snake_rewind(uint32_t snake_va, const TVector4 *old_head, const TVector4 *new_head);
 float    interp_compute_alpha(uint64_t now_us);
 void     interp_render_frame(Cpu *cpu, float alpha);
 void     interp_render_frame_at(Cpu *cpu, uint64_t now_us);
+void     interp_render_software_preview(Cpu *cpu);
 
 /* Pose & FX query hooks (used by decomp draw routines ONLY when g_interp_subframe == true) */
 bool     interp_get_snake_head(const CSnake *s, TVector4 *out_pos, TVector4 *out_rot);
-bool     interp_get_snake_ring(const CSnake *s, int32_t ring_slot, TVector4 *out_pos, TVector4 *out_rot);
+bool     interp_get_snake_ring(const CSnake *s, int32_t ring_slot, TVector4 *out_pos, TVector4 *out_rot, TFixed *out_scale);
 bool     interp_get_snake_cam_target(const CSnake *s, TVector4 *out_pos);
 bool     interp_get_snake_glow_tile(const CSnake *s, TVector4 *out_grid);
 uint32_t interp_suppressed_tile_bits(int32_t side, TFixed gx, TFixed gz);

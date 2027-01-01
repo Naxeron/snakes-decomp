@@ -1,6 +1,7 @@
 #ifdef __ANDROID__
 
 #include "android_bridge.h"
+#include "../runtime/hooks.h"
 #include <jni.h>
 #include <pthread.h>
 #include <string.h>
@@ -19,6 +20,15 @@ static bool s_cfg_dirty = false;
 static AndroidControlConfig s_ctrl_pending;
 static bool s_ctrl_dirty = false;
 
+static AndroidTouchConfig s_touch_cfg = {
+    0, 0, true, true, 100, 72, false, true
+};
+
+static bool s_open_options_req = false;
+static bool s_open_files_req = false;
+static bool s_saved_prefs_dirty = false;
+static int  s_saved_prefs[32];
+
 static int  s_vp_x = 0, s_vp_y = 0, s_vp_w = 0, s_vp_h = 0;
 static bool s_vp_dirty = false;
 
@@ -36,10 +46,13 @@ void android_bridge_init(void) {
     s_key_tail = 0;
     s_quit_req = false;
     s_settings_paused = false;
+    s_open_options_req = false;
+    s_open_files_req = false;
+    s_saved_prefs_dirty = false;
     s_gamepad_count = 0;
     s_runtime_flags = 0;
     s_pending_haptic = 0;
-    /* Keep any initial viewport/config/controls/audio-focus pushed by Java before SDL_main started */
+    /* Keep any initial viewport/config/controls/touch/audio-focus pushed by Java before SDL_main started */
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -48,6 +61,9 @@ void android_bridge_shutdown(void) {
     s_key_head = 0;
     s_key_tail = 0;
     s_settings_paused = false;
+    s_open_options_req = false;
+    s_open_files_req = false;
+    s_saved_prefs_dirty = false;
     s_audio_focus_paused = false;
     s_audio_focus_duck = 1.0f;
     s_gamepad_count = 0;
@@ -337,6 +353,138 @@ Java_com_snakesdecomp_android_SnakesNative_nativePollHapticEvent(
     s_pending_haptic = 0;
     pthread_mutex_unlock(&s_lock);
     return (jint)ev;
+}
+
+bool android_bridge_poll_open_options(void) {
+    pthread_mutex_lock(&s_lock);
+    bool req = s_open_options_req;
+    s_open_options_req = false;
+    pthread_mutex_unlock(&s_lock);
+    return req;
+}
+
+void android_bridge_get_touch_config(AndroidTouchConfig *out) {
+    if (!out) return;
+    pthread_mutex_lock(&s_lock);
+    *out = s_touch_cfg;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void android_bridge_set_touch_config(const AndroidTouchConfig *cfg) {
+    if (!cfg) return;
+    pthread_mutex_lock(&s_lock);
+    s_touch_cfg = *cfg;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void android_bridge_notify_prefs_changed(const struct PortConfig *cfg, const AndroidTouchConfig *touch) {
+    if (!cfg) return;
+    pthread_mutex_lock(&s_lock);
+    if (touch) s_touch_cfg = *touch;
+    s_saved_prefs[0]  = cfg->hd_renderer ? 1 : 0;
+    s_saved_prefs[1]  = cfg->widescreen ? 1 : 0;
+    s_saved_prefs[2]  = cfg->hq_audio ? 1 : 0;
+    s_saved_prefs[3]  = cfg->audio_reverb ? 1 : 0;
+    s_saved_prefs[4]  = cfg->audio_volume;
+    s_saved_prefs[5]  = cfg->hd_font ? 1 : 0;
+    s_saved_prefs[6]  = cfg->interp_60fps ? 1 : 0;
+    s_saved_prefs[7]  = cfg->hd_fog ? 1 : 0;
+    s_saved_prefs[8]  = cfg->hd_shaders ? 1 : 0;
+    s_saved_prefs[9]  = cfg->hd_bloom ? 1 : 0;
+    s_saved_prefs[10] = cfg->msaa_samples;
+    s_saved_prefs[11] = cfg->show_fps ? 1 : 0;
+    s_saved_prefs[12] = cfg->hd_sprites;
+    s_saved_prefs[13] = cfg->skip_intro ? 1 : 0;
+    s_saved_prefs[14] = cfg->ctrl_tap_latch ? 1 : 0;
+    s_saved_prefs[15] = cfg->ctrl_turn_queue ? 1 : 0;
+    s_saved_prefs[16] = cfg->ctrl_corner_grace;
+    s_saved_prefs[17] = cfg->ctrl_steer_mode;
+    s_saved_prefs[18] = cfg->ctrl_turn_snap;
+    s_saved_prefs[19] = cfg->ctrl_cam_stiffness;
+    s_saved_prefs[20] = cfg->ctrl_low_latency ? 1 : 0;
+    s_saved_prefs[21] = s_touch_cfg.touch_mode;
+    s_saved_prefs[22] = s_touch_cfg.touch_layout;
+    s_saved_prefs[23] = s_touch_cfg.smart_dpad ? 1 : 0;
+    s_saved_prefs[24] = s_touch_cfg.extra_buttons ? 1 : 0;
+    s_saved_prefs[25] = s_touch_cfg.touch_scale;
+    s_saved_prefs[26] = s_touch_cfg.touch_opacity;
+    s_saved_prefs[27] = s_touch_cfg.touch_mirror ? 1 : 0;
+    s_saved_prefs[28] = s_touch_cfg.haptics ? 1 : 0;
+    s_saved_prefs_dirty = true;
+    pthread_mutex_unlock(&s_lock);
+}
+
+void android_bridge_request_open_files(void) {
+    pthread_mutex_lock(&s_lock);
+    s_open_files_req = true;
+    pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeRequestOpenOptions(
+        JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    pthread_mutex_lock(&s_lock);
+    s_open_options_req = true;
+    pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetTouchConfig(
+        JNIEnv *env, jclass clazz,
+        jint touch_mode, jint touch_layout, jboolean smart_dpad, jboolean extra_buttons,
+        jint touch_scale, jint touch_opacity, jboolean touch_mirror, jboolean haptics) {
+    (void)env;
+    (void)clazz;
+    int tm = (int)touch_mode;    if (tm < 0) tm = 0; else if (tm > 2) tm = 2;
+    int tl = (int)touch_layout;  if (tl < 0) tl = 0; else if (tl > 2) tl = 2;
+    int ts = (int)touch_scale;   if (ts < 80) ts = 80; else if (ts > 125) ts = 125;
+    int to = (int)touch_opacity; if (to < 30) to = 30; else if (to > 100) to = 100;
+    pthread_mutex_lock(&s_lock);
+    s_touch_cfg.touch_mode    = tm;
+    s_touch_cfg.touch_layout  = tl;
+    s_touch_cfg.smart_dpad    = (smart_dpad == JNI_TRUE);
+    s_touch_cfg.extra_buttons = (extra_buttons == JNI_TRUE);
+    s_touch_cfg.touch_scale   = ts;
+    s_touch_cfg.touch_opacity = to;
+    s_touch_cfg.touch_mirror  = (touch_mirror == JNI_TRUE);
+    s_touch_cfg.haptics       = (haptics == JNI_TRUE);
+    pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativePollSavedPrefs(
+        JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    int local[29];
+    bool dirty = false;
+    pthread_mutex_lock(&s_lock);
+    if (s_saved_prefs_dirty) {
+        memcpy(local, s_saved_prefs, sizeof(local));
+        s_saved_prefs_dirty = false;
+        dirty = true;
+    }
+    pthread_mutex_unlock(&s_lock);
+    if (!dirty) return NULL;
+    jintArray arr = (*env)->NewIntArray(env, 29);
+    if (!arr) return NULL;
+    jint jbuf[29];
+    for (int i = 0; i < 29; i++) jbuf[i] = (jint)local[i];
+    (*env)->SetIntArrayRegion(env, arr, 0, 29, jbuf);
+    return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativePollOpenFilesRequest(
+        JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    pthread_mutex_lock(&s_lock);
+    bool req = s_open_files_req;
+    s_open_files_req = false;
+    pthread_mutex_unlock(&s_lock);
+    return req ? JNI_TRUE : JNI_FALSE;
 }
 
 #endif /* __ANDROID__ */

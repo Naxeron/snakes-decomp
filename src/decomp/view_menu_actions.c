@@ -6,6 +6,9 @@
 #include "view.h"
 #include "engine.h"
 #include "../runtime/mem.h"
+#include "../runtime/hle.h"
+#include "../runtime/ingame_options.h"
+#include "../renderer/gl_renderer.h"
 
 #include <string.h>
 
@@ -747,7 +750,13 @@ bool decomp_engine_on_button_pressed(Cpu *cpu) {
 
     case 0x3EA: /* Extras / Options Root */
         if (item_id == 1 || item_id == 7) menu_pop(cpu, eng);
-        else if (item_id == 4) menu_push_by_id(cpu, eng, 0x3EB);
+        else if (item_id == 4) {
+            if (!g_rt.use_virtual_time && gl_renderer_is_ready()) {
+                ingame_options_open(eng, false);
+            } else {
+                menu_push_by_id(cpu, eng, 0x3EB);
+            }
+        }
         else if (item_id == 0xCB) menu_push_by_id(cpu, eng, 0x454);
         else if (item_id == 0xC3) gcall2(cpu, FN_ENGINE_SET_STATE, eng, 0x12);
         break;
@@ -943,7 +952,11 @@ bool decomp_engine_on_button_pressed(Cpu *cpu) {
         if (item_id == 0x0D) {
             menu_push_by_id(cpu, eng, is_active_mp_session(eng) ? 0x3FAu : 0x3F9u);
         } else if (item_id == 3) {
-            menu_push_by_id(cpu, eng, 0x40A);
+            if (!g_rt.use_virtual_time && gl_renderer_is_ready()) {
+                ingame_options_open(eng, true);
+            } else {
+                menu_push_by_id(cpu, eng, 0x40A);
+            }
         } else if (item_id == 0x2E) {
             menu_push_by_id(cpu, eng, 0x3FB);
         } else if (item_id == 1 || item_id == 0x0E) {

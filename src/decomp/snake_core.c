@@ -1076,6 +1076,23 @@ static void snake_decay_speed(CSnake *s) {
     if ((float)dec < f_min)
         dec = 0xFA;
 
+    /* In High-FPS interpolated single-player/demo mode, clamp cleanly to iBaseSpeed instead
+     * of oscillating +0x200 / -0xFA around it every ~3 ticks (which caused a 7 Hz +/-20%
+     * forward speed sawtooth visible at 60/120 Hz). Keep bit-exact original decay in
+     * software/headless/MP modes. */
+    bool smooth_clamp = interp_is_active() && !s->iPlaybackMode &&
+                        (s->iEngine == 0 || mem_r8(s->iEngine + 0x17AEu) != 2u);
+    if (smooth_clamp) {
+        if (s->iSpeed < s->iBaseSpeed) {
+            s->iSpeed += 0x200;
+            if (s->iSpeed > s->iBaseSpeed) s->iSpeed = s->iBaseSpeed;
+        } else if (s->iSpeed > s->iBaseSpeed) {
+            s->iSpeed -= dec;
+            if (s->iSpeed < s->iBaseSpeed) s->iSpeed = s->iBaseSpeed;
+        }
+        return;
+    }
+
     if (s->iSpeed < s->iBaseSpeed)
         s->iSpeed += 0x200;
     else
@@ -2384,6 +2401,14 @@ static void snake_try_corner_grace(Cpu *cpu, CSnake *s, uint32_t s_va, CArena *a
         call_guest_fn(cpu, 0x10043660u, s->iArena, s->iPlayerIdx, s_va + 0x14u, 0u);
     }
 
+    /* Capture pre-rewind head world pos so High-FPS camera can absorb only the actual rewind jump */
+    TVector4 pre_rewind_head = {
+        fx_mul(s->iDeltaNode.iWorldPos.x, s->iSubFrac) + s->iHeadNode.iWorldPos.x,
+        fx_mul(s->iDeltaNode.iWorldPos.y, s->iSubFrac) + s->iHeadNode.iWorldPos.y,
+        fx_mul(s->iDeltaNode.iWorldPos.z, s->iSubFrac) + s->iHeadNode.iWorldPos.z,
+        FX_ONE
+    };
+
     /* Rewind ring head to tile center anchor and redirect along iNextDir */
     s->iRingHead = anchor_idx;
     s->iHeadNode = ring[anchor_idx];
@@ -2433,6 +2458,16 @@ static void snake_try_corner_grace(Cpu *cpu, CSnake *s, uint32_t s_va, CArena *a
         s->iRingHead = (s->iRingHead + 1) & 0x3F;
         ring[s->iRingHead] = s->iHeadNode;
         ring[s->iRingHead].iFlags |= 0x8000u;
+    }
+
+    {
+        TVector4 post_rewind_head = {
+            fx_mul(s->iDeltaNode.iWorldPos.x, s->iSubFrac) + s->iHeadNode.iWorldPos.x,
+            fx_mul(s->iDeltaNode.iWorldPos.y, s->iSubFrac) + s->iHeadNode.iWorldPos.y,
+            fx_mul(s->iDeltaNode.iWorldPos.z, s->iSubFrac) + s->iHeadNode.iWorldPos.z,
+            FX_ONE
+        };
+        interp_notify_snake_rewind(s_va, &pre_rewind_head, &post_rewind_head);
     }
 
     snake_on_enter_target_tile(cpu, s, s_va, a, new_flags);

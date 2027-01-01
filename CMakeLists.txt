@@ -16,6 +16,7 @@ set(SNAKES_SOURCES
     src/runtime/hle_audio_net.c
     src/runtime/hooks.c
     src/runtime/interp.c
+    src/runtime/ingame_options.c
     src/renderer/gl_renderer.c
     src/renderer/xbrz_lite.c
     src/audio/audio_hq.c
