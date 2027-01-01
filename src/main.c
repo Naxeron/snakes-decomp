@@ -26,6 +26,10 @@
 static SDL_AudioStream *s_audio_stream = NULL;
 static int s_audio_rate = 0;
 static int s_audio_ch = 0;
+static bool s_audio_dev_paused = false;
+static bool s_audio_silent_pace = false;
+static uint64_t s_last_silent_pcm_us = 0;
+static float s_raw_host_gain = 1.0f;
 static FILE *s_wav_file = NULL;
 static uint32_t s_wav_bytes = 0;
 static int s_wav_rate = 8000;
@@ -208,6 +212,11 @@ static void wav_close(void) {
 }
 
 static void sdl_on_pcm(const int16_t *samples, int num_bytes, int rate, int ch) {
+    if (s_audio_silent_pace) {
+        s_last_silent_pcm_us = rt_now_us();
+        return;
+    }
+
     int out_rate = (g_cfg.hq_audio && ch == 1) ? AUDIO_HQ_RATE : rate;
     int out_ch   = (g_cfg.hq_audio && ch == 1) ? AUDIO_HQ_CH   : ch;
 
@@ -216,7 +225,9 @@ static void sdl_on_pcm(const int16_t *samples, int num_bytes, int rate, int ch) 
         SDL_AudioSpec spec = { SDL_AUDIO_S16, out_ch, out_rate };
         s_audio_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
         if (s_audio_stream) {
-            SDL_ResumeAudioStreamDevice(s_audio_stream);
+            if (!s_audio_dev_paused) {
+                SDL_ResumeAudioStreamDevice(s_audio_stream);
+            }
             s_audio_rate = out_rate;
             s_audio_ch = out_ch;
         }
@@ -229,16 +240,38 @@ static void sdl_on_pcm(const int16_t *samples, int num_bytes, int rate, int ch) 
         if (frames > 0) {
             SDL_PutAudioStreamData(s_audio_stream, hq_buf, frames * AUDIO_HQ_CH * 2);
         }
+    } else if (!g_cfg.hq_audio && s_raw_host_gain < 0.999f) {
+        static int16_t raw_scaled[4096];
+        int total = num_bytes / 2;
+        int pos = 0;
+        while (pos < total) {
+            int chunk = total - pos;
+            if (chunk > 4096) chunk = 4096;
+            for (int i = 0; i < chunk; i++) {
+                float v = (float)samples[pos + i] * s_raw_host_gain;
+                if (v > 32767.0f) v = 32767.0f;
+                if (v < -32768.0f) v = -32768.0f;
+                raw_scaled[i] = (int16_t)v;
+            }
+            SDL_PutAudioStreamData(s_audio_stream, raw_scaled, chunk * 2);
+            pos += chunk;
+        }
     } else {
         SDL_PutAudioStreamData(s_audio_stream, samples, num_bytes);
     }
 }
 
 static bool sdl_can_accept_pcm(void) {
+    if (s_audio_silent_pace) {
+        /* Keep CAudioMixer & SFX state advancing at real-time 48 ms chunk cadence while muted/unfocused */
+        uint64_t now = rt_now_us();
+        return (s_last_silent_pcm_us == 0) || (now - s_last_silent_pcm_us >= 48000ull);
+    }
     if (!s_audio_stream) return true;
     int sr = s_audio_rate > 0 ? s_audio_rate : 8000;
     int ch = s_audio_ch > 0 ? s_audio_ch : 1;
-    int target = (sr * ch * 2) / 10;
+    /* ~55 ms queue target (just over one 48 ms Symbian chunk) for snappy SFX latency */
+    int target = (sr * ch * 2 * 55) / 1000;
     return SDL_GetAudioStreamQueued(s_audio_stream) < target;
 }
 
@@ -291,7 +324,8 @@ static void cycle_desktop_controls_preset(void) {
 }
 
 static void update_window_title(SDL_Window *win) {
-    char title[320];
+    char title[340];
+    const char *aud_lbl = !g_cfg.hq_audio ? "8kHz" : (g_cfg.audio_reverb ? "44kHz+Rev" : "44kHz");
     snprintf(title, sizeof(title),
              "Snakes HD  |  F3:%s  F4:%s  F5:%s(%dx)  F6:%s  F7:%s  F8:%s  F9:%s  F10:%s  F12:%s  F11:Full",
              desktop_preset_label(),
@@ -299,7 +333,7 @@ static void update_window_title(SDL_Window *win) {
              g_cfg.hd_renderer  ? "HD-GL"    : "Orig-SW",
              g_cfg.msaa_samples,
              g_cfg.widescreen   ? "16:9"     : "4:5",
-             g_cfg.hq_audio     ? "44kHz"    : "8kHz",
+             aud_lbl,
              g_cfg.hd_font      ? "HD-Font"  : "Px-Font",
              g_cfg.interp_60fps ? "High-FPS" : "21FPS",
              g_cfg.hd_fog       ? "Fog"      : "NoFog",
@@ -643,6 +677,10 @@ int main(int argc, char **argv) {
     s_audio_stream = NULL;
     s_audio_rate = 0;
     s_audio_ch = 0;
+    s_audio_dev_paused = false;
+    s_audio_silent_pace = false;
+    s_last_silent_pcm_us = 0;
+    s_raw_host_gain = 1.0f;
     memset(s_gamepads, 0, sizeof(s_gamepads));
     memset(s_stick_dir, 0, sizeof(s_stick_dir));
     memset(s_trig_state, 0, sizeof(s_trig_state));
@@ -686,6 +724,13 @@ int main(int argc, char **argv) {
             g_cfg.widescreen = false;
         } else if (strcmp(argv[i], "--raw-audio") == 0) {
             g_cfg.hq_audio = false;
+        } else if (strcmp(argv[i], "--no-reverb") == 0) {
+            g_cfg.audio_reverb = false;
+        } else if (strcmp(argv[i], "--reverb") == 0) {
+            g_cfg.audio_reverb = true;
+        } else if (strcmp(argv[i], "--volume") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            g_cfg.audio_volume = v < 0 ? 0 : (v > 100 ? 100 : v);
         } else if (strcmp(argv[i], "--pixel-font") == 0) {
             g_cfg.hd_font = false;
         } else if (strcmp(argv[i], "--no-interp") == 0 || strcmp(argv[i], "--no-high-fps") == 0) {
@@ -745,6 +790,10 @@ int main(int argc, char **argv) {
             use_ini = false;
         }
     }
+
+    audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
+    s_raw_host_gain = (float)g_cfg.audio_volume / 100.0f;
+    audio_hq_set_host_gain(s_raw_host_gain, 1.0f);
 
     find_app_file(app_dir, app_path, sizeof(app_path));
     APP_LOG("[BOOT] app_dir=%s save_dir=%s app_path=%s\n", app_dir, save_dir, app_path);
@@ -949,6 +998,7 @@ int main(int argc, char **argv) {
                 }
                 app_paused = true;
                 need_gl_rebind = true;
+                s_audio_dev_paused = true;
                 if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
             } else if (ev.type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
                 app_paused = false;
@@ -956,9 +1006,6 @@ int main(int argc, char **argv) {
             } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
                 app_paused = false;
                 need_gl_rebind = true;
-                if (s_audio_stream && !android_bridge_is_settings_paused()) {
-                    SDL_ResumeAudioStreamDevice(s_audio_stream);
-                }
                 interp_reset_timing();
                 g_rt.frame_dirty = true;
             } else if (ev.type == SDL_EVENT_RENDER_DEVICE_RESET || ev.type == SDL_EVENT_RENDER_TARGETS_RESET) {
@@ -1008,6 +1055,10 @@ int main(int argc, char **argv) {
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F6) {
                         g_cfg.widescreen = !g_cfg.widescreen;
+                        cfg_changed = true;
+                    } else if (ev.key.scancode == SDL_SCANCODE_F7 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                        g_cfg.audio_reverb = !g_cfg.audio_reverb;
+                        audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F7) {
                         g_cfg.hq_audio = !g_cfg.hq_audio;
@@ -1112,6 +1163,8 @@ int main(int argc, char **argv) {
             g_cfg.hd_renderer    = acfg.hd_renderer;
             g_cfg.widescreen     = acfg.widescreen;
             g_cfg.hq_audio       = acfg.hq_audio;
+            g_cfg.audio_reverb   = acfg.audio_reverb;
+            g_cfg.audio_volume   = acfg.audio_volume < 0 ? 0 : (acfg.audio_volume > 100 ? 100 : acfg.audio_volume);
             g_cfg.hd_font        = acfg.hd_font;
             g_cfg.interp_60fps   = acfg.interp_60fps;
             g_cfg.hd_fog         = acfg.hd_fog;
@@ -1119,6 +1172,7 @@ int main(int argc, char **argv) {
             g_cfg.msaa_samples   = (acfg.msaa_samples <= 0) ? 0 : (acfg.msaa_samples <= 2 ? 2 : 4);
             g_cfg.show_fps       = acfg.show_fps;
             g_cfg.smooth_sprites = acfg.smooth_sprites;
+            audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
             if (need_interp_reset) interp_reset();
             if (need_audio_reset)  audio_hq_reset();
             g_rt.frame_dirty = true;
@@ -1144,12 +1198,35 @@ int main(int argc, char **argv) {
         bool settings_paused = android_bridge_is_settings_paused();
         if (settings_paused != prev_settings_paused) {
             prev_settings_paused = settings_paused;
-            if (settings_paused) {
-                if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
-            } else {
-                if (s_audio_stream) SDL_ResumeAudioStreamDevice(s_audio_stream);
+            if (!settings_paused) {
                 interp_reset_timing();
                 g_rt.frame_dirty = true;
+            }
+        }
+
+        /* Unified audio focus, host volume, and hardware stream pause/resume */
+        bool focus_paused = false;
+        float focus_duck = 1.0f;
+        android_bridge_get_audio_focus(&focus_paused, &focus_duck);
+        float user_vol = (float)g_cfg.audio_volume / 100.0f;
+        bool want_silent_pace = focus_paused || (g_cfg.audio_volume <= 0);
+        bool want_dev_paused  = app_paused || settings_paused || want_silent_pace;
+
+        audio_hq_set_host_gain(user_vol, focus_paused ? 0.0f : focus_duck);
+        s_raw_host_gain = user_vol * (focus_paused ? 0.0f : focus_duck);
+
+        if (want_silent_pace != s_audio_silent_pace) {
+            s_audio_silent_pace = want_silent_pace;
+            s_last_silent_pcm_us = rt_now_us();
+            if (want_silent_pace && s_audio_stream) {
+                SDL_ClearAudioStream(s_audio_stream);
+            }
+        }
+        if (want_dev_paused != s_audio_dev_paused) {
+            s_audio_dev_paused = want_dev_paused;
+            if (s_audio_stream) {
+                if (s_audio_dev_paused) SDL_PauseAudioStreamDevice(s_audio_stream);
+                else                    SDL_ResumeAudioStreamDevice(s_audio_stream);
             }
         }
 

@@ -7,6 +7,9 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.hardware.input.InputManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
@@ -33,7 +36,7 @@ import org.libsdl.app.SDLActivity;
  * Native SDL3 gameplay activity running in an isolated ":game" process so returning to setup
  * or relaunching always starts with clean C runtime state.
  * Supports seamless Portrait <-> Landscape rotation, Snakes-styled multi-touch overlay,
- * Bluetooth/USB gamepads, gameplay haptics, and an auto-pausing in-game options overlay.
+ * Bluetooth/USB gamepads, gameplay haptics, Android Audio Focus, and an auto-pausing in-game options overlay.
  */
 public final class SnakesGameActivity extends SDLActivity
         implements TouchOverlayView.Listener, InputManager.InputDeviceListener {
@@ -41,10 +44,35 @@ public final class SnakesGameActivity extends SDLActivity
     private GamePrefs prefs;
     private TouchOverlayView touchOverlay;
     private InputManager inputManager;
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
     private Vibrator vibrator;
     private Dialog settingsDialog;
     private boolean hasPhysicalGamepad = false;
     private boolean hapticPollActive = false;
+    private boolean hasAudioFocus = false;
+    private boolean activityResumed = false;
+
+    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
+        switch (focusChange) {
+            case AudioManager.AUDIOFOCUS_GAIN:
+                hasAudioFocus = true;
+                pushAudioFocus(false, 1.0f);
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                pushAudioFocus(false, 0.25f);
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                pushAudioFocus(true, 0.0f);
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS:
+                hasAudioFocus = false;
+                pushAudioFocus(true, 0.0f);
+                break;
+            default:
+                break;
+        }
+    };
 
     private final Choreographer.FrameCallback hapticFrameCallback = new Choreographer.FrameCallback() {
         @Override
@@ -88,11 +116,13 @@ public final class SnakesGameActivity extends SDLActivity
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
         }
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
 
         super.onCreate(savedInstanceState);
 
         applyImmersiveMode();
         initVibrator();
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
 
         touchOverlay = new TouchOverlayView(this, this);
         RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
@@ -113,6 +143,68 @@ public final class SnakesGameActivity extends SDLActivity
         }
         refreshGamepadPresence();
         syncTouchOverlay();
+    }
+
+    private void pushAudioFocus(boolean paused, float duckGain) {
+        if (mBrokenLibraries) return;
+        try {
+            SnakesNative.nativeSetAudioFocus(paused, duckGain);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void syncAudioFocus() {
+        if (audioManager == null) return;
+        if (!activityResumed || prefs == null || prefs.audioVolume <= 0) {
+            abandonAudioFocus();
+            pushAudioFocus(false, 1.0f);
+            return;
+        }
+        if (hasAudioFocus) {
+            pushAudioFocus(false, 1.0f);
+            return;
+        }
+        int res;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest == null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(true)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(audioFocusListener)
+                        .build();
+            }
+            res = audioManager.requestAudioFocus(audioFocusRequest);
+        } else {
+            @SuppressWarnings("deprecation")
+            int legacyRes = audioManager.requestAudioFocus(
+                    audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            res = legacyRes;
+        }
+        if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            hasAudioFocus = true;
+            pushAudioFocus(false, 1.0f);
+        } else {
+            hasAudioFocus = false;
+            pushAudioFocus(true, 0.0f);
+        }
+    }
+
+    private void abandonAudioFocus() {
+        if (audioManager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            }
+        } else {
+            @SuppressWarnings("deprecation")
+            int ignored = audioManager.abandonAudioFocus(audioFocusListener);
+        }
+        hasAudioFocus = false;
     }
 
     private void initVibrator() {
@@ -237,6 +329,7 @@ public final class SnakesGameActivity extends SDLActivity
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         applyImmersiveMode();
         if (mLayout != null) {
             mLayout.requestApplyInsets();
@@ -244,11 +337,14 @@ public final class SnakesGameActivity extends SDLActivity
         if (touchOverlay != null) {
             touchOverlay.forceResyncLayout();
         }
+        syncAudioFocus();
         startHapticPolling();
     }
 
     @Override
     protected void onPause() {
+        activityResumed = false;
+        abandonAudioFocus();
         stopHapticPolling();
         if (touchOverlay != null) {
             touchOverlay.releaseAllTrackedKeys();
@@ -258,6 +354,8 @@ public final class SnakesGameActivity extends SDLActivity
 
     @Override
     protected void onDestroy() {
+        activityResumed = false;
+        abandonAudioFocus();
         stopHapticPolling();
         if (!mBrokenLibraries) {
             try {
@@ -953,16 +1051,54 @@ public final class SnakesGameActivity extends SDLActivity
         }));
         displayTab.addView(SnakesUi.makeDivider(this));
 
-        displayTab.addView(new SnakesUi.ToggleRow(this, "44.1 kHz Stereo Audio", null, prefs.hqAudio, v -> {
+        displayTab.addView(new SnakesUi.ToggleRow(this, "Smooth 2D Sprites", null, prefs.smoothSprites, v -> {
+            prefs.smoothSprites = v;
+            applyLivePrefs();
+        }));
+        displayTab.addView(SnakesUi.makeDivider(this));
+
+        displayTab.addView(SnakesUi.makeSectionLabel(this, "AUDIO", 10, 2));
+
+        displayTab.addView(new SnakesUi.ToggleRow(this, "HD 44.1 kHz Stereo Audio",
+                "15-voice stereo mixer, exciter & smooth resampling", prefs.hqAudio, v -> {
             prefs.hqAudio = v;
             applyLivePrefs();
         }));
         displayTab.addView(SnakesUi.makeDivider(this));
 
-        displayTab.addView(new SnakesUi.ToggleRow(this, "Smooth 2D Sprites", null, prefs.smoothSprites, v -> {
-            prefs.smoothSprites = v;
+        displayTab.addView(new SnakesUi.ToggleRow(this, "Studio Space Reverb",
+                "Cyber-arcade stereo room ambience (HD audio)", prefs.audioReverb, v -> {
+            prefs.audioReverb = v;
             applyLivePrefs();
         }));
+        displayTab.addView(SnakesUi.makeDivider(this));
+
+        TextView volLabel = new TextView(this);
+        volLabel.setText(prefs.audioVolume <= 0
+                ? "Master Volume: Muted"
+                : "Master Volume: " + prefs.audioVolume + "%");
+        volLabel.setTextColor(SnakesUi.TEXT_WHITE);
+        volLabel.setTextSize(13.5f);
+        volLabel.setTypeface(SnakesUi.mediumTypeface());
+        volLabel.setPadding(dp(4), dp(8), dp(4), dp(0));
+        displayTab.addView(volLabel);
+
+        TextView volSub = makeHintText();
+        volSub.setText("0% mutes game audio and lets background music or podcasts keep playing");
+        volSub.setPadding(dp(4), dp(1), dp(4), dp(2));
+        displayTab.addView(volSub);
+
+        SnakesUi.EvolverSlider volSlider = new SnakesUi.EvolverSlider(
+                this, 0, 100, prefs.audioVolume, (val, finalCommit) -> {
+            prefs.audioVolume = val;
+            volLabel.setText(val <= 0 ? "Master Volume: Muted" : "Master Volume: " + val + "%");
+            prefs.pushToNative();
+            syncAudioFocus();
+            if (finalCommit) {
+                prefs.save(SnakesGameActivity.this);
+            }
+        });
+        displayTab.addView(volSlider);
 
         // Tab Switching Logic
         Runnable selectControlsTab = () -> {

@@ -26,6 +26,8 @@ void hooks_init_defaults(void) {
     g_cfg.hd_renderer       = true;
     g_cfg.widescreen        = true;
     g_cfg.hq_audio          = true;
+    g_cfg.audio_reverb      = true;
+    g_cfg.audio_volume      = 100;
     g_cfg.hd_font           = true;
     g_cfg.interp_60fps      = true;
     g_cfg.hd_fog            = true;
@@ -103,6 +105,8 @@ bool hooks_load_ini(const char *save_dir) {
         if      (SDL_strcasecmp(k, "hd_renderer") == 0)        g_cfg.hd_renderer       = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "widescreen") == 0)         g_cfg.widescreen        = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "hq_audio") == 0)           g_cfg.hq_audio          = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "audio_reverb") == 0)       g_cfg.audio_reverb      = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "audio_volume") == 0)       g_cfg.audio_volume      = clamp_int(atoi(v), 0, 100);
         else if (SDL_strcasecmp(k, "hd_font") == 0)            g_cfg.hd_font           = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "interp_60fps") == 0)       g_cfg.interp_60fps      = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "hd_fog") == 0)             g_cfg.hd_fog            = parse_ini_bool(v);
@@ -144,6 +148,8 @@ bool hooks_save_ini(const char *save_dir) {
     fprintf(f, "skip_intro=%d\n", g_cfg.skip_intro ? 1 : 0);
     fprintf(f, "\n[audio]\n");
     fprintf(f, "hq_audio=%d\n", g_cfg.hq_audio ? 1 : 0);
+    fprintf(f, "audio_reverb=%d\n", g_cfg.audio_reverb ? 1 : 0);
+    fprintf(f, "audio_volume=%d\n", clamp_int(g_cfg.audio_volume, 0, 100));
     fprintf(f, "\n[controls]\n");
     fprintf(f, "ctrl_tap_latch=%d\n", g_cfg.ctrl_tap_latch ? 1 : 0);
     fprintf(f, "ctrl_turn_queue=%d\n", g_cfg.ctrl_turn_queue ? 1 : 0);

@@ -9,7 +9,9 @@
 typedef struct PortConfig {
     bool hd_renderer;     /* F5: OpenGL 3.3 HD MSAA renderer vs original 176x208 software */
     bool widescreen;      /* F6: expand 3D frustum horizontally to fill window aspect */
-    bool hq_audio;        /* F7: 44.1 kHz Catmull-Rom stereo audio vs raw 8 kHz mono */
+    bool hq_audio;        /* F7: 44.1 kHz 15-voice stereo DSP audio vs raw 8 kHz mono */
+    bool audio_reverb;    /* Shift+F7: stereo cyber-arcade room reverb (HQ audio mode) */
+    int  audio_volume;    /* 0..100%: host master output volume */
     bool hd_font;         /* F8: FreeType native-HD TTF text vs crisp pixel font */
     bool interp_60fps;    /* F9: smooth 60/120/144+ Hz 3D engine-level high-FPS mode */
     bool hd_fog;          /* F10: smooth per-pixel GPU horizon fog & seamless toroidal wrap */

@@ -30,6 +30,8 @@ public final class GamePrefs {
     public boolean hdRenderer    = true;
     public boolean widescreen    = true;
     public boolean hqAudio       = true;
+    public boolean audioReverb   = true;
+    public int     audioVolume   = 100;   // 0..100% (0 = muted, releases Android audio focus)
     public boolean hdFont        = true;
     public boolean highFps       = true;
     public boolean hdFog         = true;
@@ -145,6 +147,8 @@ public final class GamePrefs {
             p.hdRenderer    = Boolean.parseBoolean(props.getProperty("hdRenderer", "true"));
             p.widescreen    = Boolean.parseBoolean(props.getProperty("widescreen", "true"));
             p.hqAudio       = Boolean.parseBoolean(props.getProperty("hqAudio", "true"));
+            p.audioReverb   = Boolean.parseBoolean(props.getProperty("audioReverb", "true"));
+            p.audioVolume   = parseIntClamped(props, "audioVolume", 100, 0, 100);
             p.hdFont        = Boolean.parseBoolean(props.getProperty("hdFont", "true"));
             p.highFps       = Boolean.parseBoolean(props.getProperty("highFps", "true"));
             p.hdFog         = Boolean.parseBoolean(props.getProperty("hdFog", "true"));
@@ -196,6 +200,8 @@ public final class GamePrefs {
         props.setProperty("hdRenderer", Boolean.toString(hdRenderer));
         props.setProperty("widescreen", Boolean.toString(widescreen));
         props.setProperty("hqAudio", Boolean.toString(hqAudio));
+        props.setProperty("audioReverb", Boolean.toString(audioReverb));
+        props.setProperty("audioVolume", Integer.toString(Math.max(0, Math.min(100, audioVolume))));
         props.setProperty("hdFont", Boolean.toString(hdFont));
         props.setProperty("highFps", Boolean.toString(highFps));
         props.setProperty("hdFog", Boolean.toString(hdFog));
@@ -254,6 +260,11 @@ public final class GamePrefs {
         if (!hdRenderer)   args.add("--software");
         if (!widescreen)   args.add("--no-widescreen");
         if (!hqAudio)      args.add("--raw-audio");
+        if (!audioReverb)  args.add("--no-reverb");
+        if (audioVolume != 100) {
+            args.add("--volume");
+            args.add(Integer.toString(Math.max(0, Math.min(100, audioVolume))));
+        }
         if (!hdFont)       args.add("--pixel-font");
         if (!highFps)      args.add("--no-high-fps");
         if (!hdFog)        args.add("--no-fog");
@@ -291,7 +302,9 @@ public final class GamePrefs {
 
     public void pushToNative() {
         SnakesNative.nativeSetConfig(
-                hdRenderer, widescreen, hqAudio, hdFont, highFps, hdFog,
+                hdRenderer, widescreen, hqAudio, audioReverb,
+                Math.max(0, Math.min(100, audioVolume)),
+                hdFont, highFps, hdFog,
                 hdBloom, sanitizeMsaa(msaaSamples), showFps, smoothSprites);
         SnakesNative.nativeSetControls(
                 ctrlTapLatch, ctrlTurnQueue, ctrlCornerGrace, ctrlSteerMode,

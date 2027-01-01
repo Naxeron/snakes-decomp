@@ -62,6 +62,8 @@ public final class SnakesNative {
             boolean hdRenderer,
             boolean widescreen,
             boolean hqAudio,
+            boolean audioReverb,
+            int audioVolume,
             boolean hdFont,
             boolean highFps,
             boolean hdFog,
@@ -81,6 +83,7 @@ public final class SnakesNative {
     );
     public static native void nativeSetViewportRect(int x, int y, int w, int h);
     public static native void nativeSetSettingsPaused(boolean paused);
+    public static native void nativeSetAudioFocus(boolean paused, float duckGain);
     public static native void nativeRequestQuit();
     public static native int  nativeGetGamepadCount();
     public static native int  nativeGetRuntimeFlags();

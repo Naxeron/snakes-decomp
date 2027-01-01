@@ -96,6 +96,9 @@ public final class LauncherActivity extends AppCompatActivity {
     private SnakesUi.ToggleRow swShowFps;
     private SnakesUi.ToggleRow swHdFont;
     private SnakesUi.ToggleRow swHqAudio;
+    private SnakesUi.ToggleRow swAudioReverb;
+    private TextView audioVolLabel;
+    private SnakesUi.EvolverSlider audioVolSlider;
     private SnakesUi.ToggleRow swHaptics;
 
     private final ActivityResultLauncher<String[]> packagePicker =
@@ -465,12 +468,47 @@ public final class LauncherActivity extends AppCompatActivity {
         panel.addView(swHdFont);
         panel.addView(SnakesUi.makeDivider(this));
 
-        swHqAudio = new SnakesUi.ToggleRow(this, "44.1 kHz Stereo Audio",
-                "Upsampled stereo vs raw 8 kHz mono", prefs.hqAudio, v -> {
+        panel.addView(SnakesUi.makeSectionLabel(this, "AUDIO", 10, 2));
+
+        swHqAudio = new SnakesUi.ToggleRow(this, "HD 44.1 kHz Stereo Audio",
+                "15-voice stereo mixer, exciter & smooth resampling", prefs.hqAudio, v -> {
             prefs.hqAudio = v;
             prefs.save(this);
         });
         panel.addView(swHqAudio);
+        panel.addView(SnakesUi.makeDivider(this));
+
+        swAudioReverb = new SnakesUi.ToggleRow(this, "Studio Space Reverb",
+                "Cyber-arcade stereo room ambience (HD audio)", prefs.audioReverb, v -> {
+            prefs.audioReverb = v;
+            prefs.save(this);
+        });
+        panel.addView(swAudioReverb);
+        panel.addView(SnakesUi.makeDivider(this));
+
+        audioVolLabel = new TextView(this);
+        audioVolLabel.setTextColor(SnakesUi.TEXT_WHITE);
+        audioVolLabel.setTextSize(13.5f);
+        audioVolLabel.setTypeface(SnakesUi.mediumTypeface());
+        audioVolLabel.setPadding(dp(4), dp(8), dp(4), dp(0));
+        panel.addView(audioVolLabel);
+
+        TextView audioVolSub = new TextView(this);
+        audioVolSub.setText("0% mutes game audio and lets background music keep playing");
+        audioVolSub.setTextColor(SnakesUi.TEXT_MUTED);
+        audioVolSub.setTextSize(11.5f);
+        audioVolSub.setPadding(dp(4), dp(1), dp(4), dp(2));
+        panel.addView(audioVolSub);
+
+        audioVolSlider = new SnakesUi.EvolverSlider(
+                this, 0, 100, prefs.audioVolume, (val, finalCommit) -> {
+            prefs.audioVolume = val;
+            audioVolLabel.setText(val <= 0 ? "Master Volume: Muted" : "Master Volume: " + val + "%");
+            if (finalCommit) {
+                prefs.save(this);
+            }
+        });
+        panel.addView(audioVolSlider);
         panel.addView(SnakesUi.makeDivider(this));
 
         swHaptics = new SnakesUi.ToggleRow(this, "Haptics & Vibration",
@@ -773,6 +811,13 @@ public final class LauncherActivity extends AppCompatActivity {
         if (swShowFps != null)    swShowFps.setChecked(prefs.showFps);
         if (swHdFont != null)     swHdFont.setChecked(prefs.hdFont);
         if (swHqAudio != null)    swHqAudio.setChecked(prefs.hqAudio);
+        if (swAudioReverb != null) swAudioReverb.setChecked(prefs.audioReverb);
+        if (audioVolLabel != null) {
+            audioVolLabel.setText(prefs.audioVolume <= 0
+                    ? "Master Volume: Muted"
+                    : "Master Volume: " + prefs.audioVolume + "%");
+        }
+        if (audioVolSlider != null) audioVolSlider.setValue(prefs.audioVolume);
         if (swHaptics != null)    swHaptics.setChecked(prefs.haptics);
     }
 

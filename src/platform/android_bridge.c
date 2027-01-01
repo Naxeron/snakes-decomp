@@ -24,6 +24,8 @@ static bool s_vp_dirty = false;
 
 static bool s_quit_req = false;
 static bool s_settings_paused = false;
+static bool s_audio_focus_paused = false;
+static float s_audio_focus_duck = 1.0f;
 static int  s_gamepad_count = 0;
 static int  s_runtime_flags = 0;
 static int  s_pending_haptic = 0;
@@ -37,7 +39,7 @@ void android_bridge_init(void) {
     s_gamepad_count = 0;
     s_runtime_flags = 0;
     s_pending_haptic = 0;
-    /* Keep any initial viewport/config/controls pushed by Java before SDL_main started */
+    /* Keep any initial viewport/config/controls/audio-focus pushed by Java before SDL_main started */
     pthread_mutex_unlock(&s_lock);
 }
 
@@ -46,6 +48,8 @@ void android_bridge_shutdown(void) {
     s_key_head = 0;
     s_key_tail = 0;
     s_settings_paused = false;
+    s_audio_focus_paused = false;
+    s_audio_focus_duck = 1.0f;
     s_gamepad_count = 0;
     s_runtime_flags = 0;
     s_pending_haptic = 0;
@@ -115,6 +119,13 @@ bool android_bridge_is_settings_paused(void) {
     bool p = s_settings_paused;
     pthread_mutex_unlock(&s_lock);
     return p;
+}
+
+void android_bridge_get_audio_focus(bool *out_paused, float *out_duck) {
+    pthread_mutex_lock(&s_lock);
+    if (out_paused) *out_paused = s_audio_focus_paused;
+    if (out_duck)   *out_duck   = s_audio_focus_duck;
+    pthread_mutex_unlock(&s_lock);
 }
 
 void android_bridge_set_gamepad_count(int count) {
@@ -187,6 +198,7 @@ JNIEXPORT void JNICALL
 Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
         JNIEnv *env, jclass clazz,
         jboolean hd_renderer, jboolean widescreen, jboolean hq_audio,
+        jboolean audio_reverb, jint audio_volume,
         jboolean hd_font, jboolean high_fps, jboolean hd_fog,
         jboolean hd_bloom, jint msaa_samples, jboolean show_fps,
         jboolean smooth_sprites) {
@@ -196,10 +208,15 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
     if (msaa <= 0) msaa = 0;
     else if (msaa <= 2) msaa = 2;
     else msaa = 4;
+    int vol = (int)audio_volume;
+    if (vol < 0) vol = 0;
+    else if (vol > 100) vol = 100;
     pthread_mutex_lock(&s_lock);
     s_cfg_pending.hd_renderer    = (hd_renderer == JNI_TRUE);
     s_cfg_pending.widescreen     = (widescreen == JNI_TRUE);
     s_cfg_pending.hq_audio       = (hq_audio == JNI_TRUE);
+    s_cfg_pending.audio_reverb   = (audio_reverb == JNI_TRUE);
+    s_cfg_pending.audio_volume   = vol;
     s_cfg_pending.hd_font        = (hd_font == JNI_TRUE);
     s_cfg_pending.interp_60fps   = (high_fps == JNI_TRUE);
     s_cfg_pending.hd_fog         = (hd_fog == JNI_TRUE);
@@ -257,6 +274,20 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetSettingsPaused(
     (void)clazz;
     pthread_mutex_lock(&s_lock);
     s_settings_paused = (paused == JNI_TRUE);
+    pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetAudioFocus(
+        JNIEnv *env, jclass clazz, jboolean paused, jfloat duck_gain) {
+    (void)env;
+    (void)clazz;
+    float d = (float)duck_gain;
+    if (d < 0.0f) d = 0.0f;
+    else if (d > 1.0f) d = 1.0f;
+    pthread_mutex_lock(&s_lock);
+    s_audio_focus_paused = (paused == JNI_TRUE);
+    s_audio_focus_duck   = d;
     pthread_mutex_unlock(&s_lock);
 }
 

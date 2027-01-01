@@ -5,7 +5,7 @@
 
 A standalone clean-room C11 decompilation and native HD PC / Android port of **Snakes** (`6r45_1.app`, Nokia / IOMO, Symbian OS 6.1 / N-Gage).
 
-All original game logic, 3D math, camera/frustum pipeline, display-list builder, software rasterizer, audio groove synth, arena/snake/BIX gameplay, and Symbian UI are implemented in C (~56k LOC across `src/`), paired with an optional OpenGL 3.3 / OpenGL ES 3.0 HD renderer, widescreen support, true 3D high-FPS interpolation, smooth per-pixel horizon fog, and 44.1 kHz stereo audio upsampling.
+All original game logic, 3D math, camera/frustum pipeline, display-list builder, software rasterizer, audio groove synth, arena/snake/BIX gameplay, and Symbian UI are implemented in C (~56k LOC across `src/`), paired with an optional OpenGL 3.3 / OpenGL ES 3.0 HD renderer, widescreen support, true 3D high-FPS interpolation, smooth per-pixel horizon fog, Neon Bloom, and a 15-voice 44.1 kHz floating-point stereo DSP audio engine.
 
 ## Downloads
 
@@ -50,7 +50,9 @@ Run from the project root (or from `build/` — the executable automatically sea
 | `--no-ini` | Ignore and skip saving `saves/snakes.ini` |
 | `--software` | Boot in bit-exact original `176x208` software rasterizer mode |
 | `--no-widescreen` | Boot in original `4:5` aspect ratio |
-| `--raw-audio` | Use raw 8 kHz mono audio instead of 44.1 kHz stereo upsampling |
+| `--raw-audio` | Use bit-exact original 4-channel 8 kHz mono mixer instead of 44.1 kHz stereo DSP |
+| `--no-reverb` / `--reverb` | Disable or enable Studio Space stereo room reverb (HQ audio mode) |
+| `--volume <0-100>` | Host master output volume (`0` = muted, `100` = full) |
 | `--pixel-font` | Use original bitmap pixel font instead of FreeType HD font |
 | `--no-high-fps` | Run at original ~21.3 FPS game tick cadence without 3D interpolation |
 | `--no-fog` | Disable GPU horizon fog & seamless toroidal wrapping |
@@ -95,7 +97,8 @@ Gamepads with force feedback receive live rumble cues on pickups, boosts, combos
 | `F5` | Toggle OpenGL 3.3 HD renderer vs original `176x208` software mode |
 | `Shift+F5` | Cycle MSAA anti-aliasing (`4x` / `2x` / `Off`) |
 | `F6` | Toggle Widescreen (`16:9` / dynamic aspect) vs `4:5` portrait |
-| `F7` | Toggle 44.1 kHz Catmull-Rom stereo audio vs raw 8 kHz mono |
+| `F7` | Toggle 44.1 kHz 15-voice stereo DSP audio vs original 4-ch 8 kHz mono |
+| `Shift+F7` | Toggle Studio Space stereo room reverb (HQ audio mode) |
 | `F8` | Toggle FreeType HD font vs original bitmap pixel font |
 | `F9` | Toggle true 3D High-FPS (`60/120/144+ Hz` VSync) vs original ~21 FPS |
 | `F10` | Toggle per-pixel GPU horizon fog & seamless toroidal arena wrapping |
@@ -108,7 +111,7 @@ Gamepads with force feedback receive live rumble cues on pickups, boosts, combos
 - `src/decomp/` — Clean-room C decompilation of `6r45_1.app` (engine, 3D math/camera/mesh, arena/level loader, snake/BIX/entities, audio synth, UI, software rasterizer, dispatch)
 - `src/runtime/` — Symbian E32/EUSER/Cone/FS/Gfx HLE runtime, virtual memory, feature hooks, INI persistence, 3D scene interpolation (`interp.c`)
 - `src/renderer/` — OpenGL 3.3 Core / OpenGL ES 3.0 MSAA HD renderer with Neon Bloom, FreeType atlas, FPS HUD & GPU horizon fog
-- `src/audio/` — 44.1 kHz Catmull-Rom stereo upsampler
+- `src/audio/` — 44.1 kHz 15-voice (3 Groove music stems + 12 polyphonic SFX) floating-point stereo DSP engine with harmonic exciter, bass warmth, stereo room reverb, seam de-clicking & peak limiter
 - `tools/` & `recomp/` — Reverse-engineering, dispatch-generation, and parity-verification utilities
 
 ## Parity Verification
@@ -125,7 +128,7 @@ The `android/` directory contains a native Android Gradle/NDK port using SDL3, O
 
 - **User-supplied game files & save backups**: On first launch, import your own **Snakes** package via Android's file picker — supports N-Gage `6R45_1` `.zip` archives, Symbian S60 3rd Edition `.sis`/`.sisx` installers (standalone or inside a `.zip`, with automatic Blowfish `.pakc` decryption and compressed Unicode `.rXX` decoding), Symbian S60 2nd Edition (e.g. Nokia N70) `.sis` installers, or an extracted game folder. Export and restore save backups (`sno.bin` / `sts.bin`) as `.zip` archives right from the **Game Files** screen.
 - **Both orientations, touch ergonomics & full gamepad navigation**: Portrait renders the HD 4:5 viewport above an unobstructed Nokia-style touch deck; rotating to Landscape switches live to widescreen 3D with translucent floating controls. Switch between **D-Pad**, **L/R Pads**, and **Swipe/Tap** touch layouts, mirror the deck for left-handed play, adjust control size (`80%–125%`) and opacity, and navigate both the launcher and game seamlessly with Bluetooth/USB gamepads.
-- **Auto-pause, gameplay haptics & live HD/Controls Lab**: Opening in-game **Options** pauses simulation & audio cleanly while updating live graphics previews behind the dialog, and switching apps auto-pauses active gameplay. Toggle **Neon Bloom**, **MSAA (`Off`/`2x`/`4x`)**, **FPS HUD**, widescreen, 44.1 kHz stereo audio, HD fonts, high-FPS 3D interpolation, GPU horizon fog, skip intro logos, gameplay `VibrationEffect` haptics, and live **Controls Lab** tuning.
+- **HD stereo audio, Android Audio Focus & live Controls Lab**: Opening in-game **Options** pauses simulation & audio cleanly while updating live graphics previews behind the dialog, switching apps auto-pauses active gameplay, and Android **Audio Focus** smoothly ducks notifications and pauses cleanly for calls or other media (muting Master Volume to `0%` releases focus so background music/podcasts keep playing). Toggle **HD 44.1 kHz Stereo Audio** (15-voice multi-stem stereo DSP), **Studio Space Reverb**, **Master Volume**, **Neon Bloom**, **MSAA (`Off`/`2x`/`4x`)**, **FPS HUD**, widescreen, HD fonts, high-FPS 3D interpolation, GPU horizon fog, skip intro logos, gameplay `VibrationEffect` haptics, and live **Controls Lab** tuning.
 
 ### Building the APK
 

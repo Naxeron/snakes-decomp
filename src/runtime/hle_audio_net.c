@@ -1,5 +1,7 @@
 #include "hle.h"
 #include "symbian.h"
+#include "hooks.h"
+#include "../audio/audio_hq.h"
 
 /* ================= MEDIACLIENTAUDIOSTREAM (CMdaAudioOutputStream) ================= */
 static uint32_t s_audio_vtbl = 0;
@@ -57,23 +59,29 @@ static void thunk_audio_write(Cpu *cpu, void *ctx) {
     uint32_t data = des_data_addr(des);
     g_rt.audio.total_pcm_bytes += len;
     if (g_rt.audio.on_pcm && len > 0) {
-        const int16_t *src = (const int16_t *)mem_ptr(data);
-        int vol = g_rt.audio.volume;
-        if (vol >= 10) {
-            g_rt.audio.on_pcm(src, (int)len, g_rt.audio.sample_rate, g_rt.audio.channels);
+        const int16_t *hq_pcm = NULL;
+        int hq_frames = 0;
+        if (g_cfg.hq_audio && audio_hq_consume_rendered(&hq_pcm, &hq_frames)) {
+            g_rt.audio.on_pcm(hq_pcm, hq_frames * AUDIO_HQ_CH * 2, AUDIO_HQ_RATE, AUDIO_HQ_CH);
         } else {
-            /* Scale signed 16-bit PCM by Symbian volume (0..10) */
-            static int16_t scaled[4096];
-            int nsamp = (int)(len / 2);
-            int pos = 0;
-            while (pos < nsamp) {
-                int chunk = nsamp - pos;
-                if (chunk > 4096) chunk = 4096;
-                for (int i = 0; i < chunk; i++) {
-                    scaled[i] = (int16_t)(((int32_t)src[pos + i] * vol) / 10);
+            const int16_t *src = (const int16_t *)mem_ptr(data);
+            int vol = g_rt.audio.volume;
+            if (vol >= 10) {
+                g_rt.audio.on_pcm(src, (int)len, g_rt.audio.sample_rate, g_rt.audio.channels);
+            } else {
+                /* Scale signed 16-bit PCM by Symbian volume (0..10) */
+                static int16_t scaled[4096];
+                int nsamp = (int)(len / 2);
+                int pos = 0;
+                while (pos < nsamp) {
+                    int chunk = nsamp - pos;
+                    if (chunk > 4096) chunk = 4096;
+                    for (int i = 0; i < chunk; i++) {
+                        scaled[i] = (int16_t)(((int32_t)src[pos + i] * vol) / 10);
+                    }
+                    g_rt.audio.on_pcm(scaled, chunk * 2, g_rt.audio.sample_rate, g_rt.audio.channels);
+                    pos += chunk;
                 }
-                g_rt.audio.on_pcm(scaled, chunk * 2, g_rt.audio.sample_rate, g_rt.audio.channels);
-                pos += chunk;
             }
         }
     }

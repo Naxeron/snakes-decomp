@@ -1,7 +1,9 @@
 #include "audio_groove.h"
 #include "scene3d.h"
+#include "../audio/audio_hq.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/hooks.h"
 #include "../runtime/symbian.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -886,9 +888,26 @@ static void mixer_dtor(Cpu *cpu, uint32_t mixer_addr, uint32_t delete_flag) {
     if (delete_flag & 1u) guest_free(mixer_addr);
 }
 
+static int16_t s_hq_last_sample[3] = { 0, 0, 0 };
+
+static void extract_sample_name_ascii(const CSample *s, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!s) return;
+    uint32_t len = s->iNameLenType & DES_LEN_MASK;
+    if (len > 127u) len = 127u;
+    if (len >= cap) len = (uint32_t)(cap - 1u);
+    for (uint32_t i = 0; i < len; i++) {
+        uint16_t ch = s->iNameChars[i];
+        out[i] = (ch >= 0x20u && ch < 0x7Fu) ? (char)ch : '_';
+    }
+    out[len] = '\0';
+}
+
 void audio_mixer_set_volume(Cpu *cpu, uint32_t mixer_addr, int32_t vol) {
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
     m->iUserVolume = vol;
+    audio_hq_set_master_vol_only(vol);
     if (m->iStreamState == 0) return;
     int32_t max_vol = (int32_t)guest_vcall(cpu, m->iStream, 20, 0, 0, 0);
     int32_t fx_max  = max_vol << 12;
@@ -902,6 +921,8 @@ void audio_mixer_set_volume(Cpu *cpu, uint32_t mixer_addr, int32_t vol) {
 
 void audio_mixer_stop(Cpu *cpu, uint32_t mixer_addr) {
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
+    audio_hq_clear_groove_stems();
+    s_hq_last_sample[0] = s_hq_last_sample[1] = s_hq_last_sample[2] = 0;
     m->iStopPending = 1;
     if (!m->iStream || m->iStreamState == 0) return;
     m->iStopPending = 0;
@@ -972,6 +993,13 @@ void audio_mixer_set_groove(uint32_t mixer_addr, uint32_t groove_addr) {
 }
 
 void audio_mixer_play_sample(uint32_t mixer_addr, uint32_t sample_addr, uint8_t loops) {
+    if (g_cfg.hq_audio) {
+        /* Dedicated 12-voice polyphonic SFX bank: never preempts the 3 Groove music stems */
+        int32_t sfx_id = sample_addr ? GUEST_PTR(CSample, sample_addr)->iId : -1;
+        audio_hq_play_sfx(sample_addr, sfx_id, loops);
+        return;
+    }
+
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
     /* Pass 1: find completely free non-Groove channel */
     for (int ch = 0; ch < 4; ch++) {
@@ -1009,6 +1037,7 @@ static void mixer_stop_channel(uint32_t mixer_addr, uint32_t ch) {
 }
 
 void audio_mixer_stop_sample_id(uint32_t mixer_addr, int32_t id) {
+    audio_hq_stop_sfx_id(id);
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
     for (uint32_t ch = 0; ch < 4u; ch++) {
         uint32_t s_addr = m->iChannels[ch].iSample;
@@ -1021,6 +1050,9 @@ void audio_mixer_stop_sample_id(uint32_t mixer_addr, int32_t id) {
 }
 
 int32_t audio_mixer_is_sample_playing(uint32_t mixer_addr, int32_t id) {
+    if (g_cfg.hq_audio && audio_hq_is_sfx_playing(id)) {
+        return 1;
+    }
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
     for (uint32_t ch = 0; ch < 4u; ch++) {
         uint32_t s_addr = m->iChannels[ch].iSample;
@@ -1033,12 +1065,15 @@ int32_t audio_mixer_is_sample_playing(uint32_t mixer_addr, int32_t id) {
 }
 
 void audio_mixer_stop_all_sfx(uint32_t mixer_addr) {
+    audio_hq_stop_all_sfx();
     for (uint32_t ch = 0; ch < 4u; ch++) {
         mixer_stop_channel(mixer_addr, ch);
     }
 }
 
 void audio_mixer_stop_groove(uint32_t mixer_addr) {
+    audio_hq_clear_groove_stems();
+    s_hq_last_sample[0] = s_hq_last_sample[1] = s_hq_last_sample[2] = 0;
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
     for (int ch = 0; ch < 4; ch++) {
         if (m->iChannels[ch].iIsGroove || m->iChannels[ch].iPreempted) {
@@ -1053,27 +1088,43 @@ void audio_mixer_stop_groove(uint32_t mixer_addr) {
 void audio_mixer_mix_next_buffer(uint32_t mixer_addr) {
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
     uint32_t master_sync = 0;
+    int32_t num_samples = m->iBufBytes >> 1;
+
+    static int16_t s_hq_stem_buf[3][1024];
+    char           hq_name_buf[3][64];
+    const int16_t *hq_stem_ptrs[3] = { NULL, NULL, NULL };
+    const char    *hq_stem_name[3] = { NULL, NULL, NULL };
+    int16_t        hq_prev_tail[3] = { 0, 0, 0 };
+    int            hq_seam_pos[3]  = { -1, -1, -1 };
+    bool           capture_hq      = g_cfg.hq_audio && (num_samples > 0 && num_samples <= 1024);
 
     for (uint32_t ch = 0; ch < 4u; ch++) {
         TMixerChannel *chan = &m->iChannels[ch];
         TMixerChannel *bak  = &m->iBackupCh[ch];
+        bool switched_at_zero = false;
 
         if (chan->iIsGroove && groove_consume_pending(m->iActiveGroove, ch)) {
             uint32_t s = groove_next_sample(m->iActiveGroove, ch);
-            if (s) mixer_start_channel(m, chan, s, 1);
-            else   groove_set_pending(m->iActiveGroove, ch);
+            if (s) {
+                mixer_start_channel(m, chan, s, 1);
+                switched_at_zero = true;
+            } else {
+                groove_set_pending(m->iActiveGroove, ch);
+            }
         }
 
         if (!chan->iActive) {
             uint32_t scratch = mem_r32(m->iChScratchPtrs + ch * 4u);
             mem_w32(m->iChMixPtrs + ch * 4u, scratch);
             memset(mem_ptr(scratch), 0, (size_t)m->iBufBytes);
+            if (ch < 3u) s_hq_last_sample[ch] = 0;
             continue;
         }
 
         CSample *sample = GUEST_PTR(CSample, chan->iSample);
         int32_t adpcm_bytes = sample->iAdpcmBytes;
         int32_t rem_words   = adpcm_bytes - (chan->iPosBytes >> 2);
+        int32_t orig_pos    = chan->iPosBytes;
         int32_t copied;
 
         if (rem_words < chan->iChunkWords) {
@@ -1093,6 +1144,20 @@ void audio_mixer_mix_next_buffer(uint32_t mixer_addr) {
                 uint32_t scratch = mem_r32(m->iChScratchPtrs + ch * 4u);
                 mem_w32(m->iChMixPtrs + ch * 4u, scratch);
                 memset(mem_ptr(scratch), 0, (size_t)m->iBufBytes);
+            }
+        }
+
+        bool is_hq_stem = capture_hq && ch < 3u && chan->iIsGroove;
+        if (is_hq_stem) {
+            extract_sample_name_ascii(sample, hq_name_buf[ch], sizeof(hq_name_buf[ch]));
+            if (sample->iOrigPcmPtr != 0 && copied > 0) {
+                memcpy(s_hq_stem_buf[ch], mem_ptr(sample->iOrigPcmPtr + (uint32_t)orig_pos), (size_t)copied);
+            } else {
+                memset(s_hq_stem_buf[ch], 0, (size_t)m->iBufBytes);
+            }
+            if (switched_at_zero) {
+                hq_seam_pos[ch]  = 0;
+                hq_prev_tail[ch] = s_hq_last_sample[ch];
             }
         }
 
@@ -1149,6 +1214,40 @@ void audio_mixer_mix_next_buffer(uint32_t mixer_addr) {
                 chan->iLoopsLeft--;
                 chan->iPosBytes   = tail_bytes;
             }
+
+            if (is_hq_stem) {
+                int head_samples = copied >> 1;
+                hq_seam_pos[ch]  = head_samples;
+                hq_prev_tail[ch] = (head_samples > 0) ? s_hq_stem_buf[ch][head_samples - 1]
+                                                      : s_hq_last_sample[ch];
+                if (stop_ch) {
+                    memset(s_hq_stem_buf[ch] + head_samples, 0, (size_t)tail_bytes);
+                } else {
+                    CSample *next_s = chan->iSample ? GUEST_PTR(CSample, chan->iSample) : NULL;
+                    if (next_s && next_s->iOrigPcmPtr != 0) {
+                        int32_t avail_bytes = next_s->iAdpcmBytes * 4;
+                        int32_t copy_b = (tail_bytes < avail_bytes) ? tail_bytes : avail_bytes;
+                        if (copy_b > 0) {
+                            memcpy(s_hq_stem_buf[ch] + head_samples, mem_ptr(next_s->iOrigPcmPtr), (size_t)copy_b);
+                        }
+                        if (copy_b < tail_bytes) {
+                            memset((uint8_t *)(s_hq_stem_buf[ch] + head_samples) + copy_b, 0,
+                                   (size_t)(tail_bytes - copy_b));
+                        }
+                        if (head_samples < (num_samples / 2)) {
+                            extract_sample_name_ascii(next_s, hq_name_buf[ch], sizeof(hq_name_buf[ch]));
+                        }
+                    } else {
+                        memset(s_hq_stem_buf[ch] + head_samples, 0, (size_t)tail_bytes);
+                    }
+                }
+            }
+        }
+
+        if (is_hq_stem) {
+            hq_stem_ptrs[ch]    = s_hq_stem_buf[ch];
+            hq_stem_name[ch]    = hq_name_buf[ch];
+            s_hq_last_sample[ch]= s_hq_stem_buf[ch][num_samples - 1];
         }
 
         if (ch == 0u && chan->iIsGroove) {
@@ -1156,8 +1255,7 @@ void audio_mixer_mix_next_buffer(uint32_t mixer_addr) {
         }
     }
 
-    /* 4-channel 16-bit PCM sum + >> 1 + clamp */
-    int32_t  num_samples = m->iBufBytes >> 1;
+    /* 4-channel 16-bit PCM sum + >> 1 + clamp (preserved intact for --raw-audio / live F7 toggle) */
     int16_t *out = GUEST_PTR(int16_t, m->iMixBuf);
     const int16_t *p0 = GUEST_PTR(const int16_t, mem_r32(m->iChMixPtrs + 0u));
     const int16_t *p1 = GUEST_PTR(const int16_t, mem_r32(m->iChMixPtrs + 4u));
@@ -1168,6 +1266,12 @@ void audio_mixer_mix_next_buffer(uint32_t mixer_addr) {
         if (sum >= 0x8000)  sum = 0x7FFF;
         if (sum < -0x8000)  sum = -0x8000;
         out[i] = (int16_t)sum;
+    }
+
+    if (capture_hq) {
+        int in_rate = (g_rt.audio.sample_rate > 0) ? g_rt.audio.sample_rate : 8000;
+        audio_hq_mix_multistem_frame(hq_stem_ptrs, hq_prev_tail, hq_stem_name,
+                                     hq_seam_pos, num_samples, in_rate);
     }
 
     if (m->iActiveGroove) {
@@ -1258,6 +1362,11 @@ static void eng_apply_audio_volumes(Cpu *cpu, uint32_t eng_addr) {
         scale_sample_pcm(s, mus_vol);
     }
 
+    int32_t master_vol = (int32_t)mem_r32(eng_addr + 0x70u);
+    uint8_t sfx_en     = mem_r8(eng_addr + 0x7Cu);
+    uint8_t mus_en     = mem_r8(eng_addr + 0x7Du);
+    audio_hq_set_game_volumes(mus_en ? mus_vol : 0, sfx_en ? sfx_vol : 0, master_vol);
+
     /* Skip stream state changes if phone/background lock is active */
     uint32_t appui_ptr = mem_r32(eng_addr + 0x18AA0u);
     if (appui_ptr) {
@@ -1266,22 +1375,23 @@ static void eng_apply_audio_volumes(Cpu *cpu, uint32_t eng_addr) {
     }
 
     CAudioMixer *m = GUEST_PTR(CAudioMixer, mixer_addr);
-    int32_t master_vol = (int32_t)mem_r32(eng_addr + 0x70u);
-    uint8_t sfx_en     = mem_r8(eng_addr + 0x7Cu);
-    uint8_t mus_en     = mem_r8(eng_addr + 0x7Du);
 
     if (m->iStreamState == 2) {
         if ((!sfx_en && !mus_en) || master_vol == 1) {
             if (master_vol == 1) {
                 mem_w8(eng_addr + 0x7Cu, 0);
                 mem_w8(eng_addr + 0x7Du, 0);
+                audio_hq_set_game_volumes(0, 0, master_vol);
             }
             audio_mixer_stop(cpu, mixer_addr);
         }
     } else {
         if ((sfx_en || mus_en) && master_vol > 1) {
-            mem_w8(eng_addr + 0x7Cu, (sfx_vol > 1) ? 1 : 0);
-            mem_w8(eng_addr + 0x7Du, (mus_vol > 1) ? 1 : 0);
+            uint8_t new_sfx = (sfx_vol > 1) ? 1 : 0;
+            uint8_t new_mus = (mus_vol > 1) ? 1 : 0;
+            mem_w8(eng_addr + 0x7Cu, new_sfx);
+            mem_w8(eng_addr + 0x7Du, new_mus);
+            audio_hq_set_game_volumes(new_mus ? mus_vol : 0, new_sfx ? sfx_vol : 0, master_vol);
             audio_mixer_resume(cpu, mixer_addr);
             audio_mixer_set_volume(cpu, mixer_addr, master_vol);
         }

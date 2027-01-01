@@ -5,6 +5,7 @@
 #include "engine.h"
 #include "audio_groove.h"
 #include "scene3d.h"
+#include "../audio/audio_hq.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 
@@ -252,28 +253,33 @@ void engine_apply_audio_settings(Cpu *cpu, uint32_t eng_va) {
         rescale_sample_pcm(smp_va, music_vol);
     }
 
+    uint8_t sfx_on = mem_r8(eng_va + ENG_OFF_SFX_ON);
+    uint8_t music_on = mem_r8(eng_va + ENG_OFF_MUSIC_ON);
+    int32_t master_vol = (int32_t)mem_r32(eng_va + ENG_OFF_MASTER_VOL);
+    audio_hq_set_game_volumes(music_on ? music_vol : 0, sfx_on ? sfx_vol : 0, master_vol);
+
     uint32_t view_va = mem_r32(eng_va + ENG_OFF_VIEW);
     if (view_va != 0) {
         uint32_t p30 = mem_r32(view_va + 0x30u);
         if (mem_r32(p30 + 0x38u) != 0) return;
     }
 
-    uint8_t sfx_on = mem_r8(eng_va + ENG_OFF_SFX_ON);
-    uint8_t music_on = mem_r8(eng_va + ENG_OFF_MUSIC_ON);
-    int32_t master_vol = (int32_t)mem_r32(eng_va + ENG_OFF_MASTER_VOL);
-
     if (mixer->iStreamState == 2) {
         if ((!sfx_on && !music_on) || master_vol == 1) {
             if (master_vol == 1) {
                 mem_w8(eng_va + ENG_OFF_SFX_ON, 0);
                 mem_w8(eng_va + ENG_OFF_MUSIC_ON, 0);
+                audio_hq_set_game_volumes(0, 0, master_vol);
             }
             audio_mixer_stop(cpu, mixer_va);
         }
     } else {
         if ((sfx_on || music_on) && master_vol > 1) {
-            mem_w8(eng_va + ENG_OFF_SFX_ON, (sfx_vol > 1) ? 1 : 0);
-            mem_w8(eng_va + ENG_OFF_MUSIC_ON, (music_vol > 1) ? 1 : 0);
+            uint8_t new_sfx_on = (sfx_vol > 1) ? 1 : 0;
+            uint8_t new_mus_on = (music_vol > 1) ? 1 : 0;
+            mem_w8(eng_va + ENG_OFF_SFX_ON, new_sfx_on);
+            mem_w8(eng_va + ENG_OFF_MUSIC_ON, new_mus_on);
+            audio_hq_set_game_volumes(new_mus_on ? music_vol : 0, new_sfx_on ? sfx_vol : 0, master_vol);
             audio_mixer_resume(cpu, mixer_va);
             audio_mixer_set_volume(cpu, mixer_va, master_vol);
         }
@@ -437,6 +443,8 @@ bool decomp_engine_load_sfx(Cpu *cpu) {
 /* 0x1000B13C: CgameEngine::FreeAudio */
 bool decomp_engine_free_audio(Cpu *cpu) {
     uint32_t eng_va = cpu->r[0];
+    audio_hq_stop_all_sfx();
+    audio_hq_clear_groove_stems();
 
     for (int i = 0; i <= 20; i++) {
         uint32_t slot = eng_va + ENG_OFF_SFX_ARRAY + (uint32_t)(i * 4);
