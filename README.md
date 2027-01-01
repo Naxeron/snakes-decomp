@@ -96,7 +96,7 @@ Gamepads with force feedback receive live rumble cues on pickups, boosts, combos
 
 | Key | Feature |
 | --- | --- |
-| `F2` | Open / close native Snakes-styled in-game **Options** menu (`Visuals` / `Controls` / `Audio` / `Game`) |
+| `F2` | Open / close native Snakes **Settings** / **Pause Options** menu (`Visuals`, `Controls`, `Sound`, `Language`) |
 | `F3` | Cycle controls preset (`Original` / `Crisp` / `Arcade`) |
 | `F4` | Toggle compact FPS & frame-time HUD badge |
 | `F5` | Toggle Visual Preset (`Vanilla` authentic 2005 `176x208` vs `Upgraded` HD remaster) |
@@ -115,8 +115,8 @@ Gamepads with force feedback receive live rumble cues on pickups, boosts, combos
 ## Project Layout
 
 - `src/main.c` — Portable SDL3 window/input/audio/rumble loop, INI config, CLI flags, headless driver
-- `src/decomp/` — Clean-room C decompilation of `6r45_1.app` (engine, 3D math/camera/mesh, arena/level loader, snake/BIX/entities, audio synth, UI, software rasterizer, dispatch)
-- `src/runtime/` — Symbian E32/EUSER/Cone/FS/Gfx HLE runtime, virtual memory, feature hooks, INI persistence, native in-game Options menu (`ingame_options.c`), 3D scene interpolation (`interp.c`)
+- `src/decomp/` — Clean-room C decompilation of `6r45_1.app` (engine, 3D math/camera/mesh, arena/level loader, snake/BIX/entities, audio synth, UI, native port options & touch menu input in `menu_port_options.c`, software rasterizer, dispatch)
+- `src/runtime/` — Symbian E32/EUSER/Cone/FS/Gfx HLE runtime, virtual memory, feature hooks, INI persistence, 3D scene interpolation (`interp.c`)
 - `src/renderer/` — OpenGL 3.3 Core / OpenGL ES 3.0 MSAA HD renderer with 24-bit lighting, cyber-glass shaders, starfield backdrop, dual-scale Screen-Blended Bloom, alpha-aware 4xBRZ sprite upscaler (`xbrz_lite.c`), FreeType atlas & FPS HUD
 - `src/audio/` — 44.1 kHz 15-voice (3 Groove music stems + 12 polyphonic SFX) floating-point stereo DSP engine with harmonic exciter, bass warmth, stereo room reverb, seam de-clicking & peak limiter
 - `tools/` & `recomp/` — Reverse-engineering, dispatch-generation, and parity-verification utilities
@@ -133,9 +133,9 @@ python3 tools/verify_parity.py
 
 The `android/` directory contains a native Android Gradle/NDK port using SDL3, OpenGL ES 3.0 MSAA, FreeType HD fonts, and both portrait & landscape layouts:
 
-- **User-supplied game files & save backups**: On first launch, import your own **Snakes** package via Android's file picker — supports N-Gage `6R45_1` `.zip` archives, Symbian S60 3rd Edition `.sis`/`.sisx` installers (standalone or inside a `.zip`, with automatic Blowfish `.pakc` decryption and compressed Unicode `.rXX` decoding), Symbian S60 2nd Edition (e.g. Nokia N70) `.sis` installers, or an extracted game folder. Export and restore save backups (`sno.bin` / `sts.bin`) as `.zip` archives right from the **Game Files** screen (reachable from **Options → Game → Game Files & Save Backups**).
-- **Both orientations, touch ergonomics & full gamepad navigation**: Portrait renders the HD 4:5 viewport above an unobstructed Nokia-style touch deck; rotating to Landscape switches live to widescreen 3D with translucent floating controls. Switch between **D-Pad**, **L/R Pads**, and **Swipe/Tap** touch layouts, mirror the deck for left-handed play, adjust control size (`80%–125%`) and opacity, and navigate seamlessly with Bluetooth/USB gamepads.
-- **Native in-game Options with Vanilla & Upgraded presets**: All Visuals (**Vanilla** authentic 2005 vs **Upgraded** HD remaster + individual toggles), Controls (**Original** / **Crisp** / **Arcade** + sliders), Audio (**HD 44.1 kHz Stereo**, **Studio Space Reverb**, **Master Volume**, and live **Game SFX / Music** sliders), Touch Deck settings, and Classic Key Rebinding / Language menus live directly inside the game itself — accessible from the Main Menu, Pause Menu, or the gear button, with live scene & audio preview behind the menu and seamless touch, D-pad, and gamepad control. Android **Audio Focus** smoothly ducks notifications and pauses cleanly for calls or other media (muting Master Volume to `0%` releases focus so background music/podcasts keep playing).
+- **User-supplied game files & save backups**: On first launch, import your own **Snakes** package via Android's file picker — supports N-Gage `6R45_1` `.zip` archives, Symbian S60 3rd Edition `.sis`/`.sisx` installers (standalone or inside a `.zip`, with automatic Blowfish `.pakc` decryption and compressed Unicode `.rXX` decoding), Symbian S60 2nd Edition (e.g. Nokia N70) `.sis` installers, or an extracted game folder. Export and restore save backups (`sno.bin` / `sts.bin`) as `.zip` archives right from the **Game Files** screen (reachable from **Options → Settings → Game Files**).
+- **Both orientations, direct menu touch & full gamepad navigation**: Every in-game menu supports direct touch (tap buttons, tap left/right selector arrows, live-drag sliders). In Landscape, gameplay controls automatically step aside during menus for an unobstructed touch screen; in Portrait, the top viewport is directly touchable while the Nokia-style D-pad deck sits cleanly underneath. During gameplay, switch between **D-Pad**, **L/R Pads**, and **Swipe/Tap** touch layouts, mirror the deck for left-handed play, adjust control size (`80%–125%`) and opacity, and play seamlessly with Bluetooth/USB gamepads.
+- **1:1 Native In-Game Settings with Vanilla & Upgraded presets**: All Visuals (**Vanilla** authentic 2005 `176x208` vs **Upgraded** HD remaster + **HD Effects**), Controls (**Original** / **Crisp** / **Arcade** + **Control Tuning** + classic **Key Bindings**), **Sound** (native **Sounds** / **Music** / **Volume** sliders + **HD Audio** & **Reverb**), **Touch** & **Deck Style**, **Language**, and **Game Files** are built directly out of Snakes' own native `CMenuPage` widgets inside the real Settings and Pause Options menus. Android **Audio Focus** smoothly ducks notifications and pauses cleanly for calls or other media (muting Volume to minimum releases focus so background music/podcasts keep playing).
 
 ### Building the APK
 

@@ -5,7 +5,6 @@
 #include "../runtime/hooks.h"
 #include "../runtime/font.h"
 #include "../runtime/interp.h"
-#include "../runtime/ingame_options.h"
 
 #if defined(__ANDROID__) || defined(SNAKES_USE_GLES3)
 #define SNAKES_GLES3 1
@@ -559,6 +558,31 @@ static void update_projection(void) {
 void gl_renderer_get_proj_x(float *out_l, float *out_r) {
     if (out_l) *out_l = s_proj_l;
     if (out_r) *out_r = s_proj_r;
+}
+
+void gl_renderer_get_proj_rect(int vp_w, int vp_h,
+                               float *out_l, float *out_r,
+                               float *out_t, float *out_b) {
+    const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
+    float aspect = (vp_w > 0 && vp_h > 0) ? ((float)vp_w / (float)vp_h) : orig_aspect;
+    float l, r, t, b;
+    if (aspect >= orig_aspect) {
+        float half_w = aspect * (float)SCREEN_H * 0.5f;
+        l = 88.0f - half_w;
+        r = 88.0f + half_w;
+        t = 0.0f;
+        b = (float)SCREEN_H;
+    } else {
+        float half_h = ((float)SCREEN_W / (aspect > 0.01f ? aspect : 0.01f)) * 0.5f;
+        l = 0.0f;
+        r = (float)SCREEN_W;
+        t = 104.0f - half_h;
+        b = 104.0f + half_h;
+    }
+    if (out_l) *out_l = l;
+    if (out_r) *out_r = r;
+    if (out_t) *out_t = t;
+    if (out_b) *out_b = b;
 }
 
 bool gl_widescreen_active(void) {
@@ -2393,256 +2417,6 @@ static void draw_fps_overlay(int dst_w, int dst_h) {
     s_fog_active = old_fog;
 }
 
-/* ================= Snakes-Styled 2D UI Overlay Primitives ================= */
-static int   s_ui_vp_x = 0, s_ui_vp_y_gl = 0, s_ui_vp_w = 1, s_ui_vp_h = 1;
-static float s_ui_saved_fog = 0.0f;
-static float s_ui_saved_l = 0.0f, s_ui_saved_r = 176.0f, s_ui_saved_t = 0.0f, s_ui_saved_b = 208.0f;
-
-void gl_ui_begin(int vp_x, int vp_y_gl, int vp_w, int vp_h,
-                 float *out_l, float *out_r, float *out_t, float *out_b) {
-    s_ui_vp_x    = vp_x;
-    s_ui_vp_y_gl = vp_y_gl;
-    s_ui_vp_w    = (vp_w > 0) ? vp_w : 1;
-    s_ui_vp_h    = (vp_h > 0) ? vp_h : 1;
-    s_ui_saved_fog = s_fog_active;
-    s_ui_saved_l = s_proj_l; s_ui_saved_r = s_proj_r;
-    s_ui_saved_t = s_proj_t; s_ui_saved_b = s_proj_b;
-
-    const float orig_aspect = (float)SCREEN_W / (float)SCREEN_H;
-    float aspect = (float)s_ui_vp_w / (float)s_ui_vp_h;
-    if (aspect >= orig_aspect) {
-        float half_w = aspect * (float)SCREEN_H * 0.5f;
-        s_proj_l = 88.0f - half_w;
-        s_proj_r = 88.0f + half_w;
-        s_proj_t = 0.0f;
-        s_proj_b = (float)SCREEN_H;
-    } else {
-        float half_h = ((float)SCREEN_W / (aspect > 0.01f ? aspect : 0.01f)) * 0.5f;
-        s_proj_l = 0.0f;
-        s_proj_r = (float)SCREEN_W;
-        s_proj_t = 104.0f - half_h;
-        s_proj_b = 104.0f + half_h;
-    }
-    if (out_l) *out_l = s_proj_l;
-    if (out_r) *out_r = s_proj_r;
-    if (out_t) *out_t = s_proj_t;
-    if (out_b) *out_b = s_proj_b;
-
-    s_fog_active = 0.0f;
-    glViewport(s_ui_vp_x, s_ui_vp_y_gl, s_ui_vp_w, s_ui_vp_h);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-}
-
-void gl_ui_end(void) {
-    batch_flush();
-    glDisable(GL_SCISSOR_TEST);
-    s_fog_active = s_ui_saved_fog;
-    s_proj_l = s_ui_saved_l; s_proj_r = s_ui_saved_r;
-    s_proj_t = s_ui_saved_t; s_proj_b = s_ui_saved_b;
-}
-
-void gl_ui_set_scissor(bool enable, float vx0, float vy0, float vx1, float vy1) {
-    batch_flush();
-    if (!enable) {
-        glDisable(GL_SCISSOR_TEST);
-        return;
-    }
-    float sx = (float)s_ui_vp_w / (s_proj_r - s_proj_l);
-    float sy = (float)s_ui_vp_h / (s_proj_b - s_proj_t);
-    int x0 = s_ui_vp_x + (int)floorf((vx0 - s_proj_l) * sx);
-    int x1 = s_ui_vp_x + (int)ceilf((vx1 - s_proj_l) * sx);
-    int y_top = (int)floorf((vy0 - s_proj_t) * sy);
-    int y_bot = (int)ceilf((vy1 - s_proj_t) * sy);
-    int gl_y = s_ui_vp_y_gl + (s_ui_vp_h - y_bot);
-    int gl_w = x1 - x0;
-    int gl_h = y_bot - y_top;
-    if (gl_w < 0) gl_w = 0;
-    if (gl_h < 0) gl_h = 0;
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(x0, gl_y, gl_w, gl_h);
-}
-
-void gl_ui_fill_rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
-    ColorVert q[4] = {
-        { x0, y0, 0, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x1, y0, 0, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x1, y1, 0, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-        { x0, y1, 0, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f },
-    };
-    batch_tri(q[0], q[1], q[2], false);
-    batch_tri(q[0], q[2], q[3], false);
-}
-
-void gl_ui_line(float x0, float y0, float x1, float y1, float r, float g, float b, float a, float width) {
-    ColorVert v0 = { x0, y0, 0, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    ColorVert v1 = { x1, y1, 0, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    batch_line(&v0, &v1, width, false, false);
-}
-
-void gl_ui_hex_bar(float x0, float y0, float x1, float y1, float chamfer,
-                   float r_top, float g_top, float b_top,
-                   float r_bot, float g_bot, float b_bot, float a,
-                   float br, float bg, float bb, float ba, float border_w, bool with_rails) {
-    float w = x1 - x0;
-    float h = y1 - y0;
-    if (w <= 0.5f || h <= 0.5f) return;
-    float c = chamfer;
-    if (c > w * 0.35f) c = w * 0.35f;
-    if (c > h * 0.5f)  c = h * 0.5f;
-    float ym = (y0 + y1) * 0.5f;
-    float rm = (r_top + r_bot) * 0.5f;
-    float gm = (g_top + g_bot) * 0.5f;
-    float bm = (b_top + b_bot) * 0.5f;
-
-    /* 6-vertex pointed hexagon (matches Snakes' CMenuItem geometry) */
-    ColorVert p[6] = {
-        { x0,     ym, 0, rm,    gm,    bm,    a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* Left tip */
-        { x0 + c, y0, 0, r_top, g_top, b_top, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* Top-left */
-        { x1 - c, y0, 0, r_top, g_top, b_top, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* Top-right */
-        { x1,     ym, 0, rm,    gm,    bm,    a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* Right tip */
-        { x1 - c, y1, 0, r_bot, g_bot, b_bot, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* Bottom-right */
-        { x0 + c, y1, 0, r_bot, g_bot, b_bot, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* Bottom-left */
-    };
-    batch_tri(p[0], p[1], p[5], false);
-    batch_tri(p[1], p[2], p[4], false);
-    batch_tri(p[1], p[4], p[5], false);
-    batch_tri(p[2], p[3], p[4], false);
-
-    if (ba > 0.01f && border_w > 0.05f) {
-        ColorVert o[6];
-        for (int i = 0; i < 6; i++) {
-            o[i] = p[i];
-            o[i].r = br; o[i].g = bg; o[i].b = bb; o[i].a = ba;
-        }
-        for (int i = 0; i < 6; i++) {
-            batch_line(&o[i], &o[(i + 1) % 6], border_w, false, false);
-        }
-        if (with_rails) {
-            ColorVert rl0 = { x0 - 4.0f, ym, 0, br, bg, bb, ba * 0.72f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            ColorVert rl1 = { x0,        ym, 0, br, bg, bb, ba * 0.90f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            ColorVert rr0 = { x1,        ym, 0, br, bg, bb, ba * 0.90f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            ColorVert rr1 = { x1 + 4.0f, ym, 0, br, bg, bb, ba * 0.72f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            batch_line(&rl0, &rl1, border_w * 0.85f, false, false);
-            batch_line(&rr0, &rr1, border_w * 0.85f, false, false);
-        }
-    }
-}
-
-void gl_ui_panel(float x0, float y0, float x1, float y1, float bevel,
-                 float r_top, float g_top, float b_top,
-                 float r_bot, float g_bot, float b_bot, float a,
-                 float br, float bg, float bb, float ba, float border_w) {
-    float w = x1 - x0;
-    float h = y1 - y0;
-    if (w <= 0.1f || h <= 0.1f) return;
-    float c = bevel;
-    if (c > w * 0.25f) c = w * 0.25f;
-    if (c > h * 0.25f) c = h * 0.25f;
-    if (c < 0.0f) c = 0.0f;
-
-    float t1 = c / h;
-    float t2 = 1.0f - t1;
-    float r1 = r_top + (r_bot - r_top) * t1;
-    float g1 = g_top + (g_bot - g_top) * t1;
-    float b1 = b_top + (b_bot - b_top) * t1;
-    float r2 = r_top + (r_bot - r_top) * t2;
-    float g2 = g_top + (g_bot - g_top) * t2;
-    float b2 = b_top + (b_bot - b_top) * t2;
-
-    /* 8-vertex chamfered octagon: crisp straight vertical sides + Snakes 45-deg corner bevels */
-    ColorVert p[8] = {
-        { x0 + c, y0,     0, r_top, g_top, b_top, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 0: top-left */
-        { x1 - c, y0,     0, r_top, g_top, b_top, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 1: top-right */
-        { x1,     y0 + c, 0, r1,    g1,    b1,    a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 2: right-top */
-        { x1,     y1 - c, 0, r2,    g2,    b2,    a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 3: right-bot */
-        { x1 - c, y1,     0, r_bot, g_bot, b_bot, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 4: bot-right */
-        { x0 + c, y1,     0, r_bot, g_bot, b_bot, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 5: bot-left */
-        { x0,     y1 - c, 0, r2,    g2,    b2,    a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 6: left-bot */
-        { x0,     y0 + c, 0, r1,    g1,    b1,    a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }, /* 7: left-top */
-    };
-    for (int i = 1; i <= 6; i++) {
-        batch_tri(p[0], p[i], p[i + 1], false);
-    }
-
-    if (ba > 0.01f && border_w > 0.05f) {
-        ColorVert o[8];
-        for (int i = 0; i < 8; i++) {
-            o[i] = p[i];
-            o[i].r = br; o[i].g = bg; o[i].b = bb; o[i].a = ba;
-        }
-        for (int i = 0; i < 8; i++) {
-            batch_line(&o[i], &o[(i + 1) % 8], border_w, false, false);
-        }
-    }
-}
-
-void gl_ui_text(const char *ascii, float x, float y, float w, float h,
-                int style, int align, float scale,
-                float r, float g, float b, float a) {
-    if (!ascii || !ascii[0]) return;
-    batch_flush();
-    int len = (int)strlen(ascii);
-    if (len > 127) len = 127;
-
-    if (s_ft_ready) {
-        float total_w = 0.0f;
-        for (int i = 0; i < len; i++) {
-            total_w += ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i])->adv * scale;
-        }
-        /* Auto-fit gently if text is slightly wider than its box */
-        float eff_scale = scale;
-        if (w > 2.0f && total_w > w) {
-            eff_scale = scale * (w / total_w);
-            total_w = w;
-        }
-        float tx = x;
-        if (w > 0.0f) {
-            if (align == 0)      tx += (w - total_w) * 0.5f;
-            else if (align == 2) tx += (w - total_w);
-        }
-        float cap_h = ((style == 2) ? 12.0f : (style == 1 ? 7.8f : 7.4f)) * eff_scale;
-        float base_y = y + ((h > 0.0f) ? ((h + cap_h) * 0.5f) : (10.0f * eff_scale));
-
-        /* Subtle drop shadow for razor-sharp contrast over bright neon arenas */
-        float sx = tx;
-        for (int i = 0; i < len; i++) {
-            const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
-            if (ag->bw > 0.0f && ag->bh > 0.0f) {
-                float gx0 = sx + ag->bl * eff_scale + 0.45f;
-                float gy0 = base_y - ag->bt * eff_scale + 0.50f;
-                draw_tex_quad(s_atlas_tex, gx0, gy0,
-                              gx0 + ag->bw * eff_scale, gy0 + ag->bh * eff_scale,
-                              ag->u0, ag->v0, ag->u1, ag->v1,
-                              0.0f, 0.0f, 0.04f, a * 0.72f, 3);
-            }
-            sx += ag->adv * eff_scale;
-        }
-        float cx = tx;
-        for (int i = 0; i < len; i++) {
-            const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
-            if (ag->bw > 0.0f && ag->bh > 0.0f) {
-                float gx0 = cx + ag->bl * eff_scale;
-                float gy0 = base_y - ag->bt * eff_scale;
-                draw_tex_quad(s_atlas_tex, gx0, gy0,
-                              gx0 + ag->bw * eff_scale, gy0 + ag->bh * eff_scale,
-                              ag->u0, ag->v0, ag->u1, ag->v1,
-                              r, g, b, a, 3);
-            }
-            cx += ag->adv * eff_scale;
-        }
-        return;
-    }
-
-    /* Pixel-font fallback if FreeType unavailable */
-    uint16_t u16[128];
-    for (int i = 0; i < len; i++) u16[i] = (uint16_t)(unsigned char)ascii[i];
-    draw_text_prim(u16, len, style, align, x, w, y, h, 0.0f, r, g, b);
-}
-
 /* ================= Presentation & Screenshot ================= */
 void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use_gl_frame) {
     if (!s_ready) return;
@@ -2699,11 +2473,8 @@ void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use
         draw_tex_quad(s_tex_sw, 0.0f, 0.0f, (float)SCREEN_W, (float)SCREEN_H,
                       0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 4);
     }
-    if (g_cfg.show_fps && !ingame_options_is_open()) {
+    if (g_cfg.show_fps) {
         draw_fps_overlay(dst_w, dst_h);
-    }
-    if (ingame_options_is_open()) {
-        ingame_options_render(dst_x, dst_y_gl, dst_w, dst_h);
     }
     s_proj_l = old_l; s_proj_r = old_r; s_proj_t = old_t; s_proj_b = old_b;
 }

@@ -46,7 +46,7 @@ public final class SnakesNative {
 
     public static final int RT_FLAG_IN_GAMEPLAY = 1;
     public static final int RT_FLAG_HEX_ARENA   = 2;
-    public static final int RT_FLAG_IN_OPTIONS  = 4;
+    public static final int RT_FLAG_IN_MENU     = 4;
 
     public static final int HAPTIC_NONE   = 0;
     public static final int HAPTIC_PICKUP = 1;

@@ -50,7 +50,7 @@ typedef struct AndroidTouchConfig {
 
 #define ANDROID_RT_FLAG_IN_GAMEPLAY  (1 << 0)
 #define ANDROID_RT_FLAG_HEX_ARENA    (1 << 1)
-#define ANDROID_RT_FLAG_IN_OPTIONS   (1 << 2)
+#define ANDROID_RT_FLAG_IN_MENU      (1 << 2)
 
 struct PortConfig;
 

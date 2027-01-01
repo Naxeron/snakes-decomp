@@ -5,6 +5,7 @@
  * (0x10062A40, 11 pages) — 119 pages / 636 widgets total.
  */
 #include "ui.h"
+#include "menu_port_options.h"
 #include "../runtime/mem.h"
 
 #include <stddef.h>
@@ -302,6 +303,10 @@ static void build_menu_pages(Cpu *cpu, uint32_t self,
                              const WidgetDesc *widgets) {
     for (size_t i = 0; i < npages; i++) {
         const PageDesc *p = &pages[i];
+        if (menu_port_is_enabled() &&
+            (p->id == 0x03EBu || p->id == 0x040Au || p->id == 0x03F0u)) {
+            continue;
+        }
         uint32_t arr = gcall1(cpu, IMP_VEC_NEW_L, p->arr_bytes);
         for (uint32_t j = 0; j < p->num_widgets; j++) {
             uint32_t w = build_widget(cpu, self, &widgets[p->first_widget + j]);
@@ -1128,6 +1133,8 @@ bool decomp_menu_sys_create_menus_l(Cpu *cpu) {
 
     cpu->r[0] = self;
     decomp_menu_sys_create_menus_part2(cpu);
+
+    menu_port_create_pages(cpu, self);
     return true;
 }
 

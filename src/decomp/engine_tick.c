@@ -8,9 +8,9 @@
 #include "camera3d.h"
 #include "math3d.h"
 #include "sprite_loc.h"
+#include "menu_port_options.h"
 #include "../runtime/mem.h"
 #include "../runtime/hooks.h"
-#include "../runtime/ingame_options.h"
 #include "../platform/android_bridge.h"
 #include <string.h>
 
@@ -1424,18 +1424,22 @@ bool decomp_engine_tick_frame(Cpu *cpu) {
     if (mem_r8(eng_va + ENG_OFF_ACTIVE_FLAG) != 0)
         call_guest_fn(cpu, 0x100215A8u, eng_va, 0u, 0, 0);
 
-    ingame_options_set_engine_va(eng_va);
+    menu_port_set_engine_va(eng_va);
+
+    bool menu_active = (ui_va != 0 &&
+                        (call_guest_fn(cpu, 0x10050390u, ui_va, 0, 0, 0) & 0xFFu) != 0);
+    uint32_t cur_state = mem_r32(eng_va + ENG_OFF_STATE);
 
     int rt_flags = 0;
-    if ((int32_t)mem_r32(eng_va + ENG_OFF_STATE) == 2) {
+    if (cur_state == 2u && !menu_active) {
         rt_flags |= ANDROID_RT_FLAG_IN_GAMEPLAY;
     }
     uint32_t arena_va_rt = mem_r32(eng_va + ENG_OFF_ARENA);
     if (arena_va_rt != 0 && GUEST_PTR(const CArena, arena_va_rt)->iGridType == 3) {
         rt_flags |= ANDROID_RT_FLAG_HEX_ARENA;
     }
-    if (ingame_options_is_open()) {
-        rt_flags |= ANDROID_RT_FLAG_IN_OPTIONS;
+    if (menu_active || cur_state == 1u) {
+        rt_flags |= ANDROID_RT_FLAG_IN_MENU;
     }
     android_bridge_set_runtime_flags(rt_flags);
     return true;

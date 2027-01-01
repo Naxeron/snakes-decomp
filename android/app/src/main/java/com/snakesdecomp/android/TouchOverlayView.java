@@ -116,10 +116,10 @@ public final class TouchOverlayView extends View {
     private boolean touchMirror = false;
     private int touchScalePct = 100;
 
-    // Live native runtime flags polled every 80ms so menus & in-game Options adapt immediately
+    // Live native runtime flags polled every 80ms so menus & gameplay adapt immediately
     private boolean inGameplay = false;
     private boolean isHexArena = false;
-    private boolean inOptions  = false;
+    private boolean inMenu     = false;
     private String lastEffectiveLayout = GamePrefs.LAYOUT_DPAD;
 
     private int insetLeft = 0, insetTop = 0, insetRight = 0, insetBottom = 0;
@@ -280,14 +280,14 @@ public final class TouchOverlayView extends View {
         }
         boolean nowPlay = (flags & SnakesNative.RT_FLAG_IN_GAMEPLAY) != 0;
         boolean nowHex  = (flags & SnakesNative.RT_FLAG_HEX_ARENA) != 0;
-        boolean nowOpts = (flags & SnakesNative.RT_FLAG_IN_OPTIONS) != 0;
-        if (nowPlay != inGameplay || nowHex != isHexArena || nowOpts != inOptions) {
-            boolean optsChanged = (nowOpts != inOptions);
+        boolean nowMenu = (flags & SnakesNative.RT_FLAG_IN_MENU) != 0;
+        if (nowPlay != inGameplay || nowHex != isHexArena || nowMenu != inMenu) {
+            boolean modeChanged = (nowMenu != inMenu) || (nowPlay != inGameplay);
             inGameplay = nowPlay;
             isHexArena = nowHex;
-            inOptions  = nowOpts;
+            inMenu     = nowMenu;
             String eff = effectiveLayout();
-            if (optsChanged || !eff.equals(lastEffectiveLayout)) {
+            if (modeChanged || !eff.equals(lastEffectiveLayout)) {
                 lastEffectiveLayout = eff;
                 releaseAllTrackedKeys();
             }
@@ -296,8 +296,13 @@ public final class TouchOverlayView extends View {
         }
     }
 
+    /** In Landscape while in any menu or non-gameplay screen, hide gameplay deck so direct touch works cleanly. */
+    private boolean isLandscapeDirectMenuTouch() {
+        return !isPortrait && (inMenu || !inGameplay);
+    }
+
     private String effectiveLayout() {
-        if (!inGameplay || inOptions) {
+        if (!inGameplay || inMenu) {
             return GamePrefs.LAYOUT_DPAD;
         }
         if (GamePrefs.LAYOUT_SPLIT.equals(touchLayout) && steerMode == GamePrefs.STEER_4WAY_FIXED) {
@@ -307,7 +312,7 @@ public final class TouchOverlayView extends View {
     }
 
     private boolean isSmartWideDpadActive() {
-        return smartDpad && inGameplay && !inOptions && steerMode == GamePrefs.STEER_RELATIVE
+        return smartDpad && inGameplay && !inMenu && steerMode == GamePrefs.STEER_RELATIVE
                 && GamePrefs.LAYOUT_DPAD.equals(effectiveLayout());
     }
 
@@ -617,7 +622,7 @@ public final class TouchOverlayView extends View {
             float bottomEdge = h - insetBottom - dp(16);
             float scale = touchScalePct / 100f;
 
-            if (controlsVisible) {
+            if (controlsVisible && !isLandscapeDirectMenuTouch()) {
                 float pillH = dp(30);
                 float softW = dp(78);
                 float gearW = dp(36);
@@ -895,9 +900,6 @@ public final class TouchOverlayView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (inOptions && !isPortrait) {
-            return false;
-        }
         int action = event.getActionMasked();
         int idx = event.getActionIndex();
         int pid = event.getPointerId(idx);
@@ -908,10 +910,6 @@ public final class TouchOverlayView extends View {
                 float x = event.getX(idx);
                 float y = event.getY(idx);
 
-                if (inOptions && isPortrait && y < deckTopY) {
-                    return false;
-                }
-
                 if (btnSettings.hitTest(x, y, dp(8))) {
                     PointerTrack tr = new PointerTrack();
                     tr.target = ControlId.BTN_SETTINGS;
@@ -920,7 +918,11 @@ public final class TouchOverlayView extends View {
                     return true;
                 }
 
-                if (!controlsVisible) {
+                if ((inMenu || !inGameplay) && isPortrait && y < deckTopY) {
+                    return false;
+                }
+
+                if (!controlsVisible || isLandscapeDirectMenuTouch()) {
                     return false;
                 }
 
@@ -1121,11 +1123,7 @@ public final class TouchOverlayView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        if (inOptions && !isPortrait) {
-            return;
-        }
-
-        if (!controlsVisible) {
+        if (!controlsVisible || isLandscapeDirectMenuTouch()) {
             drawPillButton(canvas, btnSettings, isPointerOn(ControlId.BTN_SETTINGS), false, 130);
             return;
         }

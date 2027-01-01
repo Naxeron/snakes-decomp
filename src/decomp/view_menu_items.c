@@ -5,6 +5,7 @@
  */
 #include "view.h"
 #include "engine.h"
+#include "menu_port_options.h"
 #include "../runtime/mem.h"
 
 #include <string.h>
@@ -297,6 +298,7 @@ bool decomp_engine_on_refresh_page(Cpu *cpu) {
         w = gcall2(cpu, FN_PAGE_FIND_ITEM, page, 0x24);
         vcall0(cpu, w, 0x0C);
         gcall2(cpu, FN_SLIDER_SET_VALUE, w, mem_r32(eng + ENG_OFF_MASTER_VOL) << 12);
+        menu_port_refresh_page(cpu, eng, page, page_id);
         break;
     }
 
@@ -667,6 +669,7 @@ bool decomp_engine_on_refresh_page(Cpu *cpu) {
     }
 
     default:
+        menu_port_refresh_page(cpu, eng, page, page_id);
         break;
     }
 
