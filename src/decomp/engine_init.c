@@ -1144,11 +1144,7 @@ bool decomp_engine_handle_key(Cpu *cpu) {
                 break;
             }
             if (mp_queue && btn <= 7) {
-                if (pressed != 0)
-                    mem_w8(eng_va + 0x1D48u + (uint32_t)btn, 1);
-                else
-                    mem_w8(eng_va + 0x1D51u + (uint32_t)btn, 1);
-                mem_w8(eng_va + 0x1D5Au + (uint32_t)btn, (uint8_t)pressed);
+                engine_mp_on_local_key(cpu, eng_va, (uint32_t)btn, pressed);
             } else {
                 uint32_t p_idx = mem_r32(eng_va + 0x17A4u);
                 uint32_t s_va = mem_r32(eng_va + ENG_OFF_SNAKES + p_idx * 4u);

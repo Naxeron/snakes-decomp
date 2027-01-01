@@ -7,6 +7,7 @@
 #include "view.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/hooks.h"
 
 #include <string.h>
 
@@ -265,49 +266,270 @@ bool decomp_engine_mp_xor_checksum(Cpu *cpu) {
 }
 
 /* ============================================================================
+ * MP Low-Latency Input, Tap-Latch & Local Turn Queue Sidecar
+ * Emits 100% standard Symbian 8-bit keymasks over the existing wire protocol
+ * (zero lockstep desync risk across peers).
+ * ============================================================================ */
+typedef struct MpLocalInput {
+    uint8_t prev_mask;
+    uint8_t client_latch_mask;
+    uint8_t turn_q_bit[2];
+    uint8_t turn_q_wide[2];
+    int     turn_q_len;
+    int     turn_inflight_ticks;
+    int32_t turn_inflight_dir;
+} MpLocalInput;
+
+typedef struct MpHostInputBuf {
+    uint8_t valid[4];
+    uint8_t sent[4];
+    uint8_t latest[4];
+    uint8_t latched[4];
+    uint8_t fell[4];
+    uint8_t repress[4];
+} MpHostInputBuf;
+
+static MpLocalInput   s_mp_local;
+static MpHostInputBuf s_mp_host_buf;
+
+void engine_mp_reset_input_state(void) {
+    memset(&s_mp_local, 0, sizeof(s_mp_local));
+    memset(&s_mp_host_buf, 0, sizeof(s_mp_host_buf));
+}
+
+static void mp_send_client_keymask(Cpu *cpu, uint32_t eng, uint32_t bt, uint8_t mask) {
+    uint32_t saved_sp = cpu->r[13];
+    uint32_t pkt_va = saved_sp - 8u;
+    uint32_t des_va = saved_sp - 16u;
+    cpu->r[13] = des_va;
+    for (uint32_t i = 0u; i < 8u; i++) mem_w8(pkt_va + i, 0u);
+    mem_w8(pkt_va + 0u, 2u);
+    mem_w8(pkt_va + 1u, mask);
+    call_guest(cpu, IMP_TPTRC8_CTOR, des_va, pkt_va, 8u, 0);
+    int32_t err = (int32_t)call_guest(cpu, IMP_GC2_SEND_DATA, bt, des_va, 0, 0);
+    cpu->r[13] = saved_sp;
+    if (err != 0) mp_fatal_error(cpu, eng);
+}
+
+static bool mp_local_snake_playable(uint32_t eng, uint32_t *out_snake_va) {
+    if (mem_r8(eng + 0x1724u) != 0u) return false;
+    uint32_t pid = mem_r32(eng + 0x17A4u);
+    if (pid >= 4u) return false;
+    uint32_t snake = mem_r32(eng + 0x18F4u + pid * 4u);
+    if (!snake) return false;
+    if (mem_r8(snake + 0xC6Du) != 0u) return false;
+    if (mem_r8(snake + 0xC6Cu) != 0u) return false;
+    if (mem_r8(snake + 0x1508u) != 0u) return false;
+    if (out_snake_va) *out_snake_va = snake;
+    return true;
+}
+
+void engine_mp_on_local_key(Cpu *cpu, uint32_t eng, uint32_t btn, uint32_t pressed) {
+    if (btn > 7u) return;
+
+    bool want_enh = !g_rt.use_virtual_time &&
+                    (g_cfg.ctrl_tap_latch || g_cfg.ctrl_turn_queue || g_cfg.ctrl_low_latency);
+    if (!want_enh) {
+        if (pressed != 0u) mem_w8(eng + 0x1D48u + btn, 1u);
+        else               mem_w8(eng + 0x1D51u + btn, 1u);
+        mem_w8(eng + 0x1D5Au + btn, (uint8_t)pressed);
+        return;
+    }
+
+    uint8_t prev_held = mem_r8(eng + 0x1D5Au + btn);
+    bool rising_edge  = (pressed != 0u && prev_held == 0u);
+    bool is_host      = (mem_r8(eng + 0x338u) != 0u);
+    uint32_t snake    = 0u;
+    bool playable     = mp_local_snake_playable(eng, &snake);
+
+    /* 1. Optional 2-step turn queue for Left/Right (btn 0/1) matching singleplayer */
+    if (g_cfg.ctrl_turn_queue && playable && (btn == 0u || btn == 1u) && rising_edge) {
+        int32_t cur_dir  = (int32_t)mem_r32(snake + 0x08u);
+        int32_t next_dir = (int32_t)mem_r32(snake + 0x10u);
+        bool turn_busy = (next_dir != cur_dir) ||
+                         (s_mp_local.turn_q_len > 0) ||
+                         (s_mp_local.turn_inflight_ticks > 0 && cur_dir == s_mp_local.turn_inflight_dir);
+        if (turn_busy) {
+            uint8_t wide = (mem_r8(eng + 0x1D5Au + 4u) != 0u) ? 1u : 0u;
+            if (s_mp_local.turn_q_len < 2) {
+                s_mp_local.turn_q_bit[s_mp_local.turn_q_len]  = (uint8_t)btn;
+                s_mp_local.turn_q_wide[s_mp_local.turn_q_len] = wide;
+                s_mp_local.turn_q_len++;
+            } else {
+                s_mp_local.turn_q_bit[1]  = (uint8_t)btn;
+                s_mp_local.turn_q_wide[1] = wide;
+            }
+            return;
+        }
+        s_mp_local.turn_inflight_ticks = is_host ? 2 : 4;
+        s_mp_local.turn_inflight_dir   = cur_dir;
+    }
+
+    if (pressed != 0u) mem_w8(eng + 0x1D48u + btn, 1u);
+    else               mem_w8(eng + 0x1D51u + btn, 1u);
+    mem_w8(eng + 0x1D5Au + btn, (uint8_t)pressed);
+
+    /* 2. Client immediate key transmission (eliminates up to 62.5 ms local send delay) */
+    if (!is_host && playable && (g_cfg.ctrl_tap_latch || g_cfg.ctrl_low_latency)) {
+        uint32_t bt = mem_r32(eng + 0x33Cu);
+        if (!bt) return;
+        if ((int32_t)call_guest(cpu, IMP_GC2_CONNECTION_ROLE, bt, 0, 0, 0) != 1) return;
+
+        uint8_t bit = (uint8_t)(1u << btn);
+        uint8_t cur_sent = s_mp_local.prev_mask;
+
+        if (pressed != 0u) {
+            if ((cur_sent & bit) == 0u) {
+                uint8_t new_mask = (uint8_t)(cur_sent | bit);
+                mem_w8(eng + 0x1D48u + btn, 0u);
+                s_mp_local.prev_mask = new_mask;
+                s_mp_local.client_latch_mask |= bit;
+                mp_send_client_keymask(cpu, eng, bt, new_mask);
+            }
+        } else {
+            if ((cur_sent & bit) != 0u && (s_mp_local.client_latch_mask & bit) == 0u) {
+                uint8_t new_mask = (uint8_t)(cur_sent & (uint8_t)(~bit));
+                mem_w8(eng + 0x1D51u + btn, 0u);
+                s_mp_local.prev_mask = new_mask;
+                mp_send_client_keymask(cpu, eng, bt, new_mask);
+            }
+        }
+    }
+}
+
+/* ============================================================================
  * 0x1000B964: mpKP_update — pack local key edges & send/buffer player input mask
  * ============================================================================ */
 static void mp_kp_update(Cpu *cpu, uint32_t eng) {
     uint32_t bt = mem_r32(eng + 0x33Cu);
     if (!bt) return;
 
-    uint32_t mask = 0u;
-    uint32_t changed = 0u;
-    for (uint32_t i = 0u; i <= 7u; i++) {
-        if (mem_r8(eng + 0x1D51u + i) != 0u || mem_r8(eng + 0x1D48u + i) != 0u) {
-            mem_w8(eng + 0x1D51u + i, 0u);
-            mem_w8(eng + 0x1D48u + i, 0u);
-            changed = 1u;
+    int32_t role = (int32_t)call_guest(cpu, IMP_GC2_CONNECTION_ROLE, bt, 0, 0, 0);
+    bool want_enh = !g_rt.use_virtual_time &&
+                    (g_cfg.ctrl_tap_latch || g_cfg.ctrl_turn_queue || g_cfg.ctrl_low_latency);
+
+    if (!want_enh) {
+        uint32_t mask = 0u;
+        uint32_t changed = 0u;
+        for (uint32_t i = 0u; i <= 7u; i++) {
+            if (mem_r8(eng + 0x1D51u + i) != 0u || mem_r8(eng + 0x1D48u + i) != 0u) {
+                mem_w8(eng + 0x1D51u + i, 0u);
+                mem_w8(eng + 0x1D48u + i, 0u);
+                changed = 1u;
+            }
+            if (mem_r8(eng + 0x1D5Au + i) != 0u) {
+                mask = (mask | (1u << i)) & 0xFFu;
+            }
         }
-        if (mem_r8(eng + 0x1D5Au + i) != 0u) {
-            mask = (mask | (1u << i)) & 0xFFu;
+
+        if (role == 1) {
+            if (!mp_local_snake_playable(eng, NULL)) return;
+            if (!changed) return;
+            mp_send_client_keymask(cpu, eng, bt, (uint8_t)mask);
+        } else if (role == 2) {
+            uint32_t buf_idx = mem_r32(eng + 0x171Cu);
+            mem_w8(eng + 0x170Du + (buf_idx << 3), (uint8_t)mask);
+        }
+        return;
+    }
+
+    uint32_t snake = 0u;
+    bool playable = mp_local_snake_playable(eng, &snake);
+    if (!playable) {
+        s_mp_local.turn_q_len          = 0;
+        s_mp_local.turn_inflight_ticks = 0;
+        if (role == 1) {
+            for (uint32_t i = 0u; i <= 7u; i++) {
+                mem_w8(eng + 0x1D51u + i, 0u);
+                mem_w8(eng + 0x1D48u + i, 0u);
+            }
+            s_mp_local.client_latch_mask = 0u;
+            return;
         }
     }
 
-    int32_t role = (int32_t)call_guest(cpu, IMP_GC2_CONNECTION_ROLE, bt, 0, 0, 0);
-    if (role == 1) {
-        uint32_t pid = mem_r32(eng + 0x17A4u);
-        uint32_t snake = mem_r32(eng + 0x18F4u + pid * 4u);
-        if (mem_r8(snake + 0xC6Du) != 0u) return;
-        if (mem_r8(snake + 0xC6Cu) != 0u) return;
-        if (mem_r8(snake + 0x1508u) != 0u) return;
-        if (!changed) return;
-        if (mem_r8(eng + 0x1724u) != 0u) return;
+    /* Advance in-flight turn tracker & pop queued turn as soon as corner completes */
+    uint8_t injected_mask = 0u;
+    if (playable && g_cfg.ctrl_turn_queue) {
+        int32_t cur_dir  = (int32_t)mem_r32(snake + 0x08u);
+        int32_t next_dir = (int32_t)mem_r32(snake + 0x10u);
+        if (next_dir != cur_dir || cur_dir != s_mp_local.turn_inflight_dir) {
+            s_mp_local.turn_inflight_ticks = 0;
+        } else if (s_mp_local.turn_inflight_ticks > 0) {
+            s_mp_local.turn_inflight_ticks--;
+        }
 
-        uint32_t saved_sp = cpu->r[13];
-        uint32_t pkt_va = saved_sp - 8u;
-        uint32_t des_va = saved_sp - 16u;
-        cpu->r[13] = des_va;
-        for (uint32_t i = 0u; i < 8u; i++) mem_w8(pkt_va + i, 0u);
-        mem_w8(pkt_va + 0u, 2u);
-        mem_w8(pkt_va + 1u, (uint8_t)mask);
-        call_guest(cpu, IMP_TPTRC8_CTOR, des_va, pkt_va, 8u, 0);
-        int32_t err = (int32_t)call_guest(cpu, IMP_GC2_SEND_DATA, bt, des_va, 0, 0);
-        cpu->r[13] = saved_sp;
-        if (err != 0) mp_fatal_error(cpu, eng);
+        bool manual_turn_pending = (mem_r8(eng + 0x1D48u + 0u) != 0u) ||
+                                   (mem_r8(eng + 0x1D48u + 1u) != 0u);
+        if (s_mp_local.turn_q_len > 0 && next_dir == cur_dir &&
+            s_mp_local.turn_inflight_ticks == 0 && !manual_turn_pending) {
+            uint8_t qbit  = s_mp_local.turn_q_bit[0];
+            uint8_t qwide = s_mp_local.turn_q_wide[0];
+            uint8_t qmask = (uint8_t)(1u << qbit);
+            if ((s_mp_local.prev_mask & qmask) != 0u) {
+                /* Force falling edge this tick so next tick emits a clean 0->1 turn */
+                mem_w8(eng + 0x1D5Au + qbit, 0u);
+                mem_w8(eng + 0x1D51u + qbit, 1u);
+            } else {
+                s_mp_local.turn_q_bit[0]  = s_mp_local.turn_q_bit[1];
+                s_mp_local.turn_q_wide[0] = s_mp_local.turn_q_wide[1];
+                s_mp_local.turn_q_len--;
+                mem_w8(eng + 0x1D48u + qbit, 1u);
+                injected_mask |= qmask;
+                if (qwide) {
+                    mem_w8(eng + 0x1D48u + 4u, 1u);
+                    injected_mask |= (uint8_t)(1u << 4);
+                }
+                s_mp_local.turn_inflight_ticks = (role == 2) ? 2 : 4;
+                s_mp_local.turn_inflight_dir   = cur_dir;
+            }
+        }
+    }
+
+    uint8_t prev = s_mp_local.prev_mask;
+    uint8_t mask = 0u;
+    for (uint32_t i = 0u; i <= 7u; i++) {
+        uint8_t bit           = (uint8_t)(1u << i);
+        bool    held          = (mem_r8(eng + 0x1D5Au + i) != 0u);
+        bool    pressed_edge  = (mem_r8(eng + 0x1D48u + i) != 0u);
+        bool    released_edge = (mem_r8(eng + 0x1D51u + i) != 0u);
+        bool    was_down      = ((prev & bit) != 0u);
+
+        mem_w8(eng + 0x1D48u + i, 0u);
+        mem_w8(eng + 0x1D51u + i, 0u);
+
+        if (g_cfg.ctrl_tap_latch || (injected_mask & bit) != 0u) {
+            if (was_down) {
+                if (released_edge && pressed_edge) {
+                    /* Release + re-press within 1 tick: emit 0 now, 1 next tick */
+                    mem_w8(eng + 0x1D48u + i, 1u);
+                } else if (held) {
+                    mask |= bit;
+                }
+            } else {
+                if (held || pressed_edge) {
+                    mask |= bit;
+                    if (!held) {
+                        /* Quick tap already released: schedule falling edge next tick */
+                        mem_w8(eng + 0x1D51u + i, 1u);
+                    }
+                }
+            }
+        } else {
+            if (held) mask |= bit;
+        }
+    }
+
+    if (role == 1) {
+        s_mp_local.client_latch_mask = (uint8_t)(mask & (uint8_t)(~prev));
+        if (mask != prev) {
+            s_mp_local.prev_mask = mask;
+            mp_send_client_keymask(cpu, eng, bt, mask);
+        }
     } else if (role == 2) {
+        s_mp_local.prev_mask = mask;
         uint32_t buf_idx = mem_r32(eng + 0x171Cu);
-        mem_w8(eng + 0x170Du + (buf_idx << 3), (uint8_t)mask);
+        mem_w8(eng + 0x170Du + (buf_idx << 3), mask);
     }
 }
 
@@ -328,6 +550,18 @@ static void mp_send_tick(Cpu *cpu, uint32_t eng) {
     uint32_t next = (cur + 1u) & 1u;
     for (uint32_t i = 0u; i < 8u; i++) {
         mem_w8(eng + 0x170Cu + (next << 3) + i, mem_r8(eng + 0x170Cu + (cur << 3) + i));
+    }
+    if (!g_rt.use_virtual_time) {
+        for (uint32_t slot = 1u; slot <= 3u; slot++) {
+            if (!s_mp_host_buf.valid[slot]) continue;
+            uint8_t bcast   = mem_r8(eng + 0x170Du + slot + (cur << 3));
+            uint8_t next_km = (uint8_t)(s_mp_host_buf.latest[slot] | s_mp_host_buf.repress[slot]);
+            mem_w8(eng + 0x170Du + slot + (next << 3), next_km);
+            s_mp_host_buf.sent[slot]    = bcast;
+            s_mp_host_buf.latched[slot] = s_mp_host_buf.repress[slot];
+            s_mp_host_buf.fell[slot]    = 0u;
+            s_mp_host_buf.repress[slot] = 0u;
+        }
     }
     mem_w32(eng + 0x1720u, cur);
     mem_w32(eng + 0x171Cu, next);
@@ -1637,6 +1871,14 @@ bool decomp_engine_mp_pause(Cpu *cpu) {
  * 0x1000E4C4: Drop single client slot
  * ============================================================================ */
 static void mp_drop_client_slot(Cpu *cpu, uint32_t eng, uint32_t slot) {
+    if (slot < 4u) {
+        s_mp_host_buf.valid[slot]   = 0u;
+        s_mp_host_buf.sent[slot]    = 0u;
+        s_mp_host_buf.latest[slot]  = 0u;
+        s_mp_host_buf.latched[slot] = 0u;
+        s_mp_host_buf.fell[slot]    = 0u;
+        s_mp_host_buf.repress[slot] = 0u;
+    }
     uint32_t cid = mem_r32(eng + 0x16BCu + slot * 4u);
     call_guest(cpu, IMP_GC2_DISCONNECT_CLIENT, mem_r32(eng + 0x33Cu), cid, 1u, 0);
     mem_w32(eng + 0x1698u + slot * 4u, 0u);
@@ -1959,6 +2201,7 @@ static void mp_start_game(Cpu *cpu, uint32_t eng) {
 
     for (uint32_t i = 0u; i < 4u; i++) mem_w8(eng + 0x1D63u + i, 0u);
     for (uint32_t i = 0u; i < 16u; i++) mem_w8(eng + 0x170Cu + i, 0u);
+    engine_mp_reset_input_state();
 
     int32_t role = (int32_t)call_guest(cpu, IMP_GC2_CONNECTION_ROLE,
                                        mem_r32(eng + 0x33Cu), 0, 0, 0);
@@ -2474,7 +2717,19 @@ static void mp_on_receive_data(Cpu *cpu, uint32_t eng, uint32_t conn_id, uint32_
             uint32_t slot = mem_r32(eng + 0x16CCu + conn_id * 4u);
             uint8_t km = des8_at(cpu, des_va, 1u);
             uint32_t buf_idx = mem_r32(eng + 0x171Cu);
-            mem_w8(eng + 0x170Du + slot + (buf_idx << 3), km);
+            if (!g_rt.use_virtual_time && slot >= 1u && slot <= 3u) {
+                uint8_t sent = s_mp_host_buf.sent[slot];
+                s_mp_host_buf.valid[slot]    = 1u;
+                s_mp_host_buf.latest[slot]   = km;
+                s_mp_host_buf.fell[slot]    |= (uint8_t)(sent & (uint8_t)(~km));
+                s_mp_host_buf.latched[slot] |= (uint8_t)((uint8_t)(~sent) & km);
+                s_mp_host_buf.repress[slot] |= (uint8_t)(s_mp_host_buf.fell[slot] & km);
+                uint8_t eff = (uint8_t)((km | s_mp_host_buf.latched[slot]) &
+                                        (uint8_t)(~s_mp_host_buf.repress[slot]));
+                mem_w8(eng + 0x170Du + slot + (buf_idx << 3), eff);
+            } else {
+                mem_w8(eng + 0x170Du + slot + (buf_idx << 3), km);
+            }
             break;
         }
         case 3: { /* Client requested pause */

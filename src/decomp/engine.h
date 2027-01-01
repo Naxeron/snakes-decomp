@@ -111,6 +111,8 @@ bool decomp_gameloop_do_cancel(Cpu *cpu);           /* 0x1000B8F8 */
 bool decomp_engine_clear_mp_buffers(Cpu *cpu);      /* 0x1000B8FC */
 
 /* Slice 10C-5: Bluetooth Multiplayer, Comms State Machine & Lockstep (0x1000B964..0x10010543 + 8 MI thunks) */
+void engine_mp_reset_input_state(void);
+void engine_mp_on_local_key(Cpu *cpu, uint32_t eng, uint32_t btn, uint32_t pressed);
 bool decomp_engine_mp_kp_update(Cpu *cpu);                  /* 0x1000B964 */
 bool decomp_engine_mp_send_tick(Cpu *cpu);                  /* 0x1000BB08 */
 bool decomp_engine_bt_connections_existing_l(Cpu *cpu);     /* 0x1000BC68 */

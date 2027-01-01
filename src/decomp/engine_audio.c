@@ -660,5 +660,6 @@ bool decomp_engine_clear_mp_buffers(Cpu *cpu) {
     memset(mem_ptr(eng_va + 0x1829Eu), 0, 0x400u);
     mem_w8(eng_va + 0x1819Du, 0);
     mem_w8(eng_va + 0x1819Cu, 0);
+    engine_mp_reset_input_state();
     return true;
 }
