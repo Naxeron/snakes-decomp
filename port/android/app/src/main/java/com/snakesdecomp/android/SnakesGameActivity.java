@@ -2,8 +2,11 @@ package com.snakesdecomp.android;
 
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -33,8 +36,12 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.core.content.FileProvider;
+
 import org.libsdl.app.SDLActivity;
 
+import java.io.File;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -278,6 +285,14 @@ public final class SnakesGameActivity extends SDLActivity
         }
     }
 
+    private void pushSendGameStatusToNative(int state, int progressPct, String status) {
+        if (mBrokenLibraries || status == null) return;
+        try {
+            SnakesNative.nativeSetSendGameStatus(state, progressPct, status);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
     private void pushAudioFocus(boolean paused, float duckGain) {
         if (mBrokenLibraries) return;
         try {
@@ -445,9 +460,13 @@ public final class SnakesGameActivity extends SDLActivity
                         GameDataManager.clearGameData(SnakesGameActivity.this);
                         runOnUiThread(() -> {
                             fileIoBusy = false;
-                            relaunchViaLauncher(false);
+                            relaunchViaLauncher(false, true);
                         });
                     });
+                    break;
+                }
+                case SnakesNative.FILE_ACT_SEND_GAME: {
+                    startSendGameFlow();
                     break;
                 }
                 case SnakesNative.FILE_ACT_EDIT_MP_NAME: {
@@ -627,7 +646,7 @@ public final class SnakesGameActivity extends SDLActivity
                     fileIoBusy = false;
                     if (res.ok) {
                         pushFilesStatusToNative("Reloading Snakes...", SnakesNative.FILES_TONE_OK, false);
-                        relaunchViaLauncher(true);
+                        relaunchViaLauncher(true, false);
                     } else {
                         pushFilesStatusToNative("Invalid Snakes files", SnakesNative.FILES_TONE_ERROR, false);
                     }
@@ -636,7 +655,66 @@ public final class SnakesGameActivity extends SDLActivity
         }
     }
 
-    private void relaunchViaLauncher(boolean autoRelaunchGame) {
+    private void startSendGameFlow() {
+        fileIoBusy = true;
+        pushSendGameStatusToNative(SnakesNative.SEND_STATE_WORKING, 5, "Checking game files...");
+        ioExec.execute(() -> {
+            ApkBundler.BundleResult res = ApkBundler.buildStandaloneApk(
+                    SnakesGameActivity.this,
+                    (pct, status) -> runOnUiThread(() ->
+                            pushSendGameStatusToNative(SnakesNative.SEND_STATE_WORKING, pct, status)));
+            runOnUiThread(() -> {
+                fileIoBusy = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (res.ok && res.apkFile != null) {
+                    pushSendGameStatusToNative(SnakesNative.SEND_STATE_READY, 100, res.message);
+                    launchApkShareSheet(res.apkFile);
+                } else {
+                    String err = (res.message != null && !res.message.isEmpty())
+                            ? res.message : "Failed to build APK";
+                    pushSendGameStatusToNative(SnakesNative.SEND_STATE_ERROR, 0, err);
+                }
+            });
+        });
+    }
+
+    private void launchApkShareSheet(File apkFile) {
+        try {
+            Uri uri = FileProvider.getUriForFile(
+                    this,
+                    getPackageName() + ".fileprovider",
+                    apkFile);
+
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("application/vnd.android.package-archive");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_SUBJECT, "Snakes HD");
+            send.putExtra(Intent.EXTRA_TITLE, apkFile.getName());
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newUri(getContentResolver(), apkFile.getName(), uri));
+
+            // Extra grant for Android 7-9 share targets alongside ClipData for Android 10+
+            try {
+                List<ResolveInfo> targets = getPackageManager()
+                        .queryIntentActivities(send, PackageManager.MATCH_DEFAULT_ONLY);
+                for (ResolveInfo ri : targets) {
+                    if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                        grantUriPermission(ri.activityInfo.packageName, uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            Intent chooser = Intent.createChooser(send, "Send Snakes HD (Quick Share)");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(chooser);
+        } catch (Exception e) {
+            pushSendGameStatusToNative(SnakesNative.SEND_STATE_ERROR, 0, "Share sheet unavailable");
+        }
+    }
+
+    private void relaunchViaLauncher(boolean autoRelaunchGame, boolean skipBundledExtract) {
         stopNativePolling();
         if (!mBrokenLibraries) {
             try {
@@ -646,6 +724,7 @@ public final class SnakesGameActivity extends SDLActivity
         }
         Intent intent = new Intent(this, LauncherActivity.class);
         intent.putExtra(LauncherActivity.EXTRA_RELAUNCH_GAME, autoRelaunchGame);
+        intent.putExtra(LauncherActivity.EXTRA_SKIP_BUNDLED_EXTRACT, skipBundledExtract);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(intent);
         finish();

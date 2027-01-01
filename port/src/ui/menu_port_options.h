@@ -28,6 +28,7 @@
 #define MENU_PAGE_PORT_GAME_FILES     0x0507u
 #define MENU_PAGE_PORT_REMOVE_CONFIRM 0x0508u
 #define MENU_PAGE_PORT_MULTIPLAYER    0x0509u
+#define MENU_PAGE_PORT_SEND_GAME      0x050Au
 
 /* Port widget IDs added to stock 0x03EB / 0x040A / 0x03F0 / 0x0408 pages */
 #define MENU_ITEM_PORT_VISUALS        0x0201u

@@ -64,6 +64,7 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define LOC_JOIN_GAME                0x5DED8033u
 #define LOC_HOST_GAME                0x5DED8034u
 #define LOC_OPTIONS                  0x5DED803Eu
+#define LOC_SEND_GAME                0x5DED803Fu
 #define LOC_CONTROLS                 0x5DED8040u
 #define LOC_SOUND                    0x5DED8041u
 #define LOC_LANGUAGE                 0x5DED8042u
@@ -129,6 +130,9 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define ITEM_MP_DIRECT_IP            0x0261u
 #define ITEM_MP_PORT                 0x0262u
 
+#define ITEM_SEND_PROGBAR            0x0270u
+#define ITEM_SEND_SHARE              0x0271u
+
 /* ================= Symbian Guest EBufC String Pool ================= */
 /* Symbian TDesC16 EBufC (type 0): uint32_t len; uint16_t utf16[len+1]; */
 enum {
@@ -149,6 +153,8 @@ enum {
     STR_REMOVE_SUB,
     STR_LAN_SETUP,
     STR_LAN_MP_TITLE,
+    STR_SEND_SUB,
+    STR_SEND_SHARE_APK,
 
     /* Dynamic Sound page selectors */
     STR_DYN_HD_AUDIO,
@@ -199,6 +205,9 @@ enum {
     STR_DYN_MP_DIRECT_IP,
     STR_DYN_MP_PORT,
 
+    /* Dynamic Send Game status label */
+    STR_DYN_SEND_STATUS,
+
     STR_SLOT_COUNT
 };
 
@@ -209,6 +218,8 @@ enum {
 static uint32_t s_str_pool_va        = 0;
 static uint32_t s_eng_va             = 0;
 static uint32_t s_files_status_lbl   = 0;
+static uint32_t s_send_status_lbl    = 0;
+static uint32_t s_send_progbar       = 0;
 static bool     s_force_enable       = false;
 static bool     s_cfg_changed        = false;
 static AndroidTouchConfig s_touch_cfg;
@@ -329,6 +340,8 @@ static void init_static_strings(void) {
     str_slot_set(STR_REMOVE_SUB,     "Saves will be kept.");
     str_slot_set(STR_LAN_SETUP,      "LAN Setup");
     str_slot_set(STR_LAN_MP_TITLE,   "LAN Multiplayer");
+    str_slot_set(STR_SEND_SUB,       "Offline Quick Share");
+    str_slot_set(STR_SEND_SHARE_APK, "Share APK");
 }
 
 /* ================= Native Widget Builders (1:1 Symbian) ================= */
@@ -441,6 +454,27 @@ static uint32_t make_slider(Cpu *cpu, uint32_t menu_sys, uint32_t id,
     return obj;
 }
 
+static uint32_t make_progbar(Cpu *cpu, uint32_t id, int32_t x, int32_t y,
+                             uint32_t max_fp, uint32_t rgb444) {
+    uint32_t obj = gcall1(cpu, IMP_CBASE_NEW_L, 0x25Cu);
+    if (obj == 0) return 0;
+    uint32_t s[16];
+    memcpy(s, cpu->r, sizeof(s));
+    uint32_t sp_save = cpu->r[13];
+    cpu->r[13] -= 0x08u;
+    mem_w32(cpu->r[13] + 0x0u, (uint32_t)y);
+    mem_w32(cpu->r[13] + 0x4u, rgb444);
+    cpu->r[0] = obj;
+    cpu->r[1] = id;
+    cpu->r[2] = max_fp;
+    cpu->r[3] = (uint32_t)x;
+    decomp_ui_progbar_ctor(cpu);
+    obj = cpu->r[0];
+    cpu->r[13] = sp_save;
+    memcpy(cpu->r, s, sizeof(s));
+    return obj;
+}
+
 static void add_page(Cpu *cpu, uint32_t menu_sys, uint32_t page_id, uint32_t layout,
                      const uint32_t *widgets, uint32_t count) {
     uint32_t arr = gcall1(cpu, IMP_VEC_NEW_L, (count + 1u) * 4u);
@@ -480,6 +514,8 @@ void menu_port_init(void) {
     s_str_pool_va      = 0;
     s_eng_va           = 0;
     s_files_status_lbl = 0;
+    s_send_status_lbl  = 0;
+    s_send_progbar     = 0;
     s_cfg_changed      = false;
     s_ptr_page         = 0;
     s_ptr_item         = 0;
@@ -524,6 +560,27 @@ static void update_files_status_string(void) {
         if (tone == ANDROID_FILES_TONE_OK)    col = 0x06FAu; /* emerald */
         if (tone == ANDROID_FILES_TONE_ERROR) col = 0x0F77u; /* soft coral */
         mem_w32(s_files_status_lbl + 0x134u, col);
+    }
+}
+
+static void update_send_game_widgets(void) {
+    int state = ANDROID_SEND_STATE_IDLE;
+    int pct   = 0;
+    char status_buf[64];
+    android_bridge_get_send_game_status(&state, &pct, status_buf, sizeof(status_buf));
+    str_slot_set(STR_DYN_SEND_STATUS, status_buf);
+    if (s_send_status_lbl != 0) {
+        uint32_t col = 0x0FFFu; /* white while preparing */
+        if (state == ANDROID_SEND_STATE_READY) col = 0x06FAu; /* emerald */
+        if (state == ANDROID_SEND_STATE_ERROR) col = 0x0F77u; /* soft coral */
+        mem_w32(s_send_status_lbl + 0x134u, col);
+    }
+    if (s_send_progbar != 0) {
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        uint32_t val = (uint32_t)(((uint64_t)(uint32_t)pct * 0x400000u) / 100u);
+        mem_w32(s_send_progbar + 0x244u, val);
+        mem_w32(s_send_progbar + 0x258u, 1u);
     }
 }
 
@@ -598,6 +655,7 @@ static void update_all_dynamic_strings(void) {
 
     /* Game Files live status */
     update_files_status_string();
+    update_send_game_widgets();
 
     /* LAN Multiplayer dynamic labels */
     {
@@ -844,6 +902,23 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         w[n++] = make_button(cpu,   7u,                37, 156, 100, 20, s_back);
         add_page(cpu, menu_sys, MENU_PAGE_PORT_MULTIPLAYER, 2u, w, n);
     }
+
+    /* ---- 14. 0x050A: Send Game (Standalone APK via Quick Share) ---- */
+    {
+        uint32_t w[6];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu, 0, 18, 176, 20, get_loc_str(cpu, menu_sys, LOC_SEND_GAME));
+        w[n++] = make_label_colored(cpu, 0, 44, 176, 18, str_slot_va(STR_SEND_SUB), 0x0AAFu);
+        s_send_status_lbl = make_label_colored(cpu, 0, 68, 176, 20,
+                                               str_slot_va(STR_DYN_SEND_STATUS), 0x0FFFu);
+        w[n++] = s_send_status_lbl;
+        s_send_progbar = make_progbar(cpu, ITEM_SEND_PROGBAR, 15, 105, 0x400000u, 0x0FF0u);
+        w[n++] = s_send_progbar;
+        w[n++] = make_button(cpu, ITEM_SEND_SHARE, 27, 140, 120, 20, str_slot_va(STR_SEND_SHARE_APK));
+        w[n++] = make_button(cpu, 7u,              37, 168, 100, 20, s_back);
+        add_page(cpu, menu_sys, MENU_PAGE_PORT_SEND_GAME, 2u, w, n);
+        update_send_game_widgets();
+    }
 }
 
 /* ================= Page Refresh ================= */
@@ -852,7 +927,7 @@ void menu_port_refresh_page(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t page
     if (!menu_port_is_enabled() || page == 0) return;
 
     if (page_id != 0x03F0u &&
-        (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_MULTIPLAYER)) {
+        (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_SEND_GAME)) {
         return;
     }
 
@@ -926,6 +1001,22 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
                              uint32_t page_id, uint32_t item_id) {
     if (!menu_port_is_enabled()) return false;
 
+#ifdef __ANDROID__
+    /* Main Menu (0x03E8) -> "Send Game" (0x0F): bundle standalone APK & open Quick Share */
+    if (page_id == 0x03E8u && item_id == 0x0Fu) {
+        if (s_send_progbar != 0) {
+            mem_w32(s_send_progbar + 0x244u, 0u);
+            mem_w32(s_send_progbar + 0x248u, 0u);
+            mem_w32(s_send_progbar + 0x258u, 1u);
+        }
+        str_slot_set(STR_DYN_SEND_STATUS, "Preparing APK...");
+        if (s_send_status_lbl != 0) mem_w32(s_send_status_lbl + 0x134u, 0x0FFFu);
+        push_page_id(cpu, eng, MENU_PAGE_PORT_SEND_GAME);
+        android_bridge_request_file_action(ANDROID_FILE_ACT_SEND_GAME);
+        return true;
+    }
+#endif
+
     /* New LAN Setup button on Multi Player menu (0x0408) */
     if (page_id == 0x0408u) {
         if (item_id == MENU_ITEM_PORT_MP_SETUP) {
@@ -993,7 +1084,7 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
         return false;
     }
 
-    if (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_MULTIPLAYER) {
+    if (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_SEND_GAME) {
         return false;
     }
 
@@ -1299,6 +1390,18 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
         return true;
     }
 
+    case MENU_PAGE_PORT_SEND_GAME: {
+        if (item_id == ITEM_SEND_SHARE) {
+            int state = ANDROID_SEND_STATE_IDLE;
+            android_bridge_get_send_game_status(&state, NULL, NULL, 0);
+            if (state != ANDROID_SEND_STATE_WORKING) {
+                android_bridge_request_file_action(ANDROID_FILE_ACT_SEND_GAME);
+            }
+            return true;
+        }
+        return true;
+    }
+
     default:
         return false;
     }
@@ -1315,6 +1418,10 @@ void menu_port_poll_bridge(Cpu *cpu) {
     }
     if (android_bridge_poll_files_status_dirty()) {
         update_files_status_string();
+        dirty = true;
+    }
+    if (android_bridge_poll_send_game_dirty()) {
+        update_send_game_widgets();
         dirty = true;
     }
     {

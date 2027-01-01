@@ -34,6 +34,7 @@ import java.util.concurrent.Executors;
 public final class LauncherActivity extends AppCompatActivity {
 
     public static final String EXTRA_RELAUNCH_GAME = "com.snakesdecomp.android.RELAUNCH_GAME";
+    public static final String EXTRA_SKIP_BUNDLED_EXTRACT = "com.snakesdecomp.android.SKIP_BUNDLED_EXTRACT";
 
     private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -60,6 +61,8 @@ public final class LauncherActivity extends AppCompatActivity {
 
         boolean relaunch = getIntent() != null
                 && getIntent().getBooleanExtra(EXTRA_RELAUNCH_GAME, false);
+        boolean skipBundledExtract = getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_SKIP_BUNDLED_EXTRACT, false);
 
         if (GameDataManager.getStatus(this).ready) {
             // Pitch-black seamless bridge straight into the real game process
@@ -76,6 +79,27 @@ public final class LauncherActivity extends AppCompatActivity {
             } else {
                 launchGameAndFinish();
             }
+            return;
+        }
+
+        // If this APK was shared via "Send Game" with bundled assets, unpack seamlessly on first run
+        if (!skipBundledExtract && GameDataManager.hasBundledAssets(this)) {
+            View black = new View(this);
+            black.setBackgroundColor(SnakesUi.BG_BLACK);
+            setContentView(black);
+            ioExec.execute(() -> {
+                GameDataManager.ImportResult res = GameDataManager.extractBundledAssets(this);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (res.ok) {
+                        launchGameAndFinish();
+                    } else {
+                        buildFirstLaunchUi();
+                        refreshStatus();
+                        setStatus(SnakesUi.ACCENT_CRIMSON, res.message);
+                    }
+                });
+            });
             return;
         }
 

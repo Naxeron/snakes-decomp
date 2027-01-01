@@ -1,6 +1,7 @@
 package com.snakesdecomp.android;
 
 import android.content.Context;
+import android.content.res.AssetManager;
 import android.net.Uri;
 
 import androidx.documentfile.provider.DocumentFile;
@@ -299,6 +300,71 @@ public final class GameDataManager {
 
     public static void clearGameData(Context ctx) {
         deleteRecursive(getAppsRoot(ctx));
+    }
+
+    /**
+     * Checks whether this APK contains game assets bundled by "Send Game" under
+     * {@code assets/bundled_game/6r45_1/}. Always returns false for clean-room releases.
+     */
+    public static boolean hasBundledAssets(Context ctx) {
+        try {
+            String[] list = ctx.getAssets().list(ApkBundler.BUNDLED_ASSET_ROOT + "/6r45_1");
+            return list != null && list.length > 0;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Extracts game assets bundled inside {@code assets/bundled_game/} into app-private storage
+     * so APKs shared via "Send Game" launch straight into gameplay with zero manual setup.
+     */
+    public static ImportResult extractBundledAssets(Context ctx) {
+        AssetManager am = ctx.getAssets();
+        String mainAssetDir = ApkBundler.BUNDLED_ASSET_ROOT + "/6r45_1";
+        String altAssetDir  = ApkBundler.BUNDLED_ASSET_ROOT + "/6r45";
+
+        String[] mainFiles;
+        try {
+            mainFiles = am.list(mainAssetDir);
+        } catch (IOException e) {
+            return new ImportResult(false, "Failed to inspect bundled assets: " + e.getMessage(), 0);
+        }
+        if (mainFiles == null || mainFiles.length == 0) {
+            return new ImportResult(false, "No bundled game assets present.", 0);
+        }
+
+        File stageRoot = new File(ctx.getCacheDir(), "bundled_stage_" + System.currentTimeMillis());
+        File stageMain = new File(stageRoot, "6r45_1");
+        File stageAlt  = new File(stageRoot, "6r45");
+        stageMain.mkdirs();
+
+        int extracted = 0;
+        try {
+            for (String name : mainFiles) {
+                if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")) continue;
+                try (InputStream in = am.open(mainAssetDir + "/" + name)) {
+                    copyStreamToFile(in, new File(stageMain, name.toLowerCase(Locale.ROOT)));
+                    extracted++;
+                }
+            }
+            String[] altFiles = am.list(altAssetDir);
+            if (altFiles != null && altFiles.length > 0) {
+                stageAlt.mkdirs();
+                for (String name : altFiles) {
+                    if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")) continue;
+                    try (InputStream in = am.open(altAssetDir + "/" + name)) {
+                        copyStreamToFile(in, new File(stageAlt, name.toLowerCase(Locale.ROOT)));
+                        extracted++;
+                    }
+                }
+            }
+        } catch (IOException e) {
+            deleteRecursive(stageRoot);
+            return new ImportResult(false, "Failed to unpack bundled game files: " + e.getMessage(), 0);
+        }
+
+        return finalizeStagedImport(ctx, stageRoot, stageMain, stageAlt, extracted);
     }
 
     /**

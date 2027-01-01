@@ -29,6 +29,10 @@ static int  s_file_action_req = ANDROID_FILE_ACT_NONE;
 static char s_files_status[64] = "Game Files Ready";
 static int  s_files_status_tone = ANDROID_FILES_TONE_NORMAL;
 static bool s_files_status_dirty = false;
+static int  s_send_state = ANDROID_SEND_STATE_IDLE;
+static int  s_send_pct   = 0;
+static char s_send_status[64] = "Preparing APK...";
+static bool s_send_dirty = false;
 static bool s_reload_saves_req = false;
 static bool s_saved_prefs_dirty = false;
 static int  s_saved_prefs[32];
@@ -59,6 +63,9 @@ void android_bridge_init(void) {
     s_settings_paused = false;
     s_open_options_req = false;
     s_file_action_req = ANDROID_FILE_ACT_NONE;
+    s_send_state = ANDROID_SEND_STATE_IDLE;
+    s_send_pct   = 0;
+    s_send_dirty = false;
     s_reload_saves_req = false;
     s_saved_prefs_dirty = false;
     s_gamepad_count = 0;
@@ -75,6 +82,9 @@ void android_bridge_shutdown(void) {
     s_settings_paused = false;
     s_open_options_req = false;
     s_file_action_req = ANDROID_FILE_ACT_NONE;
+    s_send_state = ANDROID_SEND_STATE_IDLE;
+    s_send_pct   = 0;
+    s_send_dirty = false;
     s_reload_saves_req = false;
     s_saved_prefs_dirty = false;
     s_audio_focus_paused = false;
@@ -481,6 +491,27 @@ bool android_bridge_poll_files_status_dirty(void) {
     return d;
 }
 
+void android_bridge_get_send_game_status(int *out_state, int *out_pct, char *out_buf, size_t buf_sz) {
+    pthread_mutex_lock(&s_lock);
+    if (out_state) *out_state = s_send_state;
+    if (out_pct)   *out_pct   = s_send_pct;
+    if (out_buf && buf_sz > 0) {
+        size_t n = strlen(s_send_status);
+        if (n >= buf_sz) n = buf_sz - 1;
+        memcpy(out_buf, s_send_status, n);
+        out_buf[n] = '\0';
+    }
+    pthread_mutex_unlock(&s_lock);
+}
+
+bool android_bridge_poll_send_game_dirty(void) {
+    pthread_mutex_lock(&s_lock);
+    bool d = s_send_dirty;
+    s_send_dirty = false;
+    pthread_mutex_unlock(&s_lock);
+    return d;
+}
+
 bool android_bridge_poll_reload_saves(void) {
     pthread_mutex_lock(&s_lock);
     bool r = s_reload_saves_req;
@@ -638,6 +669,39 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetFilesStatus(
         s_reload_saves_req = true;
     }
     pthread_mutex_unlock(&s_lock);
+    if (utf != NULL) {
+        (*env)->ReleaseStringUTFChars(env, status, utf);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetSendGameStatus(
+        JNIEnv *env, jclass clazz, jint state, jint progress_pct, jstring status) {
+    (void)clazz;
+    const char *utf = NULL;
+    if (status != NULL) {
+        utf = (*env)->GetStringUTFChars(env, status, NULL);
+    }
+    int st = (int)state;
+    if (st < ANDROID_SEND_STATE_IDLE || st > ANDROID_SEND_STATE_ERROR) {
+        st = ANDROID_SEND_STATE_IDLE;
+    }
+    int pct = (int)progress_pct;
+    if (pct < 0) pct = 0;
+    else if (pct > 100) pct = 100;
+
+    pthread_mutex_lock(&s_lock);
+    s_send_state = st;
+    s_send_pct   = pct;
+    if (utf != NULL) {
+        size_t n = strlen(utf);
+        if (n >= sizeof(s_send_status)) n = sizeof(s_send_status) - 1;
+        memcpy(s_send_status, utf, n);
+        s_send_status[n] = '\0';
+    }
+    s_send_dirty = true;
+    pthread_mutex_unlock(&s_lock);
+
     if (utf != NULL) {
         (*env)->ReleaseStringUTFChars(env, status, utf);
     }

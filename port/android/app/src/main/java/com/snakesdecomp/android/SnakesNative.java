@@ -64,10 +64,16 @@ public final class SnakesNative {
     public static final int FILE_ACT_REMOVE_FILES  = 5;
     public static final int FILE_ACT_EDIT_MP_NAME  = 6;
     public static final int FILE_ACT_EDIT_MP_IP    = 7;
+    public static final int FILE_ACT_SEND_GAME     = 8;
 
     public static final int FILES_TONE_NORMAL      = 0;
     public static final int FILES_TONE_OK          = 1;
     public static final int FILES_TONE_ERROR       = 2;
+
+    public static final int SEND_STATE_IDLE        = 0;
+    public static final int SEND_STATE_WORKING     = 1;
+    public static final int SEND_STATE_READY       = 2;
+    public static final int SEND_STATE_ERROR       = 3;
 
     private SnakesNative() {}
 
@@ -121,4 +127,5 @@ public final class SnakesNative {
     public static native int[] nativePollSavedPrefs();
     public static native int   nativePollFileActionRequest();
     public static native void  nativeSetFilesStatus(String status, int tone, boolean reloadSaves);
+    public static native void  nativeSetSendGameStatus(int state, int progressPct, String status);
 }

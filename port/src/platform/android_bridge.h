@@ -62,10 +62,16 @@ typedef struct AndroidTouchConfig {
 #define ANDROID_FILE_ACT_REMOVE_FILES  5
 #define ANDROID_FILE_ACT_EDIT_MP_NAME  6
 #define ANDROID_FILE_ACT_EDIT_MP_IP    7
+#define ANDROID_FILE_ACT_SEND_GAME     8
 
 #define ANDROID_FILES_TONE_NORMAL      0
 #define ANDROID_FILES_TONE_OK          1
 #define ANDROID_FILES_TONE_ERROR       2
+
+#define ANDROID_SEND_STATE_IDLE        0
+#define ANDROID_SEND_STATE_WORKING     1
+#define ANDROID_SEND_STATE_READY       2
+#define ANDROID_SEND_STATE_ERROR       3
 
 typedef struct AndroidSafeInsets {
     int   left;
@@ -93,6 +99,8 @@ void android_bridge_notify_prefs_changed(const struct PortConfig *cfg, const And
 void android_bridge_request_file_action(int action);
 void android_bridge_get_files_status(char *out_buf, size_t buf_sz, int *out_tone);
 bool android_bridge_poll_files_status_dirty(void);
+void android_bridge_get_send_game_status(int *out_state, int *out_pct, char *out_buf, size_t buf_sz);
+bool android_bridge_poll_send_game_dirty(void);
 bool android_bridge_poll_reload_saves(void);
 bool android_bridge_poll_mp_config(char *name_out, size_t name_cap,
                                    char *ip_out, size_t ip_cap, int *port_out);
@@ -143,6 +151,19 @@ static inline void android_bridge_get_files_status(char *out_buf, size_t buf_sz,
     if (out_tone) *out_tone = ANDROID_FILES_TONE_NORMAL;
 }
 static inline bool android_bridge_poll_files_status_dirty(void) { return false; }
+static inline void android_bridge_get_send_game_status(int *out_state, int *out_pct,
+                                                       char *out_buf, size_t buf_sz) {
+    if (out_state) *out_state = ANDROID_SEND_STATE_IDLE;
+    if (out_pct)   *out_pct   = 0;
+    if (out_buf && buf_sz > 0) {
+        const char *msg = "Android Only";
+        size_t n = strlen(msg);
+        if (n >= buf_sz) n = buf_sz - 1;
+        memcpy(out_buf, msg, n);
+        out_buf[n] = '\0';
+    }
+}
+static inline bool android_bridge_poll_send_game_dirty(void) { return false; }
 static inline bool android_bridge_poll_reload_saves(void) { return false; }
 static inline bool android_bridge_poll_mp_config(char *name_out, size_t name_cap,
                                                  char *ip_out, size_t ip_cap, int *port_out) {
