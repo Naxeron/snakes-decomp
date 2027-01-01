@@ -42,8 +42,10 @@ void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use
 /* Native 2D pixel-space GL drawing primitives for in-game touch controls (Snakes visual language) */
 void gl_ui_begin(int win_w, int win_h);
 void gl_ui_end(void);
+float gl_ui_virt_scale(int win_w, int win_h);
 void gl_ui_fill_poly(const float *xy, int count, float r, float g, float b, float a, bool cyber_sheen);
 void gl_ui_stroke_poly(const float *xy, int count, float thickness, float r, float g, float b, float a);
+void gl_ui_stroke_polyline(const float *xy, int count, float thickness, float r, float g, float b, float a);
 void gl_ui_fill_rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a);
 void gl_ui_line(float x0, float y0, float x1, float y1, float thickness, float r, float g, float b, float a);
 void gl_ui_radial_glow(float cx, float cy, float radius, float r, float g, float b, float a);

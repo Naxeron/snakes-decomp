@@ -2331,6 +2331,14 @@ void gl_ui_end(void) {
     s_ui_active  = false;
 }
 
+float gl_ui_virt_scale(int win_w, int win_h) {
+    if (win_w <= 0 || win_h <= 0) return 1.0f;
+    float pl, pr, pt, pb;
+    gl_renderer_get_proj_rect(win_w, win_h, &pl, &pr, &pt, &pb);
+    float span_x = pr - pl;
+    return (span_x > 1.0f) ? ((float)win_w / span_x) : 1.0f;
+}
+
 void gl_ui_fill_poly(const float *xy, int count, float r, float g, float b, float a, bool cyber_sheen) {
     if (!s_ui_active || !xy || count < 3 || a <= 0.002f) return;
     float cx = 0.0f, cy = 0.0f;
@@ -2412,6 +2420,60 @@ void gl_ui_stroke_poly(const float *xy, int count, float thickness, float r, flo
     }
 }
 
+void gl_ui_stroke_polyline(const float *xy, int count, float thickness, float r, float g, float b, float a) {
+    if (!s_ui_active || !xy || count < 2 || count > 32 || thickness <= 0.05f || a <= 0.002f) return;
+    float half_t = thickness * 0.5f;
+    float ox[32], oy[32], ix[32], iy[32];
+
+    for (int i = 0; i < count; i++) {
+        float px = xy[i * 2 + 0], py = xy[i * 2 + 1];
+        float n0x = 0.0f, n0y = 0.0f, n1x = 0.0f, n1y = 0.0f;
+        bool has0 = false, has1 = false;
+        if (i > 0) {
+            float dx = px - xy[(i - 1) * 2 + 0];
+            float dy = py - xy[(i - 1) * 2 + 1];
+            float len = sqrtf(dx * dx + dy * dy);
+            if (len > 1e-4f) { n0x = -dy / len; n0y = dx / len; has0 = true; }
+        }
+        if (i + 1 < count) {
+            float dx = xy[(i + 1) * 2 + 0] - px;
+            float dy = xy[(i + 1) * 2 + 1] - py;
+            float len = sqrtf(dx * dx + dy * dy);
+            if (len > 1e-4f) { n1x = -dy / len; n1y = dx / len; has1 = true; }
+        }
+        if (has0 && has1) {
+            float mx = n0x + n1x, my = n0y + n1y;
+            float mlen = sqrtf(mx * mx + my * my);
+            if (mlen < 1e-3f) { mx = n0x; my = n0y; }
+            else { mx /= mlen; my /= mlen; }
+            float denom = mx * n0x + my * n0y;
+            float scale = (fabsf(denom) > 0.35f) ? (half_t / denom) : (half_t * 1.6f);
+            if (scale > half_t * 2.1f)  scale = half_t * 2.1f;
+            if (scale < -half_t * 2.1f) scale = -half_t * 2.1f;
+            ox[i] = px + mx * scale; oy[i] = py + my * scale;
+            ix[i] = px - mx * scale; iy[i] = py - my * scale;
+        } else if (has0) {
+            ox[i] = px + n0x * half_t; oy[i] = py + n0y * half_t;
+            ix[i] = px - n0x * half_t; iy[i] = py - n0y * half_t;
+        } else if (has1) {
+            ox[i] = px + n1x * half_t; oy[i] = py + n1y * half_t;
+            ix[i] = px - n1x * half_t; iy[i] = py - n1y * half_t;
+        } else {
+            ox[i] = ix[i] = px; oy[i] = iy[i] = py;
+        }
+    }
+
+    for (int i = 0; i + 1 < count; i++) {
+        int j = i + 1;
+        ColorVert a0 = { ox[i], oy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        ColorVert a1 = { ox[j], oy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        ColorVert b1 = { ix[j], iy[j], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        ColorVert b0 = { ix[i], iy[i], 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        batch_tri(a0, a1, b1, false);
+        batch_tri(a0, b1, b0, false);
+    }
+}
+
 void gl_ui_fill_rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
     if (!s_ui_active || a <= 0.002f) return;
     ColorVert v0 = { x0, y0, 0.0f, r, g, b, a, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
@@ -2462,26 +2524,33 @@ void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
     if (len > 48) len = 48;
 
     if (g_cfg.hd_font && s_ft_ready) {
-        /* Use Snakes' 4x-oversampled bold title FreeType atlas (style 2: 64px crisp glyphs) */
+        /* Exact Snakes bold menu font (style 2: 64px oversampled bold TTF, matching CMenuButton style 1) */
         const int style = 2;
-        const float cap_ref = 11.4f;
+        const float cap_ref = 11.88f;
         float sc = px_height / cap_ref;
         float total_w = 0.0f;
-        float max_top = 0.0f, max_bot = 0.0f;
         for (int i = 0; i < len; i++) {
-            const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
-            total_w += ag->adv * sc;
-            if (ag->bh > 0.0f) {
-                float top = ag->bt * sc;
-                float bot = (ag->bh - ag->bt) * sc;
-                if (top > max_top) max_top = top;
-                if (bot > max_bot) max_bot = bot;
+            total_w += ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i])->adv * sc;
+        }
+        float x = cx - total_w * 0.5f;
+        float base_y = cy + px_height * 0.5f;
+        batch_flush();
+        /* Match CMenuButton's subtle deep-navy HD text shadow (0.55 x 0.65 virt-px in gl_renderer_draw_text) */
+        if (g_cfg.hd_shaders && (r + g + b >= 0.30f)) {
+            float sh_x = px_height * (0.55f / 7.8f);
+            float sh_y = px_height * (0.65f / 7.8f);
+            float sx = x;
+            for (int i = 0; i < len; i++) {
+                const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
+                if (ag->bw > 0.0f && ag->bh > 0.0f) {
+                    float gx0 = sx + ag->bl * sc + sh_x;
+                    float gy0 = base_y - ag->bt * sc + sh_y;
+                    draw_tex_quad(s_atlas_tex, gx0, gy0, gx0 + ag->bw * sc, gy0 + ag->bh * sc,
+                                  ag->u0, ag->v0, ag->u1, ag->v1, 0.0f, 0.0f, 0.04f, 0.72f * a, 3);
+                }
+                sx += ag->adv * sc;
             }
         }
-        if (max_top < 1.0f) max_top = px_height;
-        float x = cx - total_w * 0.5f;
-        float base_y = cy + (max_top - max_bot) * 0.5f;
-        batch_flush();
         for (int i = 0; i < len; i++) {
             const AtlasGlyph *ag = ft_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
             if (ag->bw > 0.0f && ag->bh > 0.0f) {
