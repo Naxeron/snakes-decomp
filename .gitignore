@@ -1,4 +1,4 @@
-# Original N-Gage game binaries and assets (user-supplied)
+# Original N-Gage / Symbian game binaries and assets (user-supplied)
 apps/
 
 # Reference SDKs, firmware dumps, and external repositories
@@ -6,14 +6,18 @@ data/
 refs/
 EKA2L1/
 
-# Build outputs, Python virtualenv, and personal save data
+# Build outputs, staging bundles, Python virtualenv, and personal save data
 build/
+build-*/
+decomp/build/
+port/build/
+dist/
+dist-*/
 .venv/
 saves/
 
-# Analysis captures & disassembly dumps (keep golden MD5 manifest for verify_parity.py)
-analysis/*
-!analysis/golden_baseline.json
+# Local analysis captures & disassembly dumps
+analysis/
 
 # Python, compiler, and editor artifacts
 __pycache__/
@@ -24,11 +28,10 @@ __pycache__/
 .DS_Store
 
 # Android Gradle / NDK build outputs and downloaded caches
-android/.gradle/
-android/.cmake-deps/
-android/build/
-android/local.properties
-android/app/build/
-android/app/.cxx/
-android/app/libs/*.aar
-
+port/android/.gradle/
+port/android/.cmake-deps/
+port/android/build/
+port/android/local.properties
+port/android/app/build/
+port/android/app/.cxx/
+port/android/app/libs/*.aar

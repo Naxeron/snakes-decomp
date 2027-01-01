@@ -118,7 +118,7 @@ jobs:
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-prefix/lib/pkgconfig
         run: |
-          cmake -B build -G Ninja \
+          cmake -S port -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix" \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
@@ -239,7 +239,7 @@ jobs:
           $prefix = Join-Path $deps "prefix"
           $sdlCfg = (Get-ChildItem (Join-Path $deps "sdl3") -Recurse -Filter "SDL3Config.cmake" | Select-Object -First 1).Directory.FullName
           if (-not $sdlCfg) { throw "SDL3Config.cmake not found" }
-          cmake -B build -A x64 `
+          cmake -S port -B build -A x64 `
             -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
             -DSDL3_DIR="$sdlCfg" `
@@ -331,7 +331,7 @@ jobs:
       - name: Configure and build snakes_recomp (arm64)
         run: |
           PREFIX="${RUNNER_TEMP}/mac-deps"
-          cmake -B build -G Ninja \
+          cmake -S port -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$PREFIX" \
             -DFREETYPE_LIBRARY="$PREFIX/lib/libfreetype.a" \
@@ -404,13 +404,13 @@ jobs:
       - name: Cache SDL3 Android AAR
         uses: actions/cache@v6
         with:
-          path: android/app/libs
+          path: port/android/app/libs
           key: android-sdl3-aar-${{ env.SDL_VERSION }}
 
       - name: Cache Android FreeType FetchContent
         uses: actions/cache@v6
         with:
-          path: android/.cmake-deps
+          path: port/android/.cmake-deps
           key: android-freetype-${{ env.FT_VERSION }}
 
       - name: Configure Android signing
@@ -433,7 +433,7 @@ jobs:
           fi
 
       - name: Build Android release APK
-        working-directory: android
+        working-directory: port/android
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.sign.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -456,7 +456,7 @@ jobs:
         run: |
           mkdir -p dist-android
           APK="dist-android/SnakesHD-${TAG}-android.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "$APK"
+          cp port/android/app/build/outputs/apk/release/app-release.apk "$APK"
           printf '%s\n' "$SIGNING_MODE" > dist-android/signing-mode.txt
 
           BT="${ANDROID_HOME}/build-tools/35.0.0"

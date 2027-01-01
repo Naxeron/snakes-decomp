@@ -82,16 +82,25 @@ jobs:
           cmake --build "${RUNNER_TEMP}/sdl3-build" -j"$(nproc)"
           cmake --install "${RUNNER_TEMP}/sdl3-build"
 
-      - name: Configure and build snakes_recomp
+      - name: Configure and build port (snakes_recomp)
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-prefix/lib/pkgconfig
         run: |
-          cmake -B build -G Ninja \
+          cmake -S port -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix" \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             -DCMAKE_INSTALL_RPATH='$ORIGIN'
           cmake --build build -j"$(nproc)"
+
+      - name: Configure and build original decomp (snakes_decomp)
+        env:
+          PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-prefix/lib/pkgconfig
+        run: |
+          cmake -S decomp -B build-decomp -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix"
+          cmake --build build-decomp -j"$(nproc)"
 
       - name: Stage and verify portable Linux bundle
         run: |
@@ -200,7 +209,7 @@ jobs:
           cmake --build $ftBld --config Release --parallel
           cmake --install $ftBld --config Release
 
-      - name: Configure and build snakes_recomp (MSVC x64)
+      - name: Configure and build port + decomp (MSVC x64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -208,13 +217,21 @@ jobs:
           $prefix = Join-Path $deps "prefix"
           $sdlCfg = (Get-ChildItem (Join-Path $deps "sdl3") -Recurse -Filter "SDL3Config.cmake" | Select-Object -First 1).Directory.FullName
           if (-not $sdlCfg) { throw "SDL3Config.cmake not found" }
-          cmake -B build -A x64 `
+          cmake -S port -B build -A x64 `
             -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
             -DSDL3_DIR="$sdlCfg" `
             -DCMAKE_PREFIX_PATH="$prefix" `
             -DZLIB_USE_STATIC_LIBS=ON
           cmake --build build --config Release --parallel
+
+          cmake -S decomp -B build-decomp -A x64 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DSDL3_DIR="$sdlCfg" `
+            -DCMAKE_PREFIX_PATH="$prefix" `
+            -DZLIB_USE_STATIC_LIBS=ON
+          cmake --build build-decomp --config Release --parallel
 
       - name: Stage and verify portable Windows bundle
         shell: pwsh
@@ -292,15 +309,20 @@ jobs:
           cmake --build "${RUNNER_TEMP}/ft-build" -j"$(sysctl -n hw.ncpu)"
           cmake --install "${RUNNER_TEMP}/ft-build"
 
-      - name: Configure and build snakes_recomp (arm64)
+      - name: Configure and build port + decomp (arm64)
         run: |
           PREFIX="${RUNNER_TEMP}/mac-deps"
-          cmake -B build -G Ninja \
+          cmake -S port -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$PREFIX" \
             -DFREETYPE_LIBRARY="$PREFIX/lib/libfreetype.a" \
             -DFREETYPE_INCLUDE_DIRS="$PREFIX/include/freetype2"
           cmake --build build -j"$(sysctl -n hw.ncpu)"
+
+          cmake -S decomp -B build-decomp -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PREFIX"
+          cmake --build build-decomp -j"$(sysctl -n hw.ncpu)"
 
       - name: Stage, relink, sign, and verify portable macOS bundle
         run: |
@@ -363,22 +385,22 @@ jobs:
       - name: Cache SDL3 Android AAR
         uses: actions/cache@v6
         with:
-          path: android/app/libs
+          path: port/android/app/libs
           key: android-sdl3-aar-${{ env.SDL_VERSION }}
 
       - name: Cache Android FreeType FetchContent
         uses: actions/cache@v6
         with:
-          path: android/.cmake-deps
+          path: port/android/.cmake-deps
           key: android-freetype-${{ env.FT_VERSION }}
 
       - name: Build Android debug APK
-        working-directory: android
+        working-directory: port/android
         run: ./gradlew assembleDebug --no-daemon --console=plain
 
       - name: Verify APK signature, 16 KB alignment, and clean-room contents
         run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          APK="port/android/app/build/outputs/apk/debug/app-debug.apk"
           BT="${ANDROID_HOME}/build-tools/35.0.0"
           READELF="${ANDROID_HOME}/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
 
@@ -413,5 +435,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: SnakesHD-android-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: port/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
