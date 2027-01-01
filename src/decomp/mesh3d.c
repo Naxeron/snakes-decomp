@@ -250,7 +250,8 @@ static uint32_t apply_face_lighting(const CRenderer3D *r, const TRendMaterial *m
     return 0u;
 }
 
-static inline uint32_t *dl_begin_packet(CRenderer3D *r, uint32_t tag) {
+static inline uint32_t *dl_begin_packet(CRenderer3D *r, uint32_t tag, uint32_t dl_bytes) {
+    if (!rend_dl_has_space(r, dl_bytes)) return NULL;
     uint32_t pkt_va = r->iDlCursor;
     uint32_t *sort_cur = GUEST_PTR(uint32_t, r->iSortListCursor);
     *sort_cur = pkt_va;
@@ -333,7 +334,8 @@ void rend_draw_primitives(CRenderer3D *r, int32_t mode, const TVector4 *verts,
             /* Points */
             for (int32_t i = 0; i < nverts; i++) {
                 if (codes[i] != 0) continue;
-                uint32_t *pkt = dl_begin_packet(r, 0x7000000Fu);
+                uint32_t *pkt = dl_begin_packet(r, 0x7000000Fu, 8u + (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 TDlVert *dv = GUEST_PTR(TDlVert, r->iDlCursor);
                 dv->x = sv[i].x;
                 dv->y = sv[i].y;
@@ -353,7 +355,8 @@ void rend_draw_primitives(CRenderer3D *r, int32_t mode, const TVector4 *verts,
             uint32_t tag = line_packet_tag(r, mat, false);
             for (int32_t i = 0; i < nverts; i += 2) {
                 if (line_is_clipped(r, codes[i], codes[i + 1])) continue;
-                uint32_t *pkt = dl_begin_packet(r, tag);
+                uint32_t *pkt = dl_begin_packet(r, tag, 8u + 2u * (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 int32_t cidx0 = (mat->iColorMode == 1) ? i : (i >> 1);
                 int32_t cidx1 = (mat->iColorMode == 1) ? (i + 1) : (i >> 1);
                 dl_emit_vert(r, pkt, true,  sv[i].x,     sv[i].y,     sv[i].w,     mat_get_color(mat, cidx0), codes[i]);
@@ -373,7 +376,8 @@ void rend_draw_primitives(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     px = sv[i].x; py = sv[i].y; pz = sv[i].w;
                     continue;
                 }
-                uint32_t *pkt = dl_begin_packet(r, tag);
+                uint32_t *pkt = dl_begin_packet(r, tag, 8u + 2u * (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 int32_t cidx0 = (mat->iColorMode == 1) ? i : (i >> 1);
                 int32_t cidx1 = (mat->iColorMode == 1) ? (i + 1) : (i >> 1);
                 dl_emit_vert(r, pkt, true,  px,      py,      pz,      mat_get_color(mat, cidx0), codes[i - 1]);
@@ -410,7 +414,8 @@ void rend_draw_primitives(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     hd_extra = (1u << HD_CLIP_MAT_SHIFT);
                 }
 
-                uint32_t *pkt = dl_begin_packet(r, tag);
+                uint32_t *pkt = dl_begin_packet(r, tag, 8u + (uint32_t)sides * (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 for (int32_t k = 0; k < sides; k++) {
                     dl_emit_vert_ex(r, pkt, k == 0, sv[i + k].x, sv[i + k].y, sv[i + k].w,
                                     colors[k], codes[i + k], hd_extra);
@@ -437,9 +442,13 @@ void rend_draw_primitives(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     for (int32_t k = 0; k < sides; k++) colors[k] = c;
                 }
 
+                uint32_t wire_bytes = (g_cfg.hd_renderer && gl_renderer_is_ready())
+                                    ? (8u + 2u * (uint32_t)sizeof(TDlVert))
+                                    : (8u + (uint32_t)(sides + 1) * (uint32_t)sizeof(TDlVert));
                 for (int32_t k = 0; k < sides; k++) {
                     int32_t nk = (k + 1 >= sides) ? 0 : (k + 1);
-                    uint32_t *pkt = dl_begin_packet(r, 0x70000011u);
+                    uint32_t *pkt = dl_begin_packet(r, 0x70000011u, wire_bytes);
+                    if (!pkt) return;
                     dl_emit_vert(r, pkt, true, sv[i + k].x, sv[i + k].y, sv[i + k].w, colors[k], codes[i + k]);
 
                     /* Preserve exact original wireframe second-vertex Z slot indexing quirk in SW mode;
@@ -500,7 +509,8 @@ void rend_draw_indexed(CRenderer3D *r, int32_t mode, const TVector4 *verts,
             for (int32_t i = 0; i < nindices; i += 2) {
                 uint32_t i0 = indices[i], i1 = indices[i + 1];
                 if (line_is_clipped(r, codes[i0], codes[i1])) continue;
-                uint32_t *pkt = dl_begin_packet(r, tag);
+                uint32_t *pkt = dl_begin_packet(r, tag, 8u + 2u * (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 int32_t cidx0 = (aa || mat->iColorMode == 1) ? i : (i >> 1);
                 int32_t cidx1 = (aa || mat->iColorMode == 1) ? (i + 1) : (i >> 1);
                 dl_emit_vert(r, pkt, true,  sv[i0].x, sv[i0].y, sv[i0].w, mat_get_color(mat, cidx0), codes[i0]);
@@ -524,7 +534,8 @@ void rend_draw_indexed(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     px = sv[0].x; py = sv[0].y; pz = sv[0].w;
                     continue;
                 }
-                uint32_t *pkt = dl_begin_packet(r, tag);
+                uint32_t *pkt = dl_begin_packet(r, tag, 8u + 2u * (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 int32_t cidx0 = (aa || mat->iColorMode == 1) ? i : (i >> 1);
                 int32_t cidx1 = (aa || mat->iColorMode == 1) ? (i + 1) : (i >> 1);
                 dl_emit_vert(r, pkt, true,  px,       py,       pz,       mat_get_color(mat, cidx0), codes[i0]);
@@ -561,7 +572,8 @@ void rend_draw_indexed(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     hd_extra = (3u << HD_CLIP_MAT_SHIFT);
                 }
 
-                uint32_t *pkt = dl_begin_packet(r, tag);
+                uint32_t *pkt = dl_begin_packet(r, tag, 8u + 3u * (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 dl_emit_vert_ex(r, pkt, true,  sv[i0].x, sv[i0].y, sv[i0].w, colors[0], codes[i0], hd_extra);
                 dl_emit_vert_ex(r, pkt, false, sv[i1].x, sv[i1].y, sv[i1].w, colors[1], codes[i1], hd_extra);
                 dl_emit_vert_ex(r, pkt, false, sv[i2].x, sv[i2].y, sv[i2].w, colors[2], codes[i2], hd_extra);
@@ -598,7 +610,8 @@ void rend_draw_indexed(CRenderer3D *r, int32_t mode, const TVector4 *verts,
                     hd_extra = (1u << HD_CLIP_MAT_SHIFT);
                 }
 
-                uint32_t *pkt = dl_begin_packet(r, tag);
+                uint32_t *pkt = dl_begin_packet(r, tag, 8u + (uint32_t)sides * (uint32_t)sizeof(TDlVert));
+                if (!pkt) break;
                 for (int32_t k = 0; k < sides; k++) {
                     uint32_t vi = fidx[k];
                     dl_emit_vert_ex(r, pkt, k == 0, sv[vi].x, sv[vi].y, sv[vi].w, colors[k], codes[vi], hd_extra);

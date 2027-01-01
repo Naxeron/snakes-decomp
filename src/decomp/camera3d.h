@@ -4,6 +4,11 @@
 #include "snakes_types.h"
 #include "../runtime/cpu.h"
 
+/* Display-list & sort-list capacities (sized for HD widescreen + 3x3 toroidal fog) */
+#define REND_DL_CAP_BYTES      0x400000u  /* 4 MB display list (reserves 4 bytes for END_OF_LIST) */
+#define REND_SORT_CAP_PACKETS  65536u     /* 65,536 packets + 1 trailing NULL sentinel */
+#define REND_SORT_ALLOC_BYTES  ((REND_SORT_CAP_PACKETS + 1u) * 4u)
+
 /* ================= Exact CRenderer3D Struct Layout (0x2C0 bytes) ================= */
 typedef struct CRenderer3D {
     uint32_t   vtable;             /* +0x000 */
@@ -69,7 +74,7 @@ typedef struct CRenderer3D {
     uint32_t   iClipCodes;         /* +0x234 (guest ptr -> uint32_t[4096]) */
     uint32_t   iDrawVerts;         /* +0x238 (guest ptr -> DrawVert[416]) */
     uint32_t   iDlBase;            /* +0x23C (guest ptr) */
-    uint32_t   iSortListBase;      /* +0x240 (guest ptr -> uint32_t*[5120]) */
+    uint32_t   iSortListBase;      /* +0x240 (guest ptr -> uint32_t*[REND_SORT_CAP_PACKETS + 1]) */
     uint32_t   iSortListCursor;    /* +0x244 (guest ptr) */
     uint32_t   iZBuffer;           /* +0x248 (guest ptr) */
     uint8_t    iField24C;          /* +0x24C */
@@ -113,6 +118,17 @@ _Static_assert(offsetof(CRenderer3D, iNumVerts)       == 0x264, "iNumVerts offse
 _Static_assert(offsetof(CRenderer3D, iIs3DMode)       == 0x288, "iIs3DMode offset");
 _Static_assert(offsetof(CRenderer3D, iClearMode)      == 0x2A4, "iClearMode offset");
 _Static_assert(offsetof(CRenderer3D, iLightCoef)      == 0x2B0, "iLightCoef offset");
+
+static inline bool rend_dl_has_space(const CRenderer3D *r, uint32_t dl_bytes) {
+    if (!r->iDlBase || !r->iSortListBase) return false;
+    if (r->iDlCursor < r->iDlBase || r->iSortListCursor < r->iSortListBase) return false;
+    uint32_t dl_used   = r->iDlCursor - r->iDlBase;
+    uint32_t sort_used = r->iSortListCursor - r->iSortListBase;
+    if (sort_used >= REND_SORT_CAP_PACKETS * 4u) return false;
+    if (dl_bytes > REND_DL_CAP_BYTES - 4u) return false;
+    if (dl_used > (REND_DL_CAP_BYTES - 4u) - dl_bytes) return false;
+    return true;
+}
 
 /* ================= Standalone Decompiled CRenderer3D API ================= */
 void     rend_construct_l(CRenderer3D *r);

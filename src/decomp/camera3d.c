@@ -128,9 +128,11 @@ void rend_construct_l(CRenderer3D *r) {
     r->iCurrentZOrder = -1;
     r->iOwnedObj280 = 0;
     r->iOwnedObj284 = 0;
-    r->iDlBase = guest_alloc(0x100000u);      /* 1 MB (2.5x original) for HD widescreen + horizon fog */
-    r->iSortListBase = guest_alloc(0x10000u); /* 16,384 packets (3.2x original) */
-    mem_w32(r->iDlBase, 0x7000001Au); /* END_OF_LIST sentinel */
+    r->iDlBase = guest_alloc(REND_DL_CAP_BYTES);
+    r->iSortListBase = guest_alloc(REND_SORT_ALLOC_BYTES);
+    if (r->iDlBase) {
+        mem_w32(r->iDlBase, 0x7000001Au); /* END_OF_LIST sentinel */
+    }
 
     r->iWindingMode = 1;
     r->iClipMode = 1;
@@ -208,17 +210,31 @@ void rend_quicksort_packets(uint32_t *list, int32_t left, int32_t right) {
 
 /* sub_1002CBBC */
 void rend_end_frame_and_sort(CRenderer3D *r) {
+    if (!r->iDlBase || !r->iSortListBase) {
+        r->iDisplayListWords = 0;
+        r->iNumDrawCmds = 0;
+        return;
+    }
+    uint32_t dl_max = r->iDlBase + (REND_DL_CAP_BYTES - 4u);
+    if (r->iDlCursor < r->iDlBase || r->iDlCursor > dl_max) {
+        r->iDlCursor = dl_max;
+    }
     mem_w32(r->iDlCursor, 0x7000001Au);
     r->iDlCursor += 4u;
     r->iDisplayListWords = (int32_t)(r->iDlCursor - r->iDlBase) >> 2;
-    int32_t count = (int32_t)(r->iSortListCursor - r->iSortListBase) >> 2;
+
+    int32_t count = (r->iSortListCursor >= r->iSortListBase)
+                  ? ((int32_t)(r->iSortListCursor - r->iSortListBase) >> 2)
+                  : 0;
+    if (count > (int32_t)REND_SORT_CAP_PACKETS) {
+        count = (int32_t)REND_SORT_CAP_PACKETS;
+        r->iSortListCursor = r->iSortListBase + (uint32_t)count * 4u;
+    }
     r->iNumDrawCmds = count;
     if ((uint32_t)count > 1u) {
         rend_quicksort_packets(GUEST_PTR(uint32_t, r->iSortListBase), 0, count - 1);
     }
-    if (r->iSortListCursor) {
-        mem_w32(r->iSortListCursor, 0u);
-    }
+    mem_w32(r->iSortListBase + (uint32_t)count * 4u, 0u);
 }
 
 /* ================= Frustum Clipping & Outcodes (Widescreen-Aware!) ================= */
@@ -558,6 +574,10 @@ void rend_update_camera(CRenderer3D *r) {
 /* sub_10038934: Emit display-list opcode 0x7000001B (Text) */
 void rend_submit_text(CRenderer3D *r, int32_t x, int32_t y, const uint16_t *chars, int32_t len,
                       int32_t color, int32_t box_w, int32_t box_h, int32_t font_id, int32_t align, int32_t scroll) {
+    if (len < 0 || len > 0x10000) return;
+    uint32_t pkt_bytes = 8u + 0x24u + (((uint32_t)len * 2u + 3u) & ~3u) + 4u;
+    if (!rend_dl_has_space(r, pkt_bytes)) return;
+
     uint32_t pkt = r->iDlCursor;
     mem_w32(r->iSortListCursor, pkt);
     r->iSortListCursor += 4u;
@@ -591,6 +611,7 @@ void rend_submit_text(CRenderer3D *r, int32_t x, int32_t y, const uint16_t *char
 void rend_submit_sprite(CRenderer3D *r, int32_t x, int32_t y, uint32_t spr_addr,
                         bool has_crop, TFixed crop_fp, int32_t tint, int32_t frame, int32_t alpha) {
     if (!spr_addr) return;
+    if (!rend_dl_has_space(r, 8u + 0x20u + 4u)) return;
 
     uint32_t pkt = r->iDlCursor;
     mem_w32(r->iSortListCursor, pkt);

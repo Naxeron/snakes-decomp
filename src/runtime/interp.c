@@ -201,6 +201,7 @@ typedef struct SceneSnapshot {
     uint32_t       rend_va;
     uint32_t       arena_va;
     uint32_t       state;
+    uint32_t       sub_state;
     uint32_t       view_snake_idx;
     uint32_t       cam_mode;
     uint32_t       play_substate;
@@ -210,6 +211,7 @@ typedef struct SceneSnapshot {
 
     /* Arena */
     bool           has_arena;
+    uint8_t        arena_wireframe;
     int32_t        arena_shape;
     int32_t        arena_width;
     int32_t        arena_height;
@@ -608,6 +610,7 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
     snap->eng_va         = eng_va;
     snap->rend_va        = rend_va;
     snap->state          = mem_r32(eng_va + ENG_OFF_STATE);
+    snap->sub_state      = mem_r32(eng_va + 0x18E8u);
     snap->view_snake_idx = mem_r32(eng_va + 0x17A8u);
     if (snap->view_snake_idx >= MAX_SNAKES) snap->view_snake_idx = 0;
     snap->cam_mode       = mem_r32(eng_va + ENG_OFF_PAUSE_STATE);
@@ -647,6 +650,7 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
     if (va_valid(arena_va, sizeof(CArena)) && mem_r32(arena_va) == VTABLE_CARENA) {
         a = GUEST_PTR(CArena, arena_va);
         snap->has_arena         = true;
+        snap->arena_wireframe   = a->iWireframe;
         snap->arena_shape       = a->iArenaShape;
         snap->arena_width       = a->iWidth;
         snap->arena_height      = a->iHeight;
@@ -921,10 +925,19 @@ static bool snapshots_compatible(const SceneSnapshot *p, const SceneSnapshot *c)
     if (!p->valid || !c->valid) return false;
     if (p->eng_va != c->eng_va || p->rend_va != c->rend_va) return false;
     if (p->state != c->state) return false;
+    /* Do not interpolate across sub_state 0 -> N transitions in init-driven states
+     * (e.g., Level Intro / Arena Preview / MP Start / Attract Demo), because sub_state 0
+     * still holds the previous state's camera/projection before init runs on the next tick. */
+    if ((c->state == 5u || c->state == 8u || c->state == 13u ||
+         c->state == 14u || c->state == 16u || c->state == 19u) &&
+        p->sub_state == 0u && c->sub_state != 0u) {
+        return false;
+    }
     if (p->arena_va != c->arena_va) return false;
     if (p->view_snake_idx != c->view_snake_idx) return false;
     if (p->has_arena != c->has_arena) return false;
-    if (p->has_arena && (p->arena_shape != c->arena_shape ||
+    if (p->has_arena && (p->arena_wireframe != c->arena_wireframe ||
+                         p->arena_shape != c->arena_shape ||
                          p->arena_width != c->arena_width ||
                          p->arena_height != c->arena_height)) {
         return false;
@@ -1130,10 +1143,12 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
             int64_t dx = (int64_t)curr->cam.pos_x - (int64_t)prev->cam.pos_x;
             int64_t dy = (int64_t)curr->cam.pos_y - (int64_t)prev->cam.pos_y;
             int64_t dz = (int64_t)curr->cam.pos_z - (int64_t)prev->cam.pos_z;
+            int64_t df = (int64_t)curr->cam.focal_dist - (int64_t)prev->cam.focal_dist;
             if (dx < 0) dx = -dx;
             if (dy < 0) dy = -dy;
             if (dz < 0) dz = -dz;
-            if (dx > 0x20000 || dy > 0x20000 || dz > 0x20000) cam_cut = true;
+            if (df < 0) df = -df;
+            if (dx > 0x20000 || dy > 0x20000 || dz > 0x20000 || df > 0x4000) cam_cut = true;
         }
 
         bool use_vis_cam = (!cam_cut && render_now_us > 0 && curr->state == 2u &&
