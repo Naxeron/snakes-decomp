@@ -33,6 +33,11 @@ static bool s_reload_saves_req = false;
 static bool s_saved_prefs_dirty = false;
 static int  s_saved_prefs[32];
 
+static char s_mp_name[32]      = "Snakes";
+static char s_mp_direct_ip[64] = "";
+static int  s_mp_port          = 26450;
+static bool s_mp_dirty         = false;
+
 static int  s_vp_x = 0, s_vp_y = 0, s_vp_w = 0, s_vp_h = 0;
 static bool s_vp_dirty = false;
 static AndroidSafeInsets s_safe_insets = { 0, 0, 0, 0, 0.0f };
@@ -445,6 +450,7 @@ void android_bridge_notify_prefs_changed(const struct PortConfig *cfg, const And
     s_saved_prefs[26] = s_touch_cfg.touch_opacity;
     s_saved_prefs[27] = s_touch_cfg.touch_mirror ? 1 : 0;
     s_saved_prefs[28] = s_touch_cfg.haptics ? 1 : 0;
+    s_saved_prefs[29] = cfg->mp_port;
     s_saved_prefs_dirty = true;
     pthread_mutex_unlock(&s_lock);
 }
@@ -483,6 +489,31 @@ bool android_bridge_poll_reload_saves(void) {
     return r;
 }
 
+bool android_bridge_poll_mp_config(char *name_out, size_t name_cap,
+                                   char *ip_out, size_t ip_cap, int *port_out) {
+    bool dirty = false;
+    pthread_mutex_lock(&s_lock);
+    if (s_mp_dirty) {
+        if (name_out && name_cap > 0) {
+            size_t n = strlen(s_mp_name);
+            if (n >= name_cap) n = name_cap - 1;
+            memcpy(name_out, s_mp_name, n);
+            name_out[n] = '\0';
+        }
+        if (ip_out && ip_cap > 0) {
+            size_t n = strlen(s_mp_direct_ip);
+            if (n >= ip_cap) n = ip_cap - 1;
+            memcpy(ip_out, s_mp_direct_ip, n);
+            ip_out[n] = '\0';
+        }
+        if (port_out) *port_out = s_mp_port;
+        s_mp_dirty = false;
+        dirty = true;
+    }
+    pthread_mutex_unlock(&s_lock);
+    return dirty;
+}
+
 JNIEXPORT void JNICALL
 Java_com_snakesdecomp_android_SnakesNative_nativeRequestOpenOptions(
         JNIEnv *env, jclass clazz) {
@@ -516,11 +547,43 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetTouchConfig(
     pthread_mutex_unlock(&s_lock);
 }
 
+JNIEXPORT void JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeSetMultiplayerConfig(
+        JNIEnv *env, jclass clazz, jstring player_name, jstring direct_ip, jint port) {
+    (void)clazz;
+    const char *utf_name = (player_name != NULL) ? (*env)->GetStringUTFChars(env, player_name, NULL) : NULL;
+    const char *utf_ip   = (direct_ip   != NULL) ? (*env)->GetStringUTFChars(env, direct_ip,   NULL) : NULL;
+    int p = (int)port;
+    if (p < 1024 || p > 65535) p = 26450;
+
+    pthread_mutex_lock(&s_lock);
+    if (utf_name != NULL && utf_name[0] != '\0') {
+        size_t n = strlen(utf_name);
+        if (n >= sizeof(s_mp_name)) n = sizeof(s_mp_name) - 1;
+        memcpy(s_mp_name, utf_name, n);
+        s_mp_name[n] = '\0';
+    }
+    if (utf_ip != NULL) {
+        size_t n = strlen(utf_ip);
+        if (n >= sizeof(s_mp_direct_ip)) n = sizeof(s_mp_direct_ip) - 1;
+        memcpy(s_mp_direct_ip, utf_ip, n);
+        s_mp_direct_ip[n] = '\0';
+    } else {
+        s_mp_direct_ip[0] = '\0';
+    }
+    s_mp_port  = p;
+    s_mp_dirty = true;
+    pthread_mutex_unlock(&s_lock);
+
+    if (utf_name != NULL) (*env)->ReleaseStringUTFChars(env, player_name, utf_name);
+    if (utf_ip   != NULL) (*env)->ReleaseStringUTFChars(env, direct_ip,   utf_ip);
+}
+
 JNIEXPORT jintArray JNICALL
 Java_com_snakesdecomp_android_SnakesNative_nativePollSavedPrefs(
         JNIEnv *env, jclass clazz) {
     (void)clazz;
-    int local[29];
+    int local[30];
     bool dirty = false;
     pthread_mutex_lock(&s_lock);
     if (s_saved_prefs_dirty) {
@@ -530,11 +593,11 @@ Java_com_snakesdecomp_android_SnakesNative_nativePollSavedPrefs(
     }
     pthread_mutex_unlock(&s_lock);
     if (!dirty) return NULL;
-    jintArray arr = (*env)->NewIntArray(env, 29);
+    jintArray arr = (*env)->NewIntArray(env, 30);
     if (!arr) return NULL;
-    jint jbuf[29];
-    for (int i = 0; i < 29; i++) jbuf[i] = (jint)local[i];
-    (*env)->SetIntArrayRegion(env, arr, 0, 29, jbuf);
+    jint jbuf[30];
+    for (int i = 0; i < 30; i++) jbuf[i] = (jint)local[i];
+    (*env)->SetIntArrayRegion(env, arr, 0, 30, jbuf);
     return arr;
 }
 

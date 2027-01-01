@@ -17,7 +17,6 @@
 #include "../renderer/gl_renderer.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
-#include "../decomp/menu_port_options.h"
 
 #include <math.h>
 #include <string.h>
@@ -116,7 +115,6 @@ typedef enum TouchCtrlId {
     CTRL_BTN_BRAKE,
     CTRL_BTN_SOFT_L,
     CTRL_BTN_SOFT_R,
-    CTRL_BTN_SETTINGS,
     CTRL_BTN_PROMPT
 } TouchCtrlId;
 
@@ -129,7 +127,6 @@ enum {
     BTN_IDX_BRAKE,
     BTN_IDX_SOFT_L,
     BTN_IDX_SOFT_R,
-    BTN_IDX_SETTINGS,
     BTN_IDX_PROMPT,
     BTN_COUNT
 };
@@ -310,14 +307,6 @@ static void init_buttons_spec(void) {
     };
     s_btns[BTN_IDX_SOFT_R] = (TouchButton){
         CTRL_BTN_SOFT_R, "Pause", SCAN_SOFT_R, KEY_SOFT_R, RAIL_STRIP, false,
-        0, 0, 0, 0,
-        PAL_A_BG_R, PAL_A_BG_G, PAL_A_BG_B,
-        PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B,
-        PAL_A_MID_R, PAL_A_MID_G, PAL_A_MID_B,
-        PAL_A_MID_R, PAL_A_MID_G, PAL_A_MID_B
-    };
-    s_btns[BTN_IDX_SETTINGS] = (TouchButton){
-        CTRL_BTN_SETTINGS, "", 0, 0, RAIL_RIGHT, true,
         0, 0, 0, 0,
         PAL_A_BG_R, PAL_A_BG_G, PAL_A_BG_B,
         PAL_A_HI_R, PAL_A_HI_G, PAL_A_HI_B,
@@ -536,17 +525,6 @@ static void recompute_layout(int w, int h) {
     float bottom_edge = fh - (float)s_ins_b - dp_px(s_is_portrait ? 18.0f : 14.0f);
 
     if (!s_show_gameplay_controls) {
-        /* Top-right CSideTabButton Gear tab welded cleanly to the right screen edge */
-        float gear_h = clamp_f(15.0f * s_virt_px, dp_px(24.0f), dp_px(32.0f));
-        float gear_w = gear_h * 1.48f;
-        float tab_r  = fw - max_f((float)s_ins_r + dp_px(6.0f), 4.0f * s_virt_px);
-        s_btns[BTN_IDX_SETTINGS].visible = true;
-        s_btns[BTN_IDX_SETTINGS].rail    = RAIL_RIGHT;
-        s_btns[BTN_IDX_SETTINGS].x0      = tab_r - gear_w;
-        s_btns[BTN_IDX_SETTINGS].y0      = top_edge;
-        s_btns[BTN_IDX_SETTINGS].x1      = tab_r;
-        s_btns[BTN_IDX_SETTINGS].y1      = top_edge + gear_h;
-
         /* 1:1 Snakes CMenuButton ("Continue" on Tutorial Briefing, "Back" on Credits)
          * Exact same proportions as Main Menu "Start Game" (box=120x18, bevel=6 -> total 132x18 virt px) */
         if (want_controls && (s_prompt_continue || s_prompt_back)) {
@@ -572,27 +550,25 @@ static void recompute_layout(int w, int h) {
     bool show_hex    = s_cfg.extra_buttons && s_is_hex_arena;
     float pill_h     = dp_px(s_is_portrait ? 27.0f : 25.0f);
 
-    /* ---- 1. Top Snakes Rail-Mounted Utility Strip ---- */
-    s_btns[BTN_IDX_SOFT_L].visible   = true;
-    s_btns[BTN_IDX_SOFT_L].rail      = RAIL_STRIP;
-    s_btns[BTN_IDX_SOFT_R].visible   = true;
-    s_btns[BTN_IDX_SOFT_R].rail      = RAIL_STRIP;
-    s_btns[BTN_IDX_SETTINGS].visible = true;
-    s_btns[BTN_IDX_SETTINGS].rail    = RAIL_STRIP;
+    /* ---- 1. Top Snakes Rail-Mounted Utility Strip (Menu / Cam / Brake / Pause) ---- */
+    s_btns[BTN_IDX_SOFT_L].visible = true;
+    s_btns[BTN_IDX_SOFT_R].visible = true;
 
     if (s_is_portrait) {
         float strip_w = max_f(dp_px(200.0f), right_edge - left_edge);
         if (show_extras) {
+            s_btns[BTN_IDX_SOFT_L].rail   = RAIL_STRIP;
+            s_btns[BTN_IDX_SOFT_R].rail   = RAIL_STRIP;
             s_btns[BTN_IDX_CAM].visible   = true;
             s_btns[BTN_IDX_CAM].rail      = RAIL_STRIP;
             s_btns[BTN_IDX_BRAKE].visible = true;
             s_btns[BTN_IDX_BRAKE].rail    = RAIL_STRIP;
-            float gap     = dp_px(6.0f);
-            float gear_w  = dp_px(36.0f);
-            float rem     = strip_w - gear_w - gap * 4.0f;
-            float menu_w  = max_f(dp_px(48.0f), rem * 0.24f);
-            float pause_w = max_f(dp_px(58.0f), rem * 0.29f);
-            float extra_w = max_f(dp_px(44.0f), (rem - menu_w - pause_w) * 0.5f);
+
+            float gap     = dp_px(7.0f);
+            float rem     = strip_w - gap * 3.0f;
+            float menu_w  = max_f(dp_px(56.0f), rem * 0.24f);
+            float pause_w = max_f(dp_px(68.0f), rem * 0.28f);
+            float extra_w = max_f(dp_px(48.0f), (rem - menu_w - pause_w) * 0.5f);
 
             float x = left_edge;
             s_btns[BTN_IDX_SOFT_L].x0 = x; s_btns[BTN_IDX_SOFT_L].y0 = top_edge;
@@ -603,10 +579,6 @@ static void recompute_layout(int w, int h) {
             s_btns[BTN_IDX_CAM].x1 = x + extra_w; s_btns[BTN_IDX_CAM].y1 = top_edge + pill_h;
             x += extra_w + gap;
 
-            s_btns[BTN_IDX_SETTINGS].x0 = x; s_btns[BTN_IDX_SETTINGS].y0 = top_edge;
-            s_btns[BTN_IDX_SETTINGS].x1 = x + gear_w; s_btns[BTN_IDX_SETTINGS].y1 = top_edge + pill_h;
-            x += gear_w + gap;
-
             s_btns[BTN_IDX_BRAKE].x0 = x; s_btns[BTN_IDX_BRAKE].y0 = top_edge;
             s_btns[BTN_IDX_BRAKE].x1 = x + extra_w; s_btns[BTN_IDX_BRAKE].y1 = top_edge + pill_h;
             x += extra_w + gap;
@@ -614,34 +586,27 @@ static void recompute_layout(int w, int h) {
             s_btns[BTN_IDX_SOFT_R].x0 = x; s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
             s_btns[BTN_IDX_SOFT_R].x1 = right_edge; s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
         } else {
-            float soft_w = min_f(dp_px(86.0f), strip_w * 0.30f);
-            float gear_w = dp_px(40.0f);
-            float mid_x  = (left_edge + right_edge) * 0.5f;
+            float soft_w = min_f(dp_px(92.0f), strip_w * 0.32f);
+            s_btns[BTN_IDX_SOFT_L].rail = RAIL_LEFT;
             s_btns[BTN_IDX_SOFT_L].x0 = left_edge; s_btns[BTN_IDX_SOFT_L].y0 = top_edge;
             s_btns[BTN_IDX_SOFT_L].x1 = left_edge + soft_w; s_btns[BTN_IDX_SOFT_L].y1 = top_edge + pill_h;
 
-            s_btns[BTN_IDX_SETTINGS].x0 = mid_x - gear_w * 0.5f; s_btns[BTN_IDX_SETTINGS].y0 = top_edge;
-            s_btns[BTN_IDX_SETTINGS].x1 = mid_x + gear_w * 0.5f; s_btns[BTN_IDX_SETTINGS].y1 = top_edge + pill_h;
-
+            s_btns[BTN_IDX_SOFT_R].rail = RAIL_RIGHT;
             s_btns[BTN_IDX_SOFT_R].x0 = right_edge - soft_w; s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
             s_btns[BTN_IDX_SOFT_R].x1 = right_edge; s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
         }
         s_top_bar_bottom_px = top_edge + pill_h + dp_px(6.0f);
     } else {
-        float soft_w  = dp_px(72.0f);
-        float gear_w  = dp_px(34.0f);
-        float extra_w = dp_px(50.0f);
-        float gap     = dp_px(6.0f);
+        float soft_w  = dp_px(74.0f);
+        float extra_w = dp_px(54.0f);
+        float gap     = dp_px(7.0f);
 
+        s_btns[BTN_IDX_SOFT_L].rail = show_extras ? RAIL_STRIP : RAIL_LEFT;
         s_btns[BTN_IDX_SOFT_L].x0 = left_edge; s_btns[BTN_IDX_SOFT_L].y0 = top_edge;
         s_btns[BTN_IDX_SOFT_L].x1 = left_edge + soft_w; s_btns[BTN_IDX_SOFT_L].y1 = top_edge + pill_h;
 
-        float gx = left_edge + soft_w + gap;
-        s_btns[BTN_IDX_SETTINGS].x0 = gx; s_btns[BTN_IDX_SETTINGS].y0 = top_edge;
-        s_btns[BTN_IDX_SETTINGS].x1 = gx + gear_w; s_btns[BTN_IDX_SETTINGS].y1 = top_edge + pill_h;
-
         if (show_extras) {
-            float cam_x = gx + gear_w + gap;
+            float cam_x = left_edge + soft_w + gap;
             s_btns[BTN_IDX_CAM].visible = true;
             s_btns[BTN_IDX_CAM].rail    = RAIL_STRIP;
             s_btns[BTN_IDX_CAM].x0 = cam_x; s_btns[BTN_IDX_CAM].y0 = top_edge;
@@ -654,6 +619,7 @@ static void recompute_layout(int w, int h) {
             s_btns[BTN_IDX_BRAKE].x1 = brk_r; s_btns[BTN_IDX_BRAKE].y1 = top_edge + pill_h;
         }
 
+        s_btns[BTN_IDX_SOFT_R].rail = show_extras ? RAIL_STRIP : RAIL_RIGHT;
         s_btns[BTN_IDX_SOFT_R].x0 = right_edge - soft_w; s_btns[BTN_IDX_SOFT_R].y0 = top_edge;
         s_btns[BTN_IDX_SOFT_R].x1 = right_edge; s_btns[BTN_IDX_SOFT_R].y1 = top_edge + pill_h;
     }
@@ -979,18 +945,7 @@ bool touch_controls_handle_finger(Cpu *cpu, int ev_type, SDL_FingerID fid,
     }
 
     if (ev_type == 0) { /* FINGER DOWN */
-        /* 0. Corner Settings Gear tab works in BOTH gameplay and menus */
-        if (hit_button(&s_btns[BTN_IDX_SETTINGS], px, py, dp_px(8.0f))) {
-            TouchSlot *sl = alloc_slot(fid);
-            if (sl) {
-                sl->target = CTRL_BTN_SETTINGS;
-                s_btn_flash[BTN_IDX_SETTINGS] = 1.0f;
-                g_rt.frame_dirty = true;
-            }
-            return true;
-        }
-
-        /* 0b. Interstitial Continue / Back CMenuButton (Tutorial Briefing / Credits) */
+        /* 0. Interstitial Continue / Back CMenuButton (Tutorial Briefing / Credits) */
         if (hit_button(&s_btns[BTN_IDX_PROMPT], px, py, dp_px(10.0f))) {
             TouchSlot *sl = alloc_slot(fid);
             if (sl) {
@@ -1011,7 +966,7 @@ bool touch_controls_handle_finger(Cpu *cpu, int ev_type, SDL_FingerID fid,
         /* 1. Action & utility buttons first */
         float slop = dp_px(8.0f);
         for (int i = 0; i < BTN_COUNT; i++) {
-            if (i == BTN_IDX_SETTINGS || i == BTN_IDX_PROMPT) continue;
+            if (i == BTN_IDX_PROMPT) continue;
             if (hit_button(&s_btns[i], px, py, slop)) {
                 TouchSlot *sl = alloc_slot(fid);
                 if (sl) {
@@ -1143,14 +1098,7 @@ bool touch_controls_handle_finger(Cpu *cpu, int ev_type, SDL_FingerID fid,
         TouchCtrlId target = sl->target;
         int sc = sl->active_scan, kc = sl->active_key;
         sl->active = false;
-        if (target == CTRL_BTN_SETTINGS) {
-            if (hit_button(&s_btns[BTN_IDX_SETTINGS], px, py, dp_px(14.0f))) {
-                if (s_cfg.haptics) android_bridge_push_haptic(HAPTIC_UI_TAP);
-                touch_controls_release_all(cpu);
-                menu_port_open_settings(cpu);
-            }
-            g_rt.frame_dirty = true;
-        } else if (target == CTRL_BTN_PROMPT) {
+        if (target == CTRL_BTN_PROMPT) {
             if (hit_button(&s_btns[BTN_IDX_PROMPT], px, py, dp_px(16.0f)) && sc != 0) {
                 if (s_cfg.haptics) android_bridge_push_haptic(HAPTIC_UI_TAP);
                 rt_send_key(cpu, sc, kc, 3);
@@ -1314,26 +1262,6 @@ static void draw_selector_tri(float cx, float cy, float half_w, float half_h, fl
     gl_ui_fill_poly(pts, 3, r, g, b, a, false);
 }
 
-static void draw_gear_icon(float cx, float cy, float r, float cr, float cg, float cb, float ca) {
-    float oct[16];
-    float ring_r  = r * 0.68f;
-    float ring_w  = max_f(1.2f, r * 0.24f);
-    float tooth_w = max_f(1.3f, r * 0.26f);
-    float in_r    = r * 0.72f;
-    float out_r   = r * 1.06f;
-
-    build_reg_poly(oct, cx, cy, ring_r, 8, 22.5f);
-    gl_ui_stroke_poly(oct, 8, ring_w, cr, cg, cb, ca);
-
-    for (int i = 0; i < 8; i++) {
-        float ang = (float)i * (float)(M_PI * 0.25);
-        float cs = cosf(ang), sn = sinf(ang);
-        gl_ui_line(cx + cs * in_r, cy + sn * in_r,
-                   cx + cs * out_r, cy + sn * out_r,
-                   tooth_w, cr, cg, cb, ca);
-    }
-}
-
 /* Smooth 0.55 .. 1.00 breathing pulse matching CMenuItem::Update (ui_menu_mgr.c:998) */
 static float focus_pulse_factor(void) {
     uint64_t t_ms = (s_now_us / 1000ull) % 900ull;
@@ -1387,7 +1315,7 @@ static void draw_button_native(int idx, int win_w, float opacity_mul) {
     } else if (b->rail == RAIL_STRIP && !s_is_portrait) {
         /* Landscape top bar has two clusters flanking the score: close the two inner ends cleanly */
         bool is_left_end = (s_btns[BTN_IDX_CAM].visible && idx == BTN_IDX_CAM) ||
-                           (!s_btns[BTN_IDX_CAM].visible && idx == BTN_IDX_SETTINGS);
+                           (!s_btns[BTN_IDX_CAM].visible && idx == BTN_IDX_SOFT_L);
         bool is_right_start = (s_btns[BTN_IDX_BRAKE].visible && idx == BTN_IDX_BRAKE) ||
                               (!s_btns[BTN_IDX_BRAKE].visible && idx == BTN_IDX_SOFT_R);
         if (is_left_end)    close_r = true;
@@ -1403,8 +1331,6 @@ static void draw_button_native(int idx, int win_w, float opacity_mul) {
     if (b->id == CTRL_BTN_PROMPT) {
         /* Full-screen tutorial/credits prompt is 100% opaque just like real CMenuButton */
         fill_a = 1.0f;
-    } else if (b->id == CTRL_BTN_SETTINGS && !s_show_gameplay_controls) {
-        fill_a = 0.96f;
     } else {
         /* Rich flat Snakes fill stays unmistakably #110066 / #771111 even over bright yellow tiles */
         float base_a = 0.91f + 0.07f * flash;
@@ -1438,9 +1364,7 @@ static void draw_button_native(int idx, int win_w, float opacity_mul) {
     }
     float ta = (b->id == CTRL_BTN_PROMPT) ? 1.0f : clamp_f(0.96f * (0.60f + 0.40f * opacity_mul), 0.44f, 1.0f);
 
-    if (b->id == CTRL_BTN_SETTINGS) {
-        draw_gear_icon(cx, cy, min_f(h * 0.28f, dp_px(6.4f)), tr, tg, tb, ta);
-    } else if (b->id == CTRL_BTN_SOFT_R) {
+    if (b->id == CTRL_BTN_SOFT_R) {
         float text_h = clamp_f(h * 0.35f, dp_px(7.8f), dp_px(9.6f));
         float bar_h  = text_h * 0.78f;
         float bar_w  = max_f(1.4f, text_h * 0.16f);
@@ -1642,14 +1566,14 @@ void touch_controls_render(int win_w, int win_h) {
     if (!touch_controls_is_enabled() || win_w <= 0 || win_h <= 0) return;
     recompute_layout(win_w, win_h);
 
+    if (!s_show_gameplay_controls && !s_btns[BTN_IDX_PROMPT].visible) return;
+
     gl_ui_begin(win_w, win_h);
 
     float opacity_mul = clamp_f((float)s_cfg.touch_opacity / 100.0f, 0.30f, 1.00f);
 
     if (!s_show_gameplay_controls) {
-        /* 1. Top-right CSideTabButton Gear tab */
-        draw_button_native(BTN_IDX_SETTINGS, win_w, min_f(opacity_mul, 0.85f));
-        /* 2. Exact 1:1 Snakes CMenuButton ("Continue" on Tutorial / "Back" on Credits) */
+        /* Exact 1:1 Snakes CMenuButton ("Continue" on Tutorial Briefing / "Back" on Credits) */
         if (s_btns[BTN_IDX_PROMPT].visible) {
             draw_button_native(BTN_IDX_PROMPT, win_w, 1.0f);
         }
@@ -1659,9 +1583,9 @@ void touch_controls_render(int win_w, int win_h) {
 
     /* 1. Gap-only Snakes #110066 horizontal rails + matching top/bottom hairlines linking top utility strip
      *    (zero double-blended overlap inside translucent buttons!) */
-    if (s_btns[BTN_IDX_SETTINGS].visible) {
-        float rail_cy = (s_btns[BTN_IDX_SETTINGS].y0 + s_btns[BTN_IDX_SETTINGS].y1) * 0.5f;
-        float bar_h   = s_btns[BTN_IDX_SETTINGS].y1 - s_btns[BTN_IDX_SETTINGS].y0;
+    if (s_btns[BTN_IDX_SOFT_L].visible && s_btns[BTN_IDX_SOFT_L].rail == RAIL_STRIP) {
+        float rail_cy = (s_btns[BTN_IDX_SOFT_L].y0 + s_btns[BTN_IDX_SOFT_L].y1) * 0.5f;
+        float bar_h   = s_btns[BTN_IDX_SOFT_L].y1 - s_btns[BTN_IDX_SOFT_L].y0;
         float rh      = max_f(1.5f, bar_h / 9.0f);
         float a_scale = 0.56f + 0.44f * opacity_mul;
         float rail_a  = clamp_f(0.91f * a_scale, 0.36f, 0.98f);
@@ -1669,11 +1593,10 @@ void touch_controls_render(int win_w, int win_h) {
         float ht      = top_strip_hairline_t(bar_h);
 
         if (s_is_portrait) {
-            int order[5];
+            int order[4];
             int count = 0;
             order[count++] = BTN_IDX_SOFT_L;
             if (s_btns[BTN_IDX_CAM].visible) order[count++] = BTN_IDX_CAM;
-            order[count++] = BTN_IDX_SETTINGS;
             if (s_btns[BTN_IDX_BRAKE].visible) order[count++] = BTN_IDX_BRAKE;
             order[count++] = BTN_IDX_SOFT_R;
 
@@ -1684,9 +1607,9 @@ void touch_controls_render(int win_w, int win_h) {
             }
             draw_rail_gap_segment(cur_x, (float)win_w, rail_cy, rh, rail_a, ht, wing_a);
         } else {
-            /* Left cluster: 0 -> Menu -> Gear [-> Cam] */
-            int l_ord[3] = { BTN_IDX_SOFT_L, BTN_IDX_SETTINGS, BTN_IDX_CAM };
-            int l_cnt = s_btns[BTN_IDX_CAM].visible ? 3 : 2;
+            /* Left cluster: 0 -> Menu [-> Cam] */
+            int l_ord[2] = { BTN_IDX_SOFT_L, BTN_IDX_CAM };
+            int l_cnt = s_btns[BTN_IDX_CAM].visible ? 2 : 1;
             float cur_x = 0.0f;
             for (int i = 0; i < l_cnt; i++) {
                 draw_rail_gap_segment(cur_x, s_btns[l_ord[i]].x0, rail_cy, rh, rail_a, ht, wing_a);

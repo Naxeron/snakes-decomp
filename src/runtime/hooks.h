@@ -32,6 +32,11 @@ typedef struct PortConfig {
     int  ctrl_turn_snap;    /* 0..100%: tighten corner spline & speed up head turn rotation */
     int  ctrl_cam_stiffness;/* 35..100%: chase camera angular follow stiffness (35=original 0x599) */
     bool ctrl_low_latency;  /* Visual-synced center turns & zero-lag 60/120 Hz camera lead */
+
+    /* Local Wi-Fi / LAN Multiplayer */
+    char mp_player_name[32];
+    char mp_direct_ip[64];
+    int  mp_port;
 } PortConfig;
 
 /* Visual & Controls preset identifiers */

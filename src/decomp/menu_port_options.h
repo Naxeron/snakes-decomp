@@ -27,11 +27,13 @@
 #define MENU_PAGE_PORT_DECK_STYLE     0x0506u
 #define MENU_PAGE_PORT_GAME_FILES     0x0507u
 #define MENU_PAGE_PORT_REMOVE_CONFIRM 0x0508u
+#define MENU_PAGE_PORT_MULTIPLAYER    0x0509u
 
-/* Port widget IDs added to stock 0x03EB / 0x040A / 0x03F0 pages */
+/* Port widget IDs added to stock 0x03EB / 0x040A / 0x03F0 / 0x0408 pages */
 #define MENU_ITEM_PORT_VISUALS        0x0201u
 #define MENU_ITEM_PORT_TOUCH          0x0202u
 #define MENU_ITEM_PORT_GAME_FILES     0x0203u
+#define MENU_ITEM_PORT_MP_SETUP       0x0204u
 #define MENU_ITEM_PORT_HD_AUDIO       0x0220u
 #define MENU_ITEM_PORT_REVERB         0x0221u
 

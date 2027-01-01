@@ -1335,6 +1335,7 @@ bool decomp_engine_on_page_enter(Cpu *cpu) {
     case MENU_PAGE_PORT_CTRL_TUNING:
     case MENU_PAGE_PORT_TOUCH:
     case MENU_PAGE_PORT_DECK_STYLE:
+    case MENU_PAGE_PORT_MULTIPLAYER:
         menu_refresh(cpu, eng);
         break;
 

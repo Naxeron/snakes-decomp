@@ -1,6 +1,7 @@
 package com.snakesdecomp.android;
 
 import android.content.Context;
+import android.os.Build;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -66,6 +67,26 @@ public final class GamePrefs {
     public String  touchLayout      = LAYOUT_DPAD;
     public boolean smartDpad        = true;
     public boolean extraButtons     = true;
+
+    // Local Wi-Fi / LAN Multiplayer settings
+    public String  mpPlayerName     = defaultDeviceName();
+    public String  mpDirectIp       = "";
+    public int     mpPort           = 26450;
+
+    public static String sanitizePlayerName(String raw) {
+        if (raw == null) return "Snakes";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length() && sb.length() < 16; i++) {
+            char c = raw.charAt(i);
+            if (c >= 32 && c < 127) sb.append(c);
+        }
+        String trimmed = sb.toString().trim();
+        return trimmed.isEmpty() ? "Snakes" : trimmed;
+    }
+
+    private static String defaultDeviceName() {
+        return sanitizePlayerName(Build.MODEL);
+    }
 
     public void applyVisualPresetVanilla() {
         hdRenderer  = false;
@@ -234,6 +255,9 @@ public final class GamePrefs {
             }
             p.smartDpad    = Boolean.parseBoolean(props.getProperty("smartDpad", "true"));
             p.extraButtons = Boolean.parseBoolean(props.getProperty("extraButtons", "true"));
+            p.mpPlayerName = sanitizePlayerName(props.getProperty("mpPlayerName", defaultDeviceName()));
+            p.mpDirectIp   = props.getProperty("mpDirectIp", "").trim();
+            p.mpPort       = parseIntClamped(props, "mpPort", 26450, 1024, 65535);
         } catch (IOException ignored) {
         }
         if (needsMigrationSave) {
@@ -277,6 +301,9 @@ public final class GamePrefs {
         props.setProperty("touchLayout", touchLayout);
         props.setProperty("smartDpad", Boolean.toString(smartDpad));
         props.setProperty("extraButtons", Boolean.toString(extraButtons));
+        props.setProperty("mpPlayerName", sanitizePlayerName(mpPlayerName));
+        props.setProperty("mpDirectIp", mpDirectIp != null ? mpDirectIp.trim() : "");
+        props.setProperty("mpPort", Integer.toString(Math.max(1024, Math.min(65535, mpPort))));
 
         File target = prefsFile(ctx);
         File tmp = new File(ctx.getFilesDir(), "snakes_prefs.properties.tmp");
@@ -351,6 +378,17 @@ public final class GamePrefs {
             args.add(Integer.toString(ctrlCamStiffness));
         }
         if (ctrlLowLatency) args.add("--ctrl-low-latency");
+
+        args.add("--mp-name");
+        args.add(sanitizePlayerName(mpPlayerName));
+        if (mpDirectIp != null && !mpDirectIp.trim().isEmpty()) {
+            args.add("--mp-host");
+            args.add(mpDirectIp.trim());
+        }
+        if (mpPort >= 1024 && mpPort <= 65535 && mpPort != 26450) {
+            args.add("--mp-port");
+            args.add(Integer.toString(mpPort));
+        }
         return args.toArray(new String[0]);
     }
 
@@ -387,6 +425,13 @@ public final class GamePrefs {
                 touchMirror, haptics);
     }
 
+    public void pushMultiplayerToNative() {
+        SnakesNative.nativeSetMultiplayerConfig(
+                sanitizePlayerName(mpPlayerName),
+                mpDirectIp != null ? mpDirectIp.trim() : "",
+                Math.max(1024, Math.min(65535, mpPort)));
+    }
+
     public void applyFromNativeArray(int[] arr) {
         if (arr == null || arr.length < 29) return;
         hdRenderer       = (arr[0] != 0);
@@ -418,6 +463,9 @@ public final class GamePrefs {
         touchOpacity     = Math.max(30, Math.min(100, arr[26]));
         touchMirror      = (arr[27] != 0);
         haptics          = (arr[28] != 0);
+        if (arr.length >= 30 && arr[29] >= 1024 && arr[29] <= 65535) {
+            mpPort = arr[29];
+        }
     }
 
     public void pushToNative() {
@@ -431,5 +479,6 @@ public final class GamePrefs {
                 ctrlTapLatch, ctrlTurnQueue, ctrlCornerGrace, ctrlSteerMode,
                 ctrlTurnSnap, ctrlCamStiffness, ctrlLowLatency);
         pushTouchToNative();
+        pushMultiplayerToNative();
     }
 }

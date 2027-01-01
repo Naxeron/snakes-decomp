@@ -2,6 +2,7 @@
 #include "symbian.h"
 #include "hooks.h"
 #include "../audio/audio_hq.h"
+#include "../net/lan_comms.h"
 
 /* ================= MEDIACLIENTAUDIOSTREAM (CMdaAudioOutputStream) ================= */
 static uint32_t s_audio_vtbl = 0;
@@ -132,10 +133,59 @@ static uint32_t make_dummy_obj(uint32_t sz) {
     return obj;
 }
 
+static uint32_t s_gc2_vtbl = 0;
+static uint32_t s_disc_vtbl = 0;
+
+static void thunk_gc2_dtor(Cpu *cpu, void *ctx) {
+    (void)ctx;
+    lan_comms_gc2_destroy();
+    if (cpu->r[1] & 1) guest_free(cpu->r[0]);
+}
+
+static void thunk_disc_dtor(Cpu *cpu, void *ctx) {
+    (void)ctx;
+    lan_comms_disc_destroy();
+    if (cpu->r[1] & 1) guest_free(cpu->r[0]);
+}
+
+static uint32_t make_gc2_obj(void) {
+    if (!s_gc2_vtbl) {
+        s_gc2_vtbl = guest_static_alloc(64);
+        uint32_t r0 = hle_register_thunk("GC2::ret0", thunk_dummy_ret0, NULL);
+        for (uint32_t o = 8; o < 60; o += 4) mem_w32(s_gc2_vtbl + o, r0);
+        mem_w32(s_gc2_vtbl + 8, hle_register_thunk("GC2::~", thunk_gc2_dtor, NULL));
+    }
+    uint32_t obj = guest_alloc_zero(64);
+    mem_w32(obj, s_gc2_vtbl);
+    return obj;
+}
+
+static uint32_t make_disc_obj(void) {
+    if (!s_disc_vtbl) {
+        s_disc_vtbl = guest_static_alloc(64);
+        uint32_t r0 = hle_register_thunk("GCXDisc::ret0", thunk_dummy_ret0, NULL);
+        for (uint32_t o = 8; o < 60; o += 4) mem_w32(s_disc_vtbl + o, r0);
+        mem_w32(s_disc_vtbl + 8, hle_register_thunk("GCXDisc::~", thunk_disc_dtor, NULL));
+    }
+    uint32_t obj = guest_alloc_zero(64);
+    mem_w32(obj, s_disc_vtbl);
+    return obj;
+}
+
+static void init_sock_addr_buf(uint32_t addr) {
+    if (!addr) return;
+    mem_w32(addr + 0, ((uint32_t)DES_BUF << 28) | 0u);
+    mem_w32(addr + 4, 32u);
+    for (uint32_t i = 0; i < 32u; i++) mem_w8(addr + 8u + i, 0u);
+}
+
 void hle_audio_net_reset(void) {
     s_audio_vtbl = 0;
     s_dummy_vtbl = 0;
-    s_pos_box = 0;
+    s_gc2_vtbl   = 0;
+    s_disc_vtbl  = 0;
+    s_pos_box    = 0;
+    lan_comms_reset_guest();
 }
 
 bool hle_audio_net(Cpu *cpu, const char *dll, int ord, const char *name) {
@@ -201,18 +251,107 @@ bool hle_audio_net(Cpu *cpu, const char *dll, int ord, const char *name) {
 
     if (strcmp(dll, "GAMECOMMS") == 0) {
         switch (ord) {
-            case 27: /* gc2_NewL */
-            case 28: /* gcx_Disc_NewL */
-                r[0] = make_dummy_obj(64);
+            case 27: { /* gc2_NewL(MGameCommsObserver& obs, TUint32 uid) */
+                uint32_t obs_va = r[0];
+                uint32_t uid    = r[1];
+                uint32_t obj    = make_gc2_obj();
+                lan_comms_gc2_create(obs_va, uid);
+                r[0] = obj;
                 return true;
-            case 2:  /* BluetoothPowerState(TBool&) -> off (0) */
-                mem_w32(r[1], 0);
+            }
+            case 28: { /* gcx_Disc_NewL(MGameCommsDiscoveryObserver& obs, TInt flags) */
+                uint32_t obs_va = r[0];
+                uint32_t obj    = make_disc_obj();
+                lan_comms_disc_create(obs_va);
+                r[0] = obj;
+                return true;
+            }
+            case 2:  /* gc2_BluetoothPowerState(self, TBool& out) */
+                if (r[1]) mem_w32(r[1], (uint32_t)lan_comms_bt_power_state());
                 r[0] = 0;
                 return true;
-            case 20: /* GetLocalDeviceName(THostName&) */
-                des16_copy_cstr(r[1], "N-Gage");
+            case 34: /* gc2_SetBluetoothPowerState(self, TBool on) */
+                lan_comms_set_bt_power_state((int32_t)r[1]);
                 r[0] = 0;
                 return true;
+            case 3:  /* gcx_Disc_Cancel(disc) */
+                lan_comms_disc_cancel();
+                r[0] = 0;
+                return true;
+            case 57: /* gcx_Disc_StartL(disc) */
+                lan_comms_disc_start();
+                r[0] = 0;
+                return true;
+            case 6:  /* gc2_ConnectState(self) */
+                r[0] = (uint32_t)lan_comms_connect_state();
+                return true;
+            case 7:  /* gc2_Connect(self) */
+                r[0] = (uint32_t)lan_comms_connect();
+                return true;
+            case 8:  /* gc2_ConnectClient(self, TUint cid) */
+                r[0] = (uint32_t)lan_comms_connect_client(r[1]);
+                return true;
+            case 9:  /* gc2_ConnectionRole(self) */
+                r[0] = (uint32_t)lan_comms_connection_role();
+                return true;
+            case 11: { /* gc2_DeclareRemoteDevice(self, const TDesC8& addr) */
+                uint32_t len  = des_len(r[1]);
+                uint32_t data = des_data_addr(r[1]);
+                r[0] = (uint32_t)lan_comms_declare_remote_device(
+                    (const uint8_t *)mem_ptr(data), len);
+                return true;
+            }
+            case 14: /* gc2_Disconnect(self) */
+                lan_comms_disconnect();
+                r[0] = 0;
+                return true;
+            case 15: /* gc2_DisconnectClient(self, TUint cid, TBool hard) */
+                lan_comms_disconnect_client(r[1], (int32_t)r[2]);
+                r[0] = 0;
+                return true;
+            case 20: { /* gc2_GetLocalDeviceName(self, TDes16& out) */
+                char buf[128];
+                lan_comms_get_local_device_name(buf, sizeof(buf));
+                des16_copy_cstr(r[1], buf);
+                r[0] = 0;
+                return true;
+            }
+            case 56: { /* gc2_SetLocalDeviceName(self, const TDesC16& name) */
+                char buf[128];
+                des16_to_cstr(r[1], buf, sizeof(buf));
+                lan_comms_set_local_device_name(buf);
+                r[0] = 0;
+                return true;
+            }
+            case 32: { /* gc2_SendData(self, const TDesC8& des) */
+                uint32_t len  = des_len(r[1]);
+                uint32_t data = des_data_addr(r[1]);
+                r[0] = (uint32_t)lan_comms_send_data((const uint8_t *)mem_ptr(data), len);
+                return true;
+            }
+            case 33: { /* gc2_SendDataTo(self, TUint cid, const TDesC8& des) */
+                uint32_t cid  = r[1];
+                uint32_t len  = des_len(r[2]);
+                uint32_t data = des_data_addr(r[2]);
+                r[0] = (uint32_t)lan_comms_send_data_to(cid, (const uint8_t *)mem_ptr(data), len);
+                return true;
+            }
+            case 36: /* gc2_SetHostAcceptMode(self, TBool accept) */
+                lan_comms_set_host_accept_mode((int32_t)r[1]);
+                r[0] = 0;
+                return true;
+            case 39: { /* gc2_StartClientL(self, TInt flags) */
+                int32_t err = lan_comms_start_client();
+                if (err != 0) hle_leave(cpu, err);
+                r[0] = 0;
+                return true;
+            }
+            case 40: { /* gc2_StartHostL(self, TInt flags) */
+                int32_t err = lan_comms_start_host();
+                if (err != 0) hle_leave(cpu, err);
+                r[0] = 0;
+                return true;
+            }
             default:
                 r[0] = 0;
                 return true;
@@ -229,18 +368,44 @@ bool hle_audio_net(Cpu *cpu, const char *dll, int ord, const char *name) {
         return true;
     }
 
-    if (strcmp(dll, "ESOCK") == 0 || strcmp(dll, "INSOCK") == 0 ||
-        strcmp(dll, "BLUETOOTH") == 0 || strcmp(dll, "BTEXTNOTIFIERS") == 0 ||
+    if (strcmp(dll, "BLUETOOTH") == 0) {
+        if (ord == 9 || ord == 13) { /* TBTSockAddr / TRfcommSockAddr ctor */
+            init_sock_addr_buf(r[0]);
+            return true; /* returns this in r[0] */
+        }
+        r[0] = 0;
+        return true;
+    }
+
+    if (strcmp(dll, "ESOCK") == 0) {
+        if (ord == 62) { /* RSocketServ::FindProtocol("L2CAP") -> KErrNone */
+            r[0] = 0;
+            return true;
+        }
+        if (ord == 87) { /* RSocket::GetOpt(opt, level, TDes8& pckg) -> 0 active BT links */
+            if (r[3] && des_maxlen(r[3]) >= 4u) {
+                mem_w32(des_data_addr(r[3]), 0u);
+                des_set_len(r[3], 4u);
+            }
+            r[0] = 0;
+            return true;
+        }
+        if (ord == 218) { /* TSockAddr::TSockAddr() */
+            init_sock_addr_buf(r[0]);
+            return true;
+        }
+        r[0] = 0;
+        return true;
+    }
+
+    if (strcmp(dll, "INSOCK") == 0 ||
+        strcmp(dll, "BTEXTNOTIFIERS") == 0 ||
         strcmp(dll, "SDPAGENT") == 0 || strcmp(dll, "SDPDATABASE") == 0 ||
         strcmp(dll, "IROBEX") == 0 || strcmp(dll, "INSTENG") == 0 ||
         strcmp(dll, "MSGS") == 0) {
         /* Offline stubs */
         if (strcmp(dll, "MSGS") == 0 && ord == 143) {
             r[0] = make_dummy_obj(64);
-            return true;
-        }
-        if (strcmp(dll, "ESOCK") == 0 && ord == 62) { /* FindProtocol -> KErrNotFound */
-            r[0] = (uint32_t)KErrNotFound;
             return true;
         }
         r[0] = 0;

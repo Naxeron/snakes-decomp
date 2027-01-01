@@ -54,7 +54,11 @@ static inline SnakeCtrlExt *snake_ext(const CSnake *s) {
 }
 
 static inline bool snake_is_human_active(const CSnake *s) {
-    return s && !s->iIsAI && !s->iPlaybackMode && !s->iGhostMode;
+    if (!s || s->iIsAI || s->iPlaybackMode || s->iGhostMode) return false;
+    /* In Multiplayer lockstep (game_mode >= 2), all peers must run the exact same
+     * original Symbian steering rules to prevent simulation desync across devices. */
+    if (s->iEngine && mem_r8(s->iEngine + 0x17ACu) >= 2u) return false;
+    return true;
 }
 
 bool snake_is_t0_pivot_armed(const CSnake *s) {

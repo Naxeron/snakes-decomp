@@ -14,6 +14,7 @@
 #include "audio/audio_hq.h"
 #include "platform/android_bridge.h"
 #include "platform/touch_controls.h"
+#include "net/lan_comms.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -628,6 +629,8 @@ int main(int argc, char **argv) {
     const char *script_arg = NULL;
     int headless_steps = 0;
     int gl_headless = 0;
+    int headless_realtime = 0;
+    const char *dump_prefix = NULL;
     int demo_keys = 0;
     int trace = 0;
     int cli_win_w = 0;
@@ -780,6 +783,17 @@ int main(int argc, char **argv) {
             explicit_app_dir = argv[++i];
         } else if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) {
             explicit_save_dir = argv[++i];
+        } else if (strcmp(argv[i], "--mp-name") == 0 && i + 1 < argc) {
+            snprintf(g_cfg.mp_player_name, sizeof(g_cfg.mp_player_name), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--mp-host") == 0 && i + 1 < argc) {
+            snprintf(g_cfg.mp_direct_ip, sizeof(g_cfg.mp_direct_ip), "%s", argv[++i]);
+        } else if (strcmp(argv[i], "--mp-port") == 0 && i + 1 < argc) {
+            int p = atoi(argv[++i]);
+            if (p >= 1024 && p <= 65535) g_cfg.mp_port = p;
+        } else if (strcmp(argv[i], "--headless-realtime") == 0) {
+            headless_realtime = 1;
+        } else if (strcmp(argv[i], "--dump-prefix") == 0 && i + 1 < argc) {
+            dump_prefix = argv[++i];
         } else if (strcmp(argv[i], "--no-ini") == 0) {
             use_ini = false;
         }
@@ -788,6 +802,9 @@ int main(int argc, char **argv) {
     audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
     s_raw_host_gain = (float)g_cfg.audio_volume / 100.0f;
     audio_hq_set_host_gain(s_raw_host_gain, 1.0f);
+    lan_comms_set_player_name(g_cfg.mp_player_name);
+    lan_comms_set_direct_ip(g_cfg.mp_direct_ip);
+    lan_comms_set_port(g_cfg.mp_port);
 
     find_app_file(app_dir, app_path, sizeof(app_path));
     APP_LOG("[BOOT] app_dir=%s save_dir=%s app_path=%s\n", app_dir, save_dir, app_path);
@@ -817,7 +834,7 @@ int main(int argc, char **argv) {
             wav_open(wav_path);
             g_rt.audio.on_pcm = wav_on_pcm;
         }
-        g_rt.use_virtual_time = true;
+        g_rt.use_virtual_time = !headless_realtime;
         g_rt.virtual_time_us = 1000000ull;
         boot_symbian_app(&cpu);
 
@@ -903,15 +920,27 @@ int main(int argc, char **argv) {
                     rt_send_key(&cpu, 165, 0xF843, 2);
                 }
             }
-            g_rt.virtual_time_us += 33333ull;
-            touch_controls_update(&cpu, cap_w, cap_h, g_rt.virtual_time_us);
-            rt_pump_actives(&cpu);
-            if (g_rt.frame_dirty && (step >= 900 ? (step % 40 == 0) : (step % 150 == 0))) {
+            if (headless_realtime) {
+                SDL_Delay(20);
+                uint64_t now_us = rt_now_us();
+                touch_controls_update(&cpu, cap_w, cap_h, now_us);
+                rt_pump_actives_at(&cpu, now_us);
+                rt_drain_ready_actives(&cpu);
+            } else {
+                g_rt.virtual_time_us += 33333ull;
+                touch_controls_update(&cpu, cap_w, cap_h, g_rt.virtual_time_us);
+                rt_pump_actives(&cpu);
+            }
+            if (g_rt.frame_dirty && (headless_realtime ? (step % 25 == 0) : (step >= 900 ? (step % 40 == 0) : (step % 150 == 0)))) {
                 char fn[256];
                 bool use_gl_dump = (gl_headless && gl_renderer_is_ready() &&
                                     ((g_cfg.hd_renderer && g_rt.gl_frame_ready) || cli_touch_overlay));
-                snprintf(fn, sizeof(fn), "analysis/%s_%04d.ppm", use_gl_dump ? "hd" : "frame", step);
+                const char *pfx = dump_prefix ? dump_prefix : (use_gl_dump ? "hd" : "frame");
+                snprintf(fn, sizeof(fn), "analysis/%s_%04d.ppm", pfx, step);
                 if (use_gl_dump) {
+                    if (headless_realtime && g_cfg.hd_renderer && interp_has_snapshot()) {
+                        interp_render_frame(&cpu, 1.0f);
+                    }
                     if (cli_touch_overlay) {
                         gl_renderer_present(cap_w, cap_h, g_rt.screen_rgba,
                                             g_cfg.hd_renderer && g_rt.gl_frame_ready);
@@ -920,7 +949,7 @@ int main(int argc, char **argv) {
                         gl_renderer_dump_ppm(fn);
                     }
                     /* Dump true 3D interpolated sub-frames at t=0.0, 0.5, 1.0 for visual inspection */
-                    if (!cli_touch_overlay && (step == 1640 || step == 1760) && interp_has_snapshot()) {
+                    if (!cli_touch_overlay && !headless_realtime && (step == 1640 || step == 1760) && interp_has_snapshot()) {
                         char sfn[256];
                         interp_render_frame(&cpu, 0.0f);
                         snprintf(sfn, sizeof(sfn), "analysis/hd_%04d_t00.ppm", step);
@@ -946,6 +975,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[HEADLESS] done! steps=%d total_frames=%llu total_pcm=%llu total_calls=%llu\n",
                 headless_steps, (unsigned long long)g_rt.frame_count,
                 (unsigned long long)g_rt.audio.total_pcm_bytes, (unsigned long long)cpu.calls);
+        lan_comms_shutdown();
         if (gl_renderer_is_ready()) gl_renderer_shutdown();
         if (hctx) SDL_GL_DestroyContext(hctx);
         if (hwin) SDL_DestroyWindow(hwin);
@@ -1472,6 +1502,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    lan_comms_shutdown();
     gamepad_shutdown();
     android_bridge_shutdown();
     if (s_audio_stream) { SDL_DestroyAudioStream(s_audio_stream); s_audio_stream = NULL; }

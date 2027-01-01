@@ -17,6 +17,7 @@
 #include "../audio/audio_hq.h"
 #include "../renderer/gl_renderer.h"
 #include "../platform/android_bridge.h"
+#include "../net/lan_comms.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -59,6 +60,9 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define VTBL_SLIDER                  0x1009C3A0u
 
 /* Original Localized String Resource IDs (apps/6r45_1/6r45_1.r01..r05) */
+#define LOC_MP_TITLE                 0x5DED8016u
+#define LOC_JOIN_GAME                0x5DED8033u
+#define LOC_HOST_GAME                0x5DED8034u
 #define LOC_OPTIONS                  0x5DED803Eu
 #define LOC_CONTROLS                 0x5DED8040u
 #define LOC_SOUND                    0x5DED8041u
@@ -74,7 +78,7 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define LOC_NO                       0x5DED81FEu
 #define LOC_BLUETOOTH                0x5DED8258u
 
-/* Port Widget IDs (0x0210..0x025F) */
+/* Port Widget IDs (0x0210..0x026F) */
 #define ITEM_VIS_PRESET              0x0210u
 #define ITEM_VIS_RENDERER            0x0211u
 #define ITEM_VIS_ASPECT              0x0212u
@@ -121,6 +125,10 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define ITEM_FILES_REMOVE_YES        0x0256u
 #define ITEM_FILES_REMOVE_NO         0x0257u
 
+#define ITEM_MP_NAME                 0x0260u
+#define ITEM_MP_DIRECT_IP            0x0261u
+#define ITEM_MP_PORT                 0x0262u
+
 /* ================= Symbian Guest EBufC String Pool ================= */
 /* Symbian TDesC16 EBufC (type 0): uint32_t len; uint16_t utf16[len+1]; */
 enum {
@@ -139,6 +147,8 @@ enum {
     STR_REMOVE_FILES,
     STR_REMOVE_TITLE,
     STR_REMOVE_SUB,
+    STR_LAN_SETUP,
+    STR_LAN_MP_TITLE,
 
     /* Dynamic Sound page selectors */
     STR_DYN_HD_AUDIO,
@@ -182,6 +192,12 @@ enum {
 
     /* Dynamic Game Files status line */
     STR_DYN_FILES_STATUS,
+
+    /* Dynamic LAN Multiplayer labels */
+    STR_DYN_MP_LOCAL_IP,
+    STR_DYN_MP_NAME,
+    STR_DYN_MP_DIRECT_IP,
+    STR_DYN_MP_PORT,
 
     STR_SLOT_COUNT
 };
@@ -311,6 +327,8 @@ static void init_static_strings(void) {
     str_slot_set(STR_REMOVE_FILES,   "Remove Files");
     str_slot_set(STR_REMOVE_TITLE,   "Remove Game Files?");
     str_slot_set(STR_REMOVE_SUB,     "Saves will be kept.");
+    str_slot_set(STR_LAN_SETUP,      "LAN Setup");
+    str_slot_set(STR_LAN_MP_TITLE,   "LAN Multiplayer");
 }
 
 /* ================= Native Widget Builders (1:1 Symbian) ================= */
@@ -580,6 +598,28 @@ static void update_all_dynamic_strings(void) {
 
     /* Game Files live status */
     update_files_status_string();
+
+    /* LAN Multiplayer dynamic labels */
+    {
+        char lip[40];
+        lan_comms_get_local_ip(lip, sizeof(lip));
+        snprintf(buf, sizeof(buf), "IP: %.36s", lip);
+        str_slot_set(STR_DYN_MP_LOCAL_IP, buf);
+
+        const char *nm = g_cfg.mp_player_name[0] ? g_cfg.mp_player_name : "Snakes";
+        snprintf(buf, sizeof(buf), "Name: %.18s", nm);
+        str_slot_set(STR_DYN_MP_NAME, buf);
+
+        if (g_cfg.mp_direct_ip[0] != '\0') {
+            snprintf(buf, sizeof(buf), "Direct: %.22s", g_cfg.mp_direct_ip);
+        } else {
+            snprintf(buf, sizeof(buf), "Direct: Auto (LAN)");
+        }
+        str_slot_set(STR_DYN_MP_DIRECT_IP, buf);
+
+        snprintf(buf, sizeof(buf), "Port: %d", g_cfg.mp_port);
+        str_slot_set(STR_DYN_MP_PORT, buf);
+    }
 }
 
 /* ================= Native Menu Page Creation ================= */
@@ -615,7 +655,7 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         if (show_mobile) {
             w[n++] = make_button(cpu, MENU_ITEM_PORT_TOUCH, 37, 130, 100, 20, str_slot_va(STR_TOUCH));
         } else {
-            w[n++] = make_button(cpu, 0xADu, 37, 130, 100, 20, get_loc_str(cpu, menu_sys, LOC_BLUETOOTH));
+            w[n++] = make_button(cpu, 0xADu, 37, 130, 100, 20, str_slot_va(STR_LAN_SETUP));
         }
         w[n++] = make_button(cpu, 0x12u, 37, 155, 100, 20, s_lang);
         if (show_mobile) {
@@ -779,6 +819,31 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         w[n++] = make_button(cpu, ITEM_FILES_REMOVE_YES, 37, 130, 100, 20, s_yes);
         add_page(cpu, menu_sys, MENU_PAGE_PORT_REMOVE_CONFIRM, 2u, w, n);
     }
+
+    /* ---- 12. Enhanced 0x0408 (Multi Player: Join / Host / LAN Setup / Back) ---- */
+    {
+        uint32_t w[5];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu, 0, 40, 176, 20, get_loc_str(cpu, menu_sys, LOC_MP_TITLE));
+        w[n++] = make_button(cpu, 21u, 27, 68, 120, 20, get_loc_str(cpu, menu_sys, LOC_JOIN_GAME));
+        w[n++] = make_button(cpu, 2u,  27, 94, 120, 20, get_loc_str(cpu, menu_sys, LOC_HOST_GAME));
+        w[n++] = make_button(cpu, MENU_ITEM_PORT_MP_SETUP, 27, 120, 120, 20, str_slot_va(STR_LAN_SETUP));
+        w[n++] = make_button(cpu, 7u,  27, 146, 120, 20, s_back);
+        add_page(cpu, menu_sys, 0x0408u, 2u, w, n);
+    }
+
+    /* ---- 13. 0x0509: LAN Multiplayer Setup (6 items, layout=2) ---- */
+    {
+        uint32_t w[6];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu, 0, 16, 176, 20, str_slot_va(STR_LAN_MP_TITLE));
+        w[n++] = make_label_colored(cpu, 0, 40, 176, 18, str_slot_va(STR_DYN_MP_LOCAL_IP), 0x0AAFu);
+        w[n++] = make_button(cpu,   ITEM_MP_NAME,      14,  66, 148, 20, str_slot_va(STR_DYN_MP_NAME));
+        w[n++] = make_button(cpu,   ITEM_MP_DIRECT_IP, 14,  92, 148, 20, str_slot_va(STR_DYN_MP_DIRECT_IP));
+        w[n++] = make_selector(cpu, ITEM_MP_PORT,      14, 118, 148, 20, str_slot_va(STR_DYN_MP_PORT));
+        w[n++] = make_button(cpu,   7u,                37, 156, 100, 20, s_back);
+        add_page(cpu, menu_sys, MENU_PAGE_PORT_MULTIPLAYER, 2u, w, n);
+    }
 }
 
 /* ================= Page Refresh ================= */
@@ -787,7 +852,7 @@ void menu_port_refresh_page(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t page
     if (!menu_port_is_enabled() || page == 0) return;
 
     if (page_id != 0x03F0u &&
-        (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_REMOVE_CONFIRM)) {
+        (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_MULTIPLAYER)) {
         return;
     }
 
@@ -861,6 +926,15 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
                              uint32_t page_id, uint32_t item_id) {
     if (!menu_port_is_enabled()) return false;
 
+    /* New LAN Setup button on Multi Player menu (0x0408) */
+    if (page_id == 0x0408u) {
+        if (item_id == MENU_ITEM_PORT_MP_SETUP) {
+            push_page_id(cpu, eng, MENU_PAGE_PORT_MULTIPLAYER);
+            return true;
+        }
+        return false;
+    }
+
     /* New items on stock Settings (0x03EB) and Pause Options (0x040A) */
     if (page_id == 0x03EBu || page_id == 0x040Au) {
         if (item_id == MENU_ITEM_PORT_VISUALS) {
@@ -873,6 +947,10 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
         }
         if (item_id == MENU_ITEM_PORT_TOUCH) {
             push_page_id(cpu, eng, MENU_PAGE_PORT_TOUCH);
+            return true;
+        }
+        if (item_id == 0xADu) { /* Desktop Settings -> LAN Setup */
+            push_page_id(cpu, eng, MENU_PAGE_PORT_MULTIPLAYER);
             return true;
         }
         if (item_id == MENU_ITEM_PORT_GAME_FILES) {
@@ -915,7 +993,7 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
         return false;
     }
 
-    if (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_REMOVE_CONFIRM) {
+    if (page_id < MENU_PAGE_PORT_VISUALS || page_id > MENU_PAGE_PORT_MULTIPLAYER) {
         return false;
     }
 
@@ -1166,6 +1244,61 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
         return true;
     }
 
+    case MENU_PAGE_PORT_MULTIPLAYER: {
+        if (item_id == ITEM_MP_NAME) {
+#ifdef __ANDROID__
+            android_bridge_request_file_action(ANDROID_FILE_ACT_EDIT_MP_NAME);
+#else
+            static const char *const k_presets[] = {
+                "Snakes", "Player 1", "Player 2", "N-Gage", "Nokia"
+            };
+            int cur = -1;
+            for (int i = 0; i < 5; i++) {
+                if (strcmp(g_cfg.mp_player_name, k_presets[i]) == 0) { cur = i; break; }
+            }
+            const char *next = k_presets[(cur + 1) % 5];
+            snprintf(g_cfg.mp_player_name, sizeof(g_cfg.mp_player_name), "%s", next);
+            lan_comms_set_player_name(g_cfg.mp_player_name);
+            if (eng != 0) mem_w8(eng + 0x9C1u, 0u);
+            persist_port_prefs(false);
+            menu_port_refresh_page(cpu, eng, page, page_id);
+#endif
+            return true;
+        }
+        if (item_id == ITEM_MP_DIRECT_IP) {
+#ifdef __ANDROID__
+            android_bridge_request_file_action(ANDROID_FILE_ACT_EDIT_MP_IP);
+#else
+            if (g_cfg.mp_direct_ip[0] != '\0') {
+                g_cfg.mp_direct_ip[0] = '\0';
+            } else {
+                snprintf(g_cfg.mp_direct_ip, sizeof(g_cfg.mp_direct_ip), "127.0.0.1");
+            }
+            lan_comms_set_direct_ip(g_cfg.mp_direct_ip);
+            persist_port_prefs(false);
+            menu_port_refresh_page(cpu, eng, page, page_id);
+#endif
+            return true;
+        }
+        if (item_id == ITEM_MP_PORT) {
+            int d = selector_delta(cpu, item);
+            if (d != 0) {
+                static const int k_ports[] = { 26450, 26451, 26452, 26453 };
+                int idx = 0;
+                for (int i = 0; i < 4; i++) {
+                    if (g_cfg.mp_port == k_ports[i]) { idx = i; break; }
+                }
+                idx = (idx + d + 4) % 4;
+                g_cfg.mp_port = k_ports[idx];
+                lan_comms_set_port(g_cfg.mp_port);
+                persist_port_prefs(false);
+                menu_port_refresh_page(cpu, eng, page, page_id);
+            }
+            return true;
+        }
+        return true;
+    }
+
     default:
         return false;
     }
@@ -1184,6 +1317,25 @@ void menu_port_poll_bridge(Cpu *cpu) {
         update_files_status_string();
         dirty = true;
     }
+    {
+        char mp_name[32], mp_ip[64];
+        int  mp_port = g_cfg.mp_port;
+        if (android_bridge_poll_mp_config(mp_name, sizeof(mp_name), mp_ip, sizeof(mp_ip), &mp_port)) {
+            if (mp_name[0]) {
+                snprintf(g_cfg.mp_player_name, sizeof(g_cfg.mp_player_name), "%s", mp_name);
+                lan_comms_set_player_name(g_cfg.mp_player_name);
+                if (s_eng_va != 0) mem_w8(s_eng_va + 0x9C1u, 0u);
+            }
+            snprintf(g_cfg.mp_direct_ip, sizeof(g_cfg.mp_direct_ip), "%s", mp_ip);
+            lan_comms_set_direct_ip(g_cfg.mp_direct_ip);
+            if (mp_port >= 1024 && mp_port <= 65535) {
+                g_cfg.mp_port = mp_port;
+                lan_comms_set_port(g_cfg.mp_port);
+            }
+            update_all_dynamic_strings();
+            dirty = true;
+        }
+    }
     if (dirty) {
         g_rt.frame_dirty = true;
     }
@@ -1192,7 +1344,7 @@ void menu_port_poll_bridge(Cpu *cpu) {
 /* ================= Gear Button / F2 Shortcut ================= */
 static bool is_settings_page_id(uint32_t id) {
     return id == 0x03EBu || id == 0x040Au || id == 0x03F0u || id == 0x03EEu ||
-           (id >= MENU_PAGE_PORT_VISUALS && id <= MENU_PAGE_PORT_REMOVE_CONFIRM);
+           (id >= MENU_PAGE_PORT_VISUALS && id <= MENU_PAGE_PORT_MULTIPLAYER);
 }
 
 void menu_port_open_settings(Cpu *cpu) {

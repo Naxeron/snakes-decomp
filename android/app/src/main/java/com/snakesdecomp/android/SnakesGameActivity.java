@@ -1,18 +1,26 @@
 package com.snakesdecomp.android;
 
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.input.InputManager;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -20,6 +28,10 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
 
@@ -47,6 +59,7 @@ public final class SnakesGameActivity extends SDLActivity
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
     private Vibrator vibrator;
+    private WifiManager.MulticastLock multicastLock;
     private boolean hasPhysicalGamepad = false;
     private boolean nativePollActive = false;
     private boolean hasAudioFocus = false;
@@ -144,6 +157,7 @@ public final class SnakesGameActivity extends SDLActivity
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
 
         pushTouchConfigToNative();
+        pushMultiplayerConfigToNative();
         pushFullScreenViewportToNative();
         pushFilesStatusToNative(GameDataManager.getCompactStatusLine(this), SnakesNative.FILES_TONE_NORMAL, false);
 
@@ -168,6 +182,39 @@ public final class SnakesGameActivity extends SDLActivity
         try {
             prefs.pushTouchToNative();
         } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void pushMultiplayerConfigToNative() {
+        if (mBrokenLibraries || prefs == null) return;
+        try {
+            prefs.pushMultiplayerToNative();
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
+    private void acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi != null) {
+                    multicastLock = wifi.createMulticastLock("SnakesLanDiscovery");
+                    multicastLock.setReferenceCounted(false);
+                }
+            }
+            if (multicastLock != null && !multicastLock.isHeld()) {
+                multicastLock.acquire();
+            }
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    private void releaseMulticastLock() {
+        try {
+            if (multicastLock != null && multicastLock.isHeld()) {
+                multicastLock.release();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -369,12 +416,126 @@ public final class SnakesGameActivity extends SDLActivity
                     });
                     break;
                 }
+                case SnakesNative.FILE_ACT_EDIT_MP_NAME: {
+                    showSnakesInputDialog(
+                            "Player Name",
+                            "Shown to other players on Wi-Fi / LAN",
+                            prefs != null ? prefs.mpPlayerName : "Snakes",
+                            "Enter player name",
+                            16,
+                            false,
+                            val -> {
+                                if (prefs == null) return;
+                                prefs.mpPlayerName = GamePrefs.sanitizePlayerName(val);
+                                prefs.save(SnakesGameActivity.this);
+                                pushMultiplayerConfigToNative();
+                            });
+                    break;
+                }
+                case SnakesNative.FILE_ACT_EDIT_MP_IP: {
+                    showSnakesInputDialog(
+                            "Direct Host IP",
+                            "Leave blank for automatic Wi-Fi discovery",
+                            prefs != null ? prefs.mpDirectIp : "",
+                            "e.g. 192.168.1.42",
+                            48,
+                            true,
+                            val -> {
+                                if (prefs == null) return;
+                                prefs.mpDirectIp = (val != null) ? val.trim() : "";
+                                prefs.save(SnakesGameActivity.this);
+                                pushMultiplayerConfigToNative();
+                            });
+                    break;
+                }
                 default:
                     break;
             }
         } catch (ActivityNotFoundException e) {
             pushFilesStatusToNative("No file picker found", SnakesNative.FILES_TONE_ERROR, false);
         }
+    }
+
+    private interface TextSubmitCallback {
+        void onSubmit(String value);
+    }
+
+    private void showSnakesInputDialog(
+            String title, String subtitle, String initialValue, String hint,
+            int maxLen, boolean allowClearAuto, TextSubmitCallback onSubmit) {
+        final float d = getResources().getDisplayMetrics().density;
+        final int pad = Math.round(18f * d);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(pad, Math.round(16f * d), pad, Math.round(12f * d));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF110066);
+        bg.setStroke(Math.max(2, Math.round(1.5f * d)), 0xFFAAAAFF);
+        bg.setCornerRadius(Math.round(8f * d));
+        root.setBackground(bg);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(0xFFAAAAFF);
+        tvTitle.setTextSize(17f);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(tvTitle);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextColor(0xFF8899CC);
+        tvSub.setTextSize(12.5f);
+        tvSub.setPadding(0, Math.round(4f * d), 0, Math.round(12f * d));
+        root.addView(tvSub);
+
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setFilters(new InputFilter[] { new InputFilter.LengthFilter(maxLen) });
+        input.setInputType(allowClearAuto
+                ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI)
+                : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+        input.setHint(hint);
+        input.setHintTextColor(0xFF666699);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(15f);
+        input.setPadding(Math.round(12f * d), Math.round(10f * d), Math.round(12f * d), Math.round(10f * d));
+        GradientDrawable editBg = new GradientDrawable();
+        editBg.setColor(0xFF080033);
+        editBg.setStroke(Math.max(1, Math.round(1.2f * d)), 0xFF666699);
+        editBg.setCornerRadius(Math.round(6f * d));
+        input.setBackground(editBg);
+        if (initialValue != null) {
+            input.setText(initialValue);
+            input.setSelection(initialValue.length());
+        }
+        root.addView(input);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        builder.setView(root);
+        builder.setPositiveButton("Save", (dlg, which) -> onSubmit.onSubmit(input.getText().toString()));
+        builder.setNegativeButton("Cancel", null);
+        if (allowClearAuto) {
+            builder.setNeutralButton("Auto (LAN)", (dlg, which) -> onSubmit.onSubmit(""));
+        }
+
+        AlertDialog dlg = builder.create();
+        dlg.setOnDismissListener(d2 -> applyImmersiveMode());
+        dlg.show();
+
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(bg);
+            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        int[] btnIds = { AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL };
+        for (int bid : btnIds) {
+            Button b = dlg.getButton(bid);
+            if (b != null) {
+                b.setTextColor(bid == AlertDialog.BUTTON_POSITIVE ? 0xFF00EE55 : 0xFFAAAAFF);
+                b.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+        }
+        input.requestFocus();
     }
 
     @Override
@@ -527,7 +688,9 @@ public final class SnakesGameActivity extends SDLActivity
         super.onResume();
         activityResumed = true;
         applyImmersiveMode();
+        acquireMulticastLock();
         pushTouchConfigToNative();
+        pushMultiplayerConfigToNative();
         refreshGamepadPresence();
         View insetTarget = (mLayout != null) ? mLayout : getWindow().getDecorView();
         if (insetTarget != null) {
@@ -540,6 +703,7 @@ public final class SnakesGameActivity extends SDLActivity
     @Override
     protected void onPause() {
         activityResumed = false;
+        releaseMulticastLock();
         abandonAudioFocus();
         stopNativePolling();
         releaseAllNativeKeys();
@@ -549,6 +713,7 @@ public final class SnakesGameActivity extends SDLActivity
     @Override
     protected void onDestroy() {
         activityResumed = false;
+        releaseMulticastLock();
         abandonAudioFocus();
         stopNativePolling();
         ioExec.shutdownNow();

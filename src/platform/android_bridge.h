@@ -60,6 +60,8 @@ typedef struct AndroidTouchConfig {
 #define ANDROID_FILE_ACT_IMPORT_PKG    3
 #define ANDROID_FILE_ACT_IMPORT_FOLDER 4
 #define ANDROID_FILE_ACT_REMOVE_FILES  5
+#define ANDROID_FILE_ACT_EDIT_MP_NAME  6
+#define ANDROID_FILE_ACT_EDIT_MP_IP    7
 
 #define ANDROID_FILES_TONE_NORMAL      0
 #define ANDROID_FILES_TONE_OK          1
@@ -92,6 +94,8 @@ void android_bridge_request_file_action(int action);
 void android_bridge_get_files_status(char *out_buf, size_t buf_sz, int *out_tone);
 bool android_bridge_poll_files_status_dirty(void);
 bool android_bridge_poll_reload_saves(void);
+bool android_bridge_poll_mp_config(char *name_out, size_t name_cap,
+                                   char *ip_out, size_t ip_cap, int *port_out);
 bool android_bridge_get_viewport(int *x, int *y, int *w, int *h);
 void android_bridge_get_safe_insets(AndroidSafeInsets *out);
 bool android_bridge_has_java_gamepad(void);
@@ -140,6 +144,11 @@ static inline void android_bridge_get_files_status(char *out_buf, size_t buf_sz,
 }
 static inline bool android_bridge_poll_files_status_dirty(void) { return false; }
 static inline bool android_bridge_poll_reload_saves(void) { return false; }
+static inline bool android_bridge_poll_mp_config(char *name_out, size_t name_cap,
+                                                 char *ip_out, size_t ip_cap, int *port_out) {
+    (void)name_out; (void)name_cap; (void)ip_out; (void)ip_cap; (void)port_out;
+    return false;
+}
 static inline bool android_bridge_get_viewport(int *x, int *y, int *w, int *h) {
     (void)x; (void)y; (void)w; (void)h;
     return false;

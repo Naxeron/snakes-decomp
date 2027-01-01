@@ -76,8 +76,8 @@ android {
         applicationId = "com.snakesdecomp.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = propVersionCode ?: 209
-        versionName = propVersionName ?: "0.2.9"
+        versionCode = propVersionCode ?: 300
+        versionName = propVersionName ?: "0.3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

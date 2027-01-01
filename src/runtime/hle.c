@@ -1,6 +1,7 @@
 #include "hle.h"
 #include "symbian.h"
 #include "iat_table.h"
+#include "../net/lan_comms.h"
 #include <SDL3/SDL.h>
 
 RuntimeState g_rt;
@@ -161,6 +162,7 @@ void rt_pump_actives_at(Cpu *cpu, uint64_t now) {
     g_rt.pump_now_us = now;
 
     rt_pump_audio_only(cpu);
+    lan_comms_poll(cpu);
 
     /* Check active objects */
     for (int i = 0; i < g_rt.num_actives; i++) {

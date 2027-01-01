@@ -54,6 +54,7 @@ set(SNAKES_SOURCES
     src/decomp/platform_stubs.c
     src/decomp/decomp_dispatch.c
     src/platform/touch_controls.c
+    src/net/lan_comms.c
 )
 
 if(ANDROID)
@@ -143,7 +144,9 @@ else()
         ZLIB::ZLIB
     )
 
-    if(NOT WIN32)
+    if(WIN32)
+        target_link_libraries(snakes_recomp PRIVATE ws2_32)
+    else()
         target_link_libraries(snakes_recomp PRIVATE m)
     endif()
 

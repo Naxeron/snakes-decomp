@@ -2,6 +2,7 @@
 #include "mem.h"
 #include "hle.h"
 #include "../renderer/gl_renderer.h"
+#include "../net/lan_comms.h"
 #include <stdio.h>
 #include <string.h>
 #include <limits.h>
@@ -46,6 +47,9 @@ void hooks_init_defaults(void) {
     g_cfg.ctrl_turn_snap    = 0;
     g_cfg.ctrl_cam_stiffness= 35;
     g_cfg.ctrl_low_latency  = false;
+    snprintf(g_cfg.mp_player_name, sizeof(g_cfg.mp_player_name), "Snakes");
+    g_cfg.mp_direct_ip[0]   = '\0';
+    g_cfg.mp_port           = LAN_COMMS_DEFAULT_PORT;
     s_pending_haptic        = HAPTIC_NONE;
     memset(s_op_counts, 0, sizeof(s_op_counts));
     memset(s_clear_counts, 0, sizeof(s_clear_counts));
@@ -237,6 +241,13 @@ bool hooks_load_ini(const char *save_dir) {
         else if (SDL_strcasecmp(k, "ctrl_turn_snap") == 0)     g_cfg.ctrl_turn_snap    = clamp_int(atoi(v), 0, 100);
         else if (SDL_strcasecmp(k, "ctrl_cam_stiffness") == 0) g_cfg.ctrl_cam_stiffness= clamp_int(atoi(v), 35, 100);
         else if (SDL_strcasecmp(k, "ctrl_low_latency") == 0)   g_cfg.ctrl_low_latency  = parse_ini_bool(v);
+        else if (SDL_strcasecmp(k, "mp_player_name") == 0 && v[0]) {
+            snprintf(g_cfg.mp_player_name, sizeof(g_cfg.mp_player_name), "%s", v);
+        } else if (SDL_strcasecmp(k, "mp_direct_ip") == 0) {
+            snprintf(g_cfg.mp_direct_ip, sizeof(g_cfg.mp_direct_ip), "%s", v);
+        } else if (SDL_strcasecmp(k, "mp_port") == 0) {
+            g_cfg.mp_port = clamp_int(atoi(v), 1024, 65535);
+        }
     }
     fclose(f);
     return true;
@@ -275,6 +286,10 @@ bool hooks_save_ini(const char *save_dir) {
     fprintf(f, "ctrl_turn_snap=%d\n", clamp_int(g_cfg.ctrl_turn_snap, 0, 100));
     fprintf(f, "ctrl_cam_stiffness=%d\n", clamp_int(g_cfg.ctrl_cam_stiffness, 35, 100));
     fprintf(f, "ctrl_low_latency=%d\n", g_cfg.ctrl_low_latency ? 1 : 0);
+    fprintf(f, "\n[multiplayer]\n");
+    fprintf(f, "mp_player_name=%s\n", g_cfg.mp_player_name[0] ? g_cfg.mp_player_name : "Snakes");
+    fprintf(f, "mp_direct_ip=%s\n", g_cfg.mp_direct_ip);
+    fprintf(f, "mp_port=%d\n", clamp_int(g_cfg.mp_port, 1024, 65535));
     fclose(f);
     return true;
 }
