@@ -106,6 +106,10 @@ static int                s_resize_h         = 0;
 static char               s_files_status[128] = "Ready";
 static int                s_files_tone        = ANDROID_FILES_TONE_NORMAL;
 static bool               s_files_status_dirty = false;
+static int                s_send_state         = ANDROID_SEND_STATE_IDLE;
+static int                s_send_pct           = 0;
+static char               s_send_status[128]   = "";
+static bool               s_send_dirty         = false;
 static bool               s_reload_saves_req   = false;
 
 /* ================= C-Side Android-Compatible Bridge API ================= */
@@ -115,6 +119,9 @@ void android_bridge_init(void) {
     s_open_options_req = false;
     s_quit_req = false;
     s_settings_paused = false;
+    s_send_state = ANDROID_SEND_STATE_IDLE;
+    s_send_pct   = 0;
+    s_send_dirty = false;
     s_reload_saves_req = false;
     s_last_reported_flags = -1;
     s_last_reported_lang  = -1;
@@ -189,13 +196,15 @@ bool android_bridge_poll_files_status_dirty(void) {
 }
 
 void android_bridge_get_send_game_status(int *out_state, int *out_pct, char *out_buf, size_t buf_sz) {
-    if (out_state) *out_state = ANDROID_SEND_STATE_IDLE;
-    if (out_pct)   *out_pct   = 0;
-    if (out_buf && buf_sz > 0) snprintf(out_buf, buf_sz, "Android Only");
+    if (out_state) *out_state = s_send_state;
+    if (out_pct)   *out_pct   = s_send_pct;
+    if (out_buf && buf_sz > 0) snprintf(out_buf, buf_sz, "%s", s_send_status);
 }
 
 bool android_bridge_poll_send_game_dirty(void) {
-    return false;
+    bool d = s_send_dirty;
+    s_send_dirty = false;
+    return d;
 }
 
 bool android_bridge_poll_reload_saves(void) {
@@ -394,6 +403,20 @@ EMSCRIPTEN_KEEPALIVE void web_set_files_status(const char *msg, int tone) {
     }
     s_files_tone = tone;
     s_files_status_dirty = true;
+}
+
+EMSCRIPTEN_KEEPALIVE void web_set_send_game_status(int state, int progress_pct, const char *msg) {
+    if (state < ANDROID_SEND_STATE_IDLE || state > ANDROID_SEND_STATE_ERROR) {
+        state = ANDROID_SEND_STATE_IDLE;
+    }
+    if (progress_pct < 0) progress_pct = 0;
+    else if (progress_pct > 100) progress_pct = 100;
+    s_send_state = state;
+    s_send_pct   = progress_pct;
+    if (msg) {
+        snprintf(s_send_status, sizeof(s_send_status), "%s", msg);
+    }
+    s_send_dirty = true;
 }
 
 EMSCRIPTEN_KEEPALIVE void web_trigger_reload_saves(void) {

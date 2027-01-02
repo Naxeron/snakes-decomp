@@ -16,6 +16,7 @@
 #include "platform/android_bridge.h"
 #include "platform/touch_controls.h"
 #include "platform/web_bridge.h"
+#include "platform/pc_send_game.h"
 #include "net/lan_comms.h"
 
 #ifdef __EMSCRIPTEN__
@@ -755,6 +756,7 @@ typedef struct AppLoopCtx {
 static AppLoopCtx s_app;
 
 static void app_loop_shutdown(AppLoopCtx *app) {
+    pc_send_game_shutdown();
     lan_comms_shutdown();
     gamepad_shutdown();
     android_bridge_shutdown();
@@ -1312,6 +1314,7 @@ int main(int argc, char **argv) {
     memset(s_trig_state, 0, sizeof(s_trig_state));
 
     android_bridge_init();
+    pc_send_game_init();
     hooks_init_defaults();
     interp_reset();
     audio_hq_reset();
@@ -1628,25 +1631,27 @@ int main(int argc, char **argv) {
             if (headless_realtime) {
                 SDL_Delay(20);
                 uint64_t now_us = rt_now_us();
+                menu_port_poll_bridge(&cpu);
                 touch_controls_update(&cpu, cap_w, cap_h, now_us);
                 rt_pump_actives_at(&cpu, now_us);
                 rt_drain_ready_actives(&cpu);
             } else {
                 g_rt.virtual_time_us += 33333ull;
+                menu_port_poll_bridge(&cpu);
                 touch_controls_update(&cpu, cap_w, cap_h, g_rt.virtual_time_us);
                 rt_pump_actives(&cpu);
             }
             if (g_rt.frame_dirty && (headless_realtime ? (step % 25 == 0) : (step >= 900 ? (step % 40 == 0) : (step % 150 == 0)))) {
                 char fn[256];
                 bool use_gl_dump = (gl_headless && gl_renderer_is_ready() &&
-                                    (g_rt.gl_frame_ready || cli_touch_overlay));
+                                    (g_rt.gl_frame_ready || cli_touch_overlay || pc_send_game_is_lan_active()));
                 const char *pfx = dump_prefix ? dump_prefix : (use_gl_dump ? "hd" : "frame");
                 snprintf(fn, sizeof(fn), "analysis/%s_%04d.ppm", pfx, step);
                 if (use_gl_dump) {
                     if (headless_realtime && interp_has_snapshot()) {
                         interp_render_frame(&cpu, 1.0f);
                     }
-                    if (cli_touch_overlay) {
+                    if (cli_touch_overlay || pc_send_game_is_lan_active()) {
                         gl_renderer_present(cap_w, cap_h, NULL, g_rt.gl_frame_ready);
                         gl_renderer_dump_window_ppm(cap_w, cap_h, fn);
                     } else {
@@ -1680,6 +1685,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[HEADLESS] done! steps=%d total_frames=%llu total_pcm=%llu total_calls=%llu\n",
                 headless_steps, (unsigned long long)g_rt.frame_count,
                 (unsigned long long)g_rt.audio.total_pcm_bytes, (unsigned long long)cpu.calls);
+        pc_send_game_shutdown();
         lan_comms_shutdown();
         if (gl_renderer_is_ready()) gl_renderer_shutdown();
         if (hctx) SDL_GL_DestroyContext(hctx);
@@ -1728,6 +1734,7 @@ int main(int argc, char **argv) {
         APP_LOG("[SDL] CreateWindow failed: %s\n", SDL_GetError());
         return 1;
     }
+    pc_send_game_set_window(win);
     SDL_GLContext glctx = create_gl_context(win, vsync);
     void *last_egl_surface = NULL;
 #ifdef __ANDROID__

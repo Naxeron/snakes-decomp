@@ -18,6 +18,7 @@
 #include "../audio/audio_hq.h"
 #include "../renderer/gl_renderer.h"
 #include "../platform/android_bridge.h"
+#include "../platform/pc_send_game.h"
 #include "../net/lan_comms.h"
 
 #include <math.h>
@@ -139,6 +140,8 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 
 #define ITEM_SEND_PROGBAR            0x0270u
 #define ITEM_SEND_SHARE              0x0271u
+#define ITEM_SEND_SAVE               0x0272u
+#define ITEM_SEND_ALT                0x0273u
 
 /* ================= Symbian Guest EBufC String Pool ================= */
 /* Symbian TDesC16 EBufC (type 0): uint32_t len; uint16_t utf16[len+1]; */
@@ -162,6 +165,7 @@ enum {
     STR_LAN_MP_TITLE,
     STR_SEND_SUB,
     STR_SEND_SHARE_APK,
+    STR_SEND_SAVE_ZIP,
     STR_LANG_RU,
 
     /* Dynamic Sound page selectors */
@@ -213,8 +217,11 @@ enum {
     STR_DYN_MP_DIRECT_IP,
     STR_DYN_MP_PORT,
 
-    /* Dynamic Send Game status label */
+    /* Dynamic Send Game labels */
+    STR_DYN_SEND_SUB,
     STR_DYN_SEND_STATUS,
+    STR_DYN_SEND_PRIMARY,
+    STR_DYN_SEND_ALT,
 
     STR_SLOT_COUNT
 };
@@ -226,8 +233,10 @@ enum {
 static uint32_t s_str_pool_va        = 0;
 static uint32_t s_eng_va             = 0;
 static uint32_t s_files_status_lbl   = 0;
+static uint32_t s_send_sub_lbl       = 0;
 static uint32_t s_send_status_lbl    = 0;
 static uint32_t s_send_progbar       = 0;
+static int      s_last_i18n_lang     = 0;
 static bool     s_force_enable       = false;
 static bool     s_cfg_changed        = false;
 static AndroidTouchConfig s_touch_cfg;
@@ -350,7 +359,9 @@ static void init_static_strings(void) {
     str_slot_set(STR_LAN_MP_TITLE,   i18n_ui("lan_mp_title"));
     str_slot_set(STR_SEND_SUB,       i18n_ui("send_sub"));
     str_slot_set(STR_SEND_SHARE_APK, i18n_ui("send_share_apk"));
+    str_slot_set(STR_SEND_SAVE_ZIP,  i18n_ui("send_pc_save_zip"));
     str_slot_set(STR_LANG_RU,        i18n_lang_name(I18N_LANG_RU));
+    s_last_i18n_lang = i18n_get_lang();
 }
 
 /* ================= Native Widget Builders (1:1 Symbian) ================= */
@@ -523,8 +534,10 @@ void menu_port_init(void) {
     s_str_pool_va      = 0;
     s_eng_va           = 0;
     s_files_status_lbl = 0;
+    s_send_sub_lbl     = 0;
     s_send_status_lbl  = 0;
     s_send_progbar     = 0;
+    s_last_i18n_lang   = 0;
     s_cfg_changed      = false;
     s_ptr_page         = 0;
     s_ptr_item         = 0;
@@ -580,11 +593,41 @@ static void update_send_game_widgets(void) {
     int state = ANDROID_SEND_STATE_IDLE;
     int pct   = 0;
     char status_buf[128];
+    status_buf[0] = '\0';
+
 #ifdef __ANDROID__
     android_bridge_get_send_game_status(&state, &pct, status_buf, sizeof(status_buf));
+#elif defined(__EMSCRIPTEN__)
+    android_bridge_get_send_game_status(&state, &pct, status_buf, sizeof(status_buf));
+    if (status_buf[0] == '\0') {
+        snprintf(status_buf, sizeof(status_buf), "%s", i18n_ui("send_web_ready"));
+    }
+    str_slot_set(STR_DYN_SEND_SUB, i18n_ui("send_web_sub"));
+    str_slot_set(STR_DYN_SEND_PRIMARY, i18n_ui("send_web_share"));
 #else
-    snprintf(status_buf, sizeof(status_buf), "%s", i18n_ui("android_only"));
+    char url_buf[96];
+    bool lan_active = false;
+    int downloads = 0;
+    url_buf[0] = '\0';
+    pc_send_game_get_status(&state, &pct, status_buf, sizeof(status_buf),
+                            url_buf, sizeof(url_buf), &lan_active, &downloads);
+    (void)downloads;
+    if (status_buf[0] == '\0') {
+        snprintf(status_buf, sizeof(status_buf), "%s", i18n_ui("send_pc_checking"));
+    }
+    if (lan_active && url_buf[0] != '\0') {
+        str_slot_set(STR_DYN_SEND_SUB, url_buf);
+        if (s_send_sub_lbl != 0) mem_w32(s_send_sub_lbl + 0x134u, 0x06FAu); /* bright emerald URL */
+        str_slot_set(STR_DYN_SEND_PRIMARY, i18n_ui("send_pc_lan_stop"));
+        str_slot_set(STR_DYN_SEND_ALT, i18n_ui("send_pc_copy_link"));
+    } else {
+        str_slot_set(STR_DYN_SEND_SUB, i18n_ui("send_pc_sub"));
+        if (s_send_sub_lbl != 0) mem_w32(s_send_sub_lbl + 0x134u, 0x0AAFu); /* Snakes periwinkle */
+        str_slot_set(STR_DYN_SEND_PRIMARY, i18n_ui("send_pc_lan_start"));
+        str_slot_set(STR_DYN_SEND_ALT, i18n_ui("send_pc_open_dir"));
+    }
 #endif
+
     str_slot_set(STR_DYN_SEND_STATUS, status_buf);
     if (s_send_status_lbl != 0) {
         uint32_t col = 0x0FFFu; /* white while preparing */
@@ -604,6 +647,9 @@ static void update_send_game_widgets(void) {
 /* ================= Dynamic Label Formatting ================= */
 static void update_all_dynamic_strings(void) {
     char buf[128];
+    if (s_last_i18n_lang != i18n_get_lang()) {
+        init_static_strings();
+    }
     android_bridge_get_touch_config(&s_touch_cfg);
 
     /* Sound extras */
@@ -934,12 +980,14 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         add_page(cpu, menu_sys, MENU_PAGE_PORT_MULTIPLAYER, 2u, w, n);
     }
 
-    /* ---- 14. 0x050A: Send Game (Standalone APK via Quick Share) ---- */
+    /* ---- 14. 0x050A: Send Game (Android APK / PC Portable ZIP + LAN / Web Assets ZIP) ---- */
     {
+#ifdef __ANDROID__
         uint32_t w[6];
         uint32_t n = 0;
         w[n++] = make_label(cpu, 0, 18, 176, 20, get_loc_str(cpu, menu_sys, LOC_SEND_GAME));
-        w[n++] = make_label_colored(cpu, 0, 44, 176, 18, str_slot_va(STR_SEND_SUB), 0x0AAFu);
+        s_send_sub_lbl = make_label_colored(cpu, 0, 44, 176, 18, str_slot_va(STR_SEND_SUB), 0x0AAFu);
+        w[n++] = s_send_sub_lbl;
         s_send_status_lbl = make_label_colored(cpu, 0, 68, 176, 20,
                                                str_slot_va(STR_DYN_SEND_STATUS), 0x0FFFu);
         w[n++] = s_send_status_lbl;
@@ -948,6 +996,37 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         w[n++] = make_button(cpu, ITEM_SEND_SHARE, 27, 140, 120, 20, str_slot_va(STR_SEND_SHARE_APK));
         w[n++] = make_button(cpu, 7u,              37, 168, 100, 20, s_back);
         add_page(cpu, menu_sys, MENU_PAGE_PORT_SEND_GAME, 2u, w, n);
+#elif defined(__EMSCRIPTEN__)
+        uint32_t w[6];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu, 0, 18, 176, 20, get_loc_str(cpu, menu_sys, LOC_SEND_GAME));
+        s_send_sub_lbl = make_label_colored(cpu, 0, 44, 176, 18, str_slot_va(STR_DYN_SEND_SUB), 0x0AAFu);
+        w[n++] = s_send_sub_lbl;
+        s_send_status_lbl = make_label_colored(cpu, 0, 68, 176, 20,
+                                               str_slot_va(STR_DYN_SEND_STATUS), 0x0FFFu);
+        w[n++] = s_send_status_lbl;
+        s_send_progbar = make_progbar(cpu, ITEM_SEND_PROGBAR, 15, 105, 0x400000u, 0x0FF0u);
+        w[n++] = s_send_progbar;
+        w[n++] = make_button(cpu, ITEM_SEND_SHARE, 18, 140, 140, 20, str_slot_va(STR_DYN_SEND_PRIMARY));
+        w[n++] = make_button(cpu, 7u,              37, 168, 100, 20, s_back);
+        add_page(cpu, menu_sys, MENU_PAGE_PORT_SEND_GAME, 2u, w, n);
+#else
+        uint32_t w[8];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu, 0, 8, 176, 18, get_loc_str(cpu, menu_sys, LOC_SEND_GAME));
+        s_send_sub_lbl = make_label_colored(cpu, 0, 28, 176, 16, str_slot_va(STR_DYN_SEND_SUB), 0x0AAFu);
+        w[n++] = s_send_sub_lbl;
+        s_send_status_lbl = make_label_colored(cpu, 0, 46, 176, 18,
+                                               str_slot_va(STR_DYN_SEND_STATUS), 0x0FFFu);
+        w[n++] = s_send_status_lbl;
+        s_send_progbar = make_progbar(cpu, ITEM_SEND_PROGBAR, 15, 70, 0x400000u, 0x0FF0u);
+        w[n++] = s_send_progbar;
+        w[n++] = make_button(cpu, ITEM_SEND_SHARE, 18, 102, 140, 18, str_slot_va(STR_DYN_SEND_PRIMARY));
+        w[n++] = make_button(cpu, ITEM_SEND_SAVE,  18, 124, 140, 18, str_slot_va(STR_SEND_SAVE_ZIP));
+        w[n++] = make_button(cpu, ITEM_SEND_ALT,   18, 146, 140, 18, str_slot_va(STR_DYN_SEND_ALT));
+        w[n++] = make_button(cpu, 7u,              37, 168, 100, 18, s_back);
+        add_page(cpu, menu_sys, MENU_PAGE_PORT_SEND_GAME, 1u, w, n);
+#endif
         update_send_game_widgets();
     }
 }
@@ -1033,21 +1112,32 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
                              uint32_t page_id, uint32_t item_id) {
     if (!menu_port_is_enabled()) return false;
 
-#ifdef __ANDROID__
-    /* Main Menu (0x03E8) -> "Send Game" (0x0F): bundle standalone APK & open Quick Share */
+    /* Main Menu (0x03E8) -> "Send Game" (0x0F): Android APK / PC Portable ZIP + LAN / Web Assets ZIP */
     if (page_id == 0x03E8u && item_id == 0x0Fu) {
         if (s_send_progbar != 0) {
             mem_w32(s_send_progbar + 0x244u, 0u);
             mem_w32(s_send_progbar + 0x248u, 0u);
             mem_w32(s_send_progbar + 0x258u, 1u);
         }
+#ifdef __ANDROID__
         str_slot_set(STR_DYN_SEND_STATUS, i18n_ui("preparing_apk"));
         if (s_send_status_lbl != 0) mem_w32(s_send_status_lbl + 0x134u, 0x0FFFu);
         push_page_id(cpu, eng, MENU_PAGE_PORT_SEND_GAME);
         android_bridge_request_file_action(ANDROID_FILE_ACT_SEND_GAME);
+#elif defined(__EMSCRIPTEN__)
+        str_slot_set(STR_DYN_SEND_STATUS, i18n_ui("send_web_packing"));
+        if (s_send_status_lbl != 0) mem_w32(s_send_status_lbl + 0x134u, 0x0FFFu);
+        push_page_id(cpu, eng, MENU_PAGE_PORT_SEND_GAME);
+        android_bridge_request_file_action(ANDROID_FILE_ACT_SEND_GAME);
+#else
+        str_slot_set(STR_DYN_SEND_STATUS, i18n_ui("send_pc_checking"));
+        if (s_send_status_lbl != 0) mem_w32(s_send_status_lbl + 0x134u, 0x0FFFu);
+        push_page_id(cpu, eng, MENU_PAGE_PORT_SEND_GAME);
+        pc_send_game_prepare();
+        update_send_game_widgets();
+#endif
         return true;
     }
-#endif
 
     /* New LAN Setup button on Multi Player menu (0x0408) */
     if (page_id == 0x0408u) {
@@ -1122,6 +1212,9 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
 
     /* Common Back / Right-Softkey handler on all port subpages */
     if (item_id == 1u || item_id == 7u) {
+        if (page_id == MENU_PAGE_PORT_SEND_GAME) {
+            pc_send_game_set_page_visible(false);
+        }
         pop_page(cpu, eng);
         return true;
     }
@@ -1423,6 +1516,7 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
     }
 
     case MENU_PAGE_PORT_SEND_GAME: {
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
         if (item_id == ITEM_SEND_SHARE) {
             int state = ANDROID_SEND_STATE_IDLE;
             android_bridge_get_send_game_status(&state, NULL, NULL, 0);
@@ -1431,6 +1525,30 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
             }
             return true;
         }
+#else
+        if (item_id == ITEM_SEND_SHARE) {
+            pc_send_game_toggle_lan();
+            update_send_game_widgets();
+            g_rt.frame_dirty = true;
+            return true;
+        }
+        if (item_id == ITEM_SEND_SAVE) {
+            pc_send_game_save_zip_dialog();
+            update_send_game_widgets();
+            g_rt.frame_dirty = true;
+            return true;
+        }
+        if (item_id == ITEM_SEND_ALT) {
+            if (pc_send_game_is_lan_active()) {
+                pc_send_game_copy_url();
+            } else {
+                pc_send_game_open_folder();
+            }
+            update_send_game_widgets();
+            g_rt.frame_dirty = true;
+            return true;
+        }
+#endif
         return true;
     }
 
@@ -1456,6 +1574,27 @@ void menu_port_poll_bridge(Cpu *cpu) {
         update_send_game_widgets();
         dirty = true;
     }
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+    {
+        bool send_visible = false;
+        if (s_eng_va != 0) {
+            uint32_t mgr = mem_r32(s_eng_va + ENG_OFF_MENU_MGR);
+            if (mgr != 0 && mem_r32(mgr + 0x14u) == 0 &&
+                (gcall1(cpu, FN_MENU_IS_ACTIVE, mgr) & 0xFFu) != 0) {
+                uint32_t top_pg = gcall1(cpu, FN_MENU_GET_TOP_PAGE, mgr);
+                if (top_pg != 0 && mem_r32(top_pg + 0x1Cu) == MENU_PAGE_PORT_SEND_GAME &&
+                    mem_r8(top_pg + 0x120u) == 0) {
+                    send_visible = true;
+                }
+            }
+        }
+        pc_send_game_set_page_visible(send_visible);
+    }
+    if (pc_send_game_poll_dirty()) {
+        update_send_game_widgets();
+        dirty = true;
+    }
+#endif
     {
         char mp_name[32], mp_ip[64];
         int  mp_port = g_cfg.mp_port;

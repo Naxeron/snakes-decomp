@@ -231,7 +231,11 @@ else()
     find_package(OpenGL REQUIRED)
     find_package(ZLIB REQUIRED)
 
-    add_executable(snakeshd ${SNAKES_SOURCES})
+    add_executable(snakeshd
+        ${SNAKES_SOURCES}
+        src/platform/qr_encode.c
+        src/platform/pc_send_game.c
+    )
 
     target_include_directories(snakeshd PRIVATE
         src
@@ -246,7 +250,7 @@ else()
     )
 
     if(WIN32)
-        target_link_libraries(snakeshd PRIVATE ws2_32)
+        target_link_libraries(snakeshd PRIVATE ws2_32 shell32)
     else()
         target_link_libraries(snakeshd PRIVATE m)
     endif()

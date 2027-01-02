@@ -12,6 +12,7 @@
 #include "../runtime/interp.h"
 #include "../platform/android_bridge.h"
 #include "../platform/touch_controls.h"
+#include "../platform/pc_send_game.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -2602,6 +2603,7 @@ void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use
 
     s_proj_l = saved_l; s_proj_r = saved_r; s_proj_t = saved_t; s_proj_b = saved_b;
     touch_controls_render(win_w, win_h);
+    pc_send_game_render_qr_overlay(win_w, win_h);
 }
 
 static bool write_fbo_ppm(GLuint read_fbo, int w, int h, const char *path) {

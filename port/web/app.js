@@ -21,6 +21,14 @@ const FILE_ACT = {
   IMPORT_PKG: 3,
   IMPORT_FOLDER: 4,
   REMOVE_FILES: 5,
+  SEND_GAME: 8,
+};
+
+const SEND_STATE = {
+  IDLE: 0,
+  WORKING: 1,
+  READY: 2,
+  ERROR: 3,
 };
 
 const HAPTIC_MS = {
@@ -56,6 +64,7 @@ const dom = {
   filesDialogStatus: document.getElementById('files-dialog-status'),
   dlgExportSaves: document.getElementById('dlg-export-saves'),
   dlgImportSaves: document.getElementById('dlg-import-saves'),
+  dlgSendGame: document.getElementById('dlg-send-game'),
   dlgImportPkg: document.getElementById('dlg-import-pkg'),
   dlgImportFolder: document.getElementById('dlg-import-folder'),
   dlgRemoveFiles: document.getElementById('dlg-remove-files'),
@@ -395,6 +404,19 @@ function pushFilesStatusToC(msg, tone = 0) {
   }
 }
 
+function pushSendGameStatusToC(state, pct, msg) {
+  if (!wasm || !wasm._web_set_send_game_status) return;
+  const text = msg || '';
+  const len = wasm.lengthBytesUTF8(text) + 1;
+  const ptr = wasm._malloc(len);
+  try {
+    wasm.stringToUTF8(text, ptr, len);
+    wasm._web_set_send_game_status(state, pct, ptr);
+  } finally {
+    wasm._free(ptr);
+  }
+}
+
 function syncCanvasViewport() {
   if (!wasm) return;
   const w = Math.max(1, Math.round(window.innerWidth));
@@ -569,6 +591,97 @@ async function handleRemoveGameFiles() {
   setTimeout(() => window.location.reload(), 400);
 }
 
+function getGameAssetEntries() {
+  if (!wasm || !wasm.FS) return [];
+  const entries = [];
+  for (const name of listDirFiles(wasm.FS, APP_DIR)) {
+    const low = name.toLowerCase();
+    if (low === 'sno.bin' || low === 'sts.bin' || low === 'snakes.ini') continue;
+    try {
+      const full = `${APP_DIR}/${name}`;
+      const st = wasm.FS.stat(full);
+      if (!wasm.FS.isFile(st.mode) || st.size <= 0) continue;
+      const data = wasm.FS.readFile(full);
+      if (data && data.length > 0) {
+        entries.push({ name: `6r45_1/${name}`, data });
+      }
+    } catch {
+      // ignore unreadable entry
+    }
+  }
+  return entries;
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function handleSendGame() {
+  pushSendGameStatusToC(SEND_STATE.WORKING, 20, 'Packing 6r45_1.zip...');
+  const entries = getGameAssetEntries();
+  if (entries.length === 0) {
+    const msg = 'No game files found';
+    pushSendGameStatusToC(SEND_STATE.ERROR, 0, msg);
+    setDialogStatus(msg, 'error');
+    showToast(msg, 'error');
+    return;
+  }
+
+  try {
+    pushSendGameStatusToC(SEND_STATE.WORKING, 65, 'Packing 6r45_1.zip...');
+    const zipBytes = buildStoreZip(entries);
+    const zipName = 'SnakesHD-6r45_1.zip';
+    const blob = new Blob([zipBytes], { type: 'application/zip' });
+    const sizeLabel =
+      zipBytes.byteLength >= 950 * 1024
+        ? `${(zipBytes.byteLength / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(zipBytes.byteLength / 1024))} KB`;
+
+    let shared = false;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File === 'function') {
+      try {
+        const shareFile = new File([blob], zipName, { type: 'application/zip' });
+        if (typeof navigator.canShare !== 'function' || navigator.canShare({ files: [shareFile] })) {
+          pushSendGameStatusToC(SEND_STATE.READY, 100, `Ready (${sizeLabel})`);
+          await navigator.share({
+            title: 'Snakes HD Game Assets',
+            text: 'Import this ZIP in Snakes HD (Web, Android, or PC).',
+            files: [shareFile],
+          });
+          shared = true;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          pushSendGameStatusToC(SEND_STATE.READY, 100, `Ready (${sizeLabel})`);
+          return;
+        }
+        // Fallback to direct download when Web Share is unavailable or declined by activation policy
+      }
+    }
+
+    if (!shared) {
+      triggerBlobDownload(blob, zipName);
+    }
+
+    const okMsg = shared ? `Shared (${sizeLabel})` : `Saved ZIP (${sizeLabel})`;
+    pushSendGameStatusToC(SEND_STATE.READY, 100, okMsg);
+    setDialogStatus(`${zipName} (${sizeLabel}) — clean assets, no saves`, 'ok');
+    showToast(`${okMsg} — ${zipName}`, 'ok');
+  } catch (err) {
+    const msg = err?.message || 'Failed to pack game ZIP';
+    pushSendGameStatusToC(SEND_STATE.ERROR, 0, msg);
+    setDialogStatus(msg, 'error');
+    showToast(msg, 'error', 3600);
+  }
+}
+
 /* ================= Web Bridge Registered Before WASM Boot ================= */
 
 window.SnakesWebBridge = {
@@ -616,6 +729,9 @@ window.SnakesWebBridge = {
         break;
       case FILE_ACT.REMOVE_FILES:
         handleRemoveGameFiles();
+        break;
+      case FILE_ACT.SEND_GAME:
+        handleSendGame();
         break;
       default:
         break;
@@ -919,6 +1035,7 @@ function wireEvents() {
   }
 
   dom.dlgExportSaves.addEventListener('click', handleExportSaves);
+  dom.dlgSendGame.addEventListener('click', handleSendGame);
   dom.dlgImportSaves.addEventListener('click', () => {
     dom.inputSaves.value = '';
     dom.inputSaves.click();
