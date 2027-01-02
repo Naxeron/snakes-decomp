@@ -292,8 +292,9 @@ static inline void emit_line2d_quad(Gpu2DVert **dst_p,
                                     float thickness, bool aa) {
     float dx = x1 - x0, dy = y1 - y0;
     float len = sqrtf(dx * dx + dy * dy);
-    bool use_aa_fx = aa && g_cfg.hd_renderer && g_cfg.hd_shaders;
-    float eff_t = use_aa_fx ? (thickness * 1.25f) : thickness;
+    bool use_neon  = aa && g_cfg.hd_renderer && g_cfg.hd_shaders;
+    bool use_crisp = !use_neon && g_cfg.hd_renderer;
+    float eff_t = use_neon ? (thickness * 1.25f) : (use_crisp ? (thickness * 1.14f) : thickness);
     float half_t = eff_t * 0.5f;
     float nx, ny;
     if (len < 1e-4f) {
@@ -303,7 +304,7 @@ static inline void emit_line2d_quad(Gpu2DVert **dst_p,
         nx = (-dy / len) * half_t;
         ny = ( dx / len) * half_t;
     }
-    float mat = use_aa_fx ? 4.0f : 0.0f;
+    float mat = use_neon ? 4.0f : (use_crisp ? 5.0f : 0.0f);
     Gpu2DVert *d = *dst_p;
     Gpu2DVert v0 = { x0 - nx, y0 - ny, r0, g0, b0, 1.0f, -1.0f, 0.0f, mat };
     Gpu2DVert v1 = { x0 + nx, y0 + ny, r0, g0, b0, 1.0f,  1.0f, 0.0f, mat };
@@ -312,6 +313,139 @@ static inline void emit_line2d_quad(Gpu2DVert **dst_p,
     d[0] = v0; d[1] = v1; d[2] = v2;
     d[3] = v0; d[4] = v2; d[5] = v3;
     *dst_p = d + 6;
+}
+
+/*
+ * Seamless miter-joined 2D polyline emitter for CVectorFont glyphs ("X1", "200",
+ * "3 2 1", "snakes"/"ngage" banners, score tallies) and 2D UI borders/wings.
+ * Compacts degenerate duplicate vertices (present in original vector_font_data.h),
+ * detects closed contours so start/end corners miter cleanly, and tags ribbon edges
+ * with fx_u = -1/+1 for exact screen-space analytical AA in FS_UI2D.
+ */
+static void emit_polyline2d_cmd(const CRenderer3D *r,
+                                const float *px, const float *py,
+                                const float *pr, const float *pg, const float *pb,
+                                int32_t count, float thickness, bool aa) {
+    if (count < 2) return;
+
+    /* Compact consecutive near-duplicate vertices */
+    float cx[64], cy[64], cr[64], cg[64], cb[64];
+    if (count > 64) {
+        /* Fallback for unusually long polylines */
+        uint32_t nsegs = (uint32_t)(count - 1);
+        uint32_t first_v = g_gpu3d.verts2d_cnt;
+        Gpu2DVert *dst = alloc_verts2d(nsegs * 6u);
+        if (!dst) return;
+        for (int32_t i = 1; i < count; i++) {
+            emit_line2d_quad(&dst, px[i - 1], py[i - 1], pr[i - 1], pg[i - 1], pb[i - 1],
+                             px[i], py[i], pr[i], pg[i], pb[i], thickness, aa);
+        }
+        Gpu2DCmd *cmd = alloc_cmd2d(r->iCurrentZOrder);
+        if (cmd) {
+            cmd->kind = GPU2D_TRIS;
+            cmd->u.tris.first_vert = first_v;
+            cmd->u.tris.num_verts  = nsegs * 6u;
+        }
+        return;
+    }
+
+    int32_t m = 0;
+    for (int32_t i = 0; i < count; i++) {
+        if (m > 0) {
+            float dx = px[i] - cx[m - 1];
+            float dy = py[i] - cy[m - 1];
+            if (dx * dx + dy * dy < 1e-6f) continue;
+        }
+        cx[m] = px[i]; cy[m] = py[i];
+        cr[m] = pr[i]; cg[m] = pg[i]; cb[m] = pb[i];
+        m++;
+    }
+    if (m < 2) return;
+
+    bool closed = false;
+    if (m >= 3) {
+        float dx = cx[m - 1] - cx[0];
+        float dy = cy[m - 1] - cy[0];
+        if (dx * dx + dy * dy < 1e-4f) {
+            closed = true;
+            m--;
+        }
+    }
+
+    bool use_neon  = aa && g_cfg.hd_renderer && g_cfg.hd_shaders;
+    bool use_crisp = !use_neon && g_cfg.hd_renderer;
+    float eff_t = use_neon ? (thickness * 1.25f) : (use_crisp ? (thickness * 1.14f) : thickness);
+    float half_t = eff_t * 0.5f;
+    float mat_fx = use_neon ? 4.0f : (use_crisp ? 5.0f : 0.0f);
+
+    float ox[64], oy[64], ix[64], iy[64];
+    for (int32_t i = 0; i < m; i++) {
+        float n0x = 0.0f, n0y = 0.0f, n1x = 0.0f, n1y = 0.0f;
+        bool has0 = false, has1 = false;
+
+        if (closed || i > 0) {
+            int32_t prev = (i == 0) ? (m - 1) : (i - 1);
+            float dx = cx[i] - cx[prev], dy = cy[i] - cy[prev];
+            float len = sqrtf(dx * dx + dy * dy);
+            if (len > 1e-4f) { n0x = -dy / len; n0y = dx / len; has0 = true; }
+        }
+        if (closed || i + 1 < m) {
+            int32_t next = (i + 1 == m) ? 0 : (i + 1);
+            float dx = cx[next] - cx[i], dy = cy[next] - cy[i];
+            float len = sqrtf(dx * dx + dy * dy);
+            if (len > 1e-4f) { n1x = -dy / len; n1y = dx / len; has1 = true; }
+        }
+
+        if (has0 && has1) {
+            float mx = n0x + n1x, my = n0y + n1y;
+            float mlen = sqrtf(mx * mx + my * my);
+            if (mlen < 1e-3f) {
+                ox[i] = cx[i] + n0x * half_t; oy[i] = cy[i] + n0y * half_t;
+                ix[i] = cx[i] - n0x * half_t; iy[i] = cy[i] - n0y * half_t;
+            } else {
+                mx /= mlen; my /= mlen;
+                float denom = mx * n0x + my * n0y;
+                float sc = (fabsf(denom) > 0.35f) ? (half_t / denom) : (half_t * 1.8f);
+                if (sc >  half_t * 2.2f) sc =  half_t * 2.2f;
+                if (sc < -half_t * 2.2f) sc = -half_t * 2.2f;
+                ox[i] = cx[i] + mx * sc; oy[i] = cy[i] + my * sc;
+                ix[i] = cx[i] - mx * sc; iy[i] = cy[i] - my * sc;
+            }
+        } else if (has0) {
+            ox[i] = cx[i] + n0x * half_t; oy[i] = cy[i] + n0y * half_t;
+            ix[i] = cx[i] - n0x * half_t; iy[i] = cy[i] - n0y * half_t;
+        } else if (has1) {
+            ox[i] = cx[i] + n1x * half_t; oy[i] = cy[i] + n1y * half_t;
+            ix[i] = cx[i] - n1x * half_t; iy[i] = cy[i] - n1y * half_t;
+        } else {
+            ox[i] = ix[i] = cx[i]; oy[i] = iy[i] = cy[i];
+        }
+    }
+
+    int32_t nsegs = closed ? m : (m - 1);
+    if (nsegs <= 0) return;
+
+    uint32_t first_v = g_gpu3d.verts2d_cnt;
+    Gpu2DVert *dst = alloc_verts2d((uint32_t)nsegs * 6u);
+    if (!dst) return;
+
+    for (int32_t i = 0; i < nsegs; i++) {
+        int32_t j = (i + 1 == m) ? 0 : (i + 1);
+        Gpu2DVert v0 = { ix[i], iy[i], cr[i], cg[i], cb[i], 1.0f, -1.0f, 0.0f, mat_fx };
+        Gpu2DVert v1 = { ox[i], oy[i], cr[i], cg[i], cb[i], 1.0f,  1.0f, 0.0f, mat_fx };
+        Gpu2DVert v2 = { ox[j], oy[j], cr[j], cg[j], cb[j], 1.0f,  1.0f, 0.0f, mat_fx };
+        Gpu2DVert v3 = { ix[j], iy[j], cr[j], cg[j], cb[j], 1.0f, -1.0f, 0.0f, mat_fx };
+        dst[0] = v0; dst[1] = v1; dst[2] = v2;
+        dst[3] = v0; dst[4] = v2; dst[5] = v3;
+        dst += 6;
+    }
+
+    Gpu2DCmd *cmd = alloc_cmd2d(r->iCurrentZOrder);
+    if (cmd) {
+        cmd->kind = GPU2D_TRIS;
+        cmd->u.tris.first_vert = first_v;
+        cmd->u.tris.num_verts  = (uint32_t)nsegs * 6u;
+    }
 }
 
 static inline bool is_backface_2d(int32_t winding, StageVec3 v0, StageVec3 v1, StageVec3 v2) {
@@ -592,6 +726,14 @@ void gpu3d_draw_primitives(const CRenderer3D *r, int32_t mode, const TVector4 *v
                     unpack_4k_f32(mat_get_color(mat, c1), &r1, &g1, &b1);
                     emit_line3d(pts[i - 1], pts[i], r0, g0, b0, r1, g1, b1, w, line_zb, fog_kind);
                 }
+            } else if (g_cfg.hd_renderer && nverts <= 64) {
+                float px[64], py[64], pr[64], pg[64], pb[64];
+                for (int32_t i = 0; i < nverts; i++) {
+                    px[i] = pts[i].x; py[i] = pts[i].y;
+                    int32_t ci = (mat->iColorMode == 1) ? i : (i >> 1);
+                    unpack_4k_f32(mat_get_color(mat, ci), &pr[i], &pg[i], &pb[i]);
+                }
+                emit_polyline2d_cmd(r, px, py, pr, pg, pb, nverts, w, aa);
             } else {
                 uint32_t nsegs = (uint32_t)(nverts - 1);
                 uint32_t first_v = g_gpu3d.verts2d_cnt;
@@ -731,6 +873,15 @@ void gpu3d_draw_primitives(const CRenderer3D *r, int32_t mode, const TVector4 *v
                                     cr[k], cg[k], cb[k], cr[nk], cg[nk], cb[nk],
                                     0.90f, line_zb, fog_kind);
                     }
+                } else if (g_cfg.hd_renderer) {
+                    float px[7], py[7], pr[7], pg[7], pb[7];
+                    for (int k = 0; k < sides; k++) {
+                        px[k] = pts[i + k].x; py[k] = pts[i + k].y;
+                        pr[k] = cr[k]; pg[k] = cg[k]; pb[k] = cb[k];
+                    }
+                    px[sides] = px[0]; py[sides] = py[0];
+                    pr[sides] = pr[0]; pg[sides] = pg[0]; pb[sides] = pb[0];
+                    emit_polyline2d_cmd(r, px, py, pr, pg, pb, sides + 1, 0.90f, true);
                 } else {
                     uint32_t first_v = g_gpu3d.verts2d_cnt;
                     Gpu2DVert *dst = alloc_verts2d((uint32_t)sides * 6u);
@@ -829,6 +980,15 @@ void gpu3d_draw_indexed(const CRenderer3D *r, int32_t mode, const TVector4 *vert
                     unpack_4k_f32(mat_get_color(mat, c1), &r1, &g1, &b1);
                     emit_line3d(pts[i0], pts[i1], r0, g0, b0, r1, g1, b1, w, line_zb, fog_kind);
                 }
+            } else if (g_cfg.hd_renderer && nindices <= 64) {
+                float px[64], py[64], pr[64], pg[64], pb[64];
+                for (int32_t i = 0; i < nindices; i++) {
+                    uint32_t vi = indices[i];
+                    px[i] = pts[vi].x; py[i] = pts[vi].y;
+                    int32_t ci = (aa || mat->iColorMode == 1) ? i : (i >> 1);
+                    unpack_4k_f32(mat_get_color(mat, ci), &pr[i], &pg[i], &pb[i]);
+                }
+                emit_polyline2d_cmd(r, px, py, pr, pg, pb, nindices, w, aa);
             } else {
                 uint32_t nsegs = (uint32_t)(nindices - 1);
                 uint32_t first_v = g_gpu3d.verts2d_cnt;

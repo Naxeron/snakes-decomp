@@ -149,6 +149,19 @@ const char *hooks_controls_preset_name(ControlsPreset preset) {
     }
 }
 
+const char *hooks_sprite_mode_name(int mode) {
+    switch (mode) {
+        case SPRITE_MODE_PIXEL:   return "Pixel";
+        case SPRITE_MODE_SMOOTH:  return "Sharp AA";
+        case SPRITE_MODE_4XBRZ:   return "4xBRZ";
+        case SPRITE_MODE_6XBRZ:   return "6xBRZ";
+        case SPRITE_MODE_BICUBIC: return "Bicubic";
+        case SPRITE_MODE_JINC:    return "Jinc";
+        case SPRITE_MODE_MMPX:    return "MMPX";
+        default:                  return "4xBRZ";
+    }
+}
+
 void hooks_push_haptic(int event_id) {
     if (event_id > s_pending_haptic) {
         s_pending_haptic = event_id;
@@ -211,12 +224,12 @@ bool hooks_load_ini(const char *save_dir) {
         else if (SDL_strcasecmp(k, "msaa_samples") == 0)       g_cfg.msaa_samples      = sanitize_msaa(atoi(v));
         else if (SDL_strcasecmp(k, "show_fps") == 0)           g_cfg.show_fps          = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "hd_sprites") == 0) {
-            g_cfg.hd_sprites = clamp_int(atoi(v), 0, 2);
-            g_cfg.smooth_sprites = (g_cfg.hd_sprites == 1);
+            g_cfg.hd_sprites = clamp_int(atoi(v), 0, SPRITE_MODE_COUNT - 1);
+            g_cfg.smooth_sprites = (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH);
             saw_hd_sprites = true;
         } else if (SDL_strcasecmp(k, "smooth_sprites") == 0) {
             g_cfg.smooth_sprites = parse_ini_bool(v);
-            if (!saw_hd_sprites && g_cfg.smooth_sprites) g_cfg.hd_sprites = 1;
+            if (!saw_hd_sprites && g_cfg.smooth_sprites) g_cfg.hd_sprites = SPRITE_MODE_SMOOTH;
         }
         else if (SDL_strcasecmp(k, "skip_intro") == 0)         g_cfg.skip_intro        = parse_ini_bool(v);
         else if (SDL_strcasecmp(k, "ctrl_tap_latch") == 0)     g_cfg.ctrl_tap_latch    = parse_ini_bool(v);
@@ -256,8 +269,8 @@ bool hooks_save_ini(const char *save_dir) {
     fprintf(f, "hd_bloom=%d\n", g_cfg.hd_bloom ? 1 : 0);
     fprintf(f, "msaa_samples=%d\n", sanitize_msaa(g_cfg.msaa_samples));
     fprintf(f, "show_fps=%d\n", g_cfg.show_fps ? 1 : 0);
-    fprintf(f, "hd_sprites=%d\n", clamp_int(g_cfg.hd_sprites, 0, 2));
-    fprintf(f, "smooth_sprites=%d\n", (g_cfg.hd_sprites == 1) ? 1 : 0);
+    fprintf(f, "hd_sprites=%d\n", clamp_int(g_cfg.hd_sprites, 0, SPRITE_MODE_COUNT - 1));
+    fprintf(f, "smooth_sprites=%d\n", (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH) ? 1 : 0);
     fprintf(f, "skip_intro=%d\n", g_cfg.skip_intro ? 1 : 0);
     fprintf(f, "\n[audio]\n");
     fprintf(f, "hq_audio=%d\n", g_cfg.hq_audio ? 1 : 0);

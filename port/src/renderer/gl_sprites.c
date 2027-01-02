@@ -98,8 +98,9 @@ static void upload_sprite(GLuint tex, const uint16_t *src, int w, int h, uint8_t
     uint32_t *upscaled = NULL;
     GLint filt = GL_NEAREST;
 
-    if (mode == 2) {
-        upscaled = xbrz_upscale_rgba(rgba, w, h, has_mask != 0, &up_w, &up_h);
+    if (mode == SPRITE_MODE_4XBRZ || mode == SPRITE_MODE_6XBRZ) {
+        int factor = (mode == SPRITE_MODE_6XBRZ) ? 6 : 4;
+        upscaled = xbrz_upscale_rgba_factor(rgba, w, h, has_mask != 0, factor, &up_w, &up_h);
         if (upscaled) {
             if (has_mask) xbrz_premultiply_rgba(upscaled, up_w, up_h);
             upload = upscaled;
@@ -107,10 +108,19 @@ static void upload_sprite(GLuint tex, const uint16_t *src, int w, int h, uint8_t
         } else {
             filt = GL_LINEAR;
         }
-    } else if (mode == 1) {
-        /* Source rgba is already premultiplied (a is 0 with rgb=0, or 255);
-         * FS_TEX2D applies screen-space Sharp Bilinear (Pixel-AA) on GL_LINEAR. */
+    } else if (mode == SPRITE_MODE_MMPX) {
+        upscaled = mmpx_upscale_rgba(rgba, w, h, has_mask != 0, &up_w, &up_h);
+        if (upscaled) {
+            /* MMPX copies exact source pixels (a is 0 with rgb=0, or 255), already premultiplied. */
+            upload = upscaled;
+        }
         filt = GL_LINEAR;
+    } else if (mode == SPRITE_MODE_SMOOTH || mode == SPRITE_MODE_BICUBIC) {
+        /* Source rgba is already premultiplied; FS_TEX2D runs Sharp-Bilinear or Catmull-Rom. */
+        filt = GL_LINEAR;
+    } else if (mode == SPRITE_MODE_JINC) {
+        /* FS_TEX2D samples premultiplied 1x texels via texelFetch (EWA Jinc2 + anti-ringing). */
+        filt = GL_NEAREST;
     }
 
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -126,9 +136,9 @@ static void upload_sprite(GLuint tex, const uint16_t *src, int w, int h, uint8_t
 GLuint gl_sprites_get_texture(uint32_t pix_addr, int w, int h, uint8_t has_mask) {
     if (!pix_addr || w <= 0 || h <= 0) return 0;
 
-    int mode = g_cfg.hd_renderer ? g_cfg.hd_sprites : 0;
+    int mode = g_cfg.hd_renderer ? g_cfg.hd_sprites : SPRITE_MODE_PIXEL;
     if (mode < 0) mode = 0;
-    if (mode > 2) mode = 2;
+    if (mode >= SPRITE_MODE_COUNT) mode = SPRITE_MODE_4XBRZ;
 
     if (s_mode != mode) {
         gl_sprites_shutdown(true);

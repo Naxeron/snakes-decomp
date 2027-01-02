@@ -292,10 +292,12 @@ static void cycle_desktop_controls_preset(void) {
 static void update_window_title(SDL_Window *win) {
     char title[384];
     const char *vis_lbl = hooks_visual_preset_name(hooks_get_visual_preset());
+    const char *spr_lbl = hooks_sprite_mode_name(g_cfg.hd_renderer ? g_cfg.hd_sprites : SPRITE_MODE_PIXEL);
     const char *aud_lbl = !g_cfg.hq_audio ? "8kHz" : (g_cfg.audio_reverb ? "44kHz+Rev" : "44kHz");
     snprintf(title, sizeof(title),
-             "Snakes HD  |  F2:Options  Visuals:%s  Ctrl(F3):%s  Audio(F7):%s  F11:Full",
+             "Snakes HD  |  F2:Options  Visuals:%s  Sprites:%s  Ctrl(F3):%s  Audio(F7):%s  F11:Full",
              vis_lbl,
+             spr_lbl,
              desktop_preset_label(),
              aud_lbl);
     SDL_SetWindowTitle(win, title);
@@ -825,14 +827,26 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--fps") == 0) {
             g_cfg.show_fps = true;
         } else if (strcmp(argv[i], "--pixel-sprites") == 0) {
-            g_cfg.hd_sprites = 0;
+            g_cfg.hd_sprites = SPRITE_MODE_PIXEL;
             g_cfg.smooth_sprites = false;
-        } else if (strcmp(argv[i], "--smooth-sprites") == 0) {
-            g_cfg.hd_sprites = 1;
+        } else if (strcmp(argv[i], "--smooth-sprites") == 0 || strcmp(argv[i], "--sharp-sprites") == 0) {
+            g_cfg.hd_sprites = SPRITE_MODE_SMOOTH;
             g_cfg.smooth_sprites = true;
-        } else if (strcmp(argv[i], "--hd-sprites") == 0) {
-            g_cfg.hd_sprites = 2;
-            g_cfg.smooth_sprites = true;
+        } else if (strcmp(argv[i], "--hd-sprites") == 0 || strcmp(argv[i], "--4xbrz-sprites") == 0) {
+            g_cfg.hd_sprites = SPRITE_MODE_4XBRZ;
+            g_cfg.smooth_sprites = false;
+        } else if (strcmp(argv[i], "--6xbrz-sprites") == 0) {
+            g_cfg.hd_sprites = SPRITE_MODE_6XBRZ;
+            g_cfg.smooth_sprites = false;
+        } else if (strcmp(argv[i], "--bicubic-sprites") == 0) {
+            g_cfg.hd_sprites = SPRITE_MODE_BICUBIC;
+            g_cfg.smooth_sprites = false;
+        } else if (strcmp(argv[i], "--jinc-sprites") == 0) {
+            g_cfg.hd_sprites = SPRITE_MODE_JINC;
+            g_cfg.smooth_sprites = false;
+        } else if (strcmp(argv[i], "--mmpx-sprites") == 0) {
+            g_cfg.hd_sprites = SPRITE_MODE_MMPX;
+            g_cfg.smooth_sprites = false;
         } else if (strcmp(argv[i], "--skip-intro") == 0) {
             g_cfg.skip_intro = true;
         } else if (strcmp(argv[i], "--ctrl-tap-latch") == 0) {
@@ -1356,8 +1370,8 @@ int main(int argc, char **argv) {
                         audio_hq_reset();
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F8 && (ev.key.mod & SDL_KMOD_SHIFT)) {
-                        g_cfg.hd_sprites = (g_cfg.hd_sprites >= 2) ? 1 : (g_cfg.hd_sprites == 1 ? 0 : 2);
-                        g_cfg.smooth_sprites = (g_cfg.hd_sprites == 1);
+                        g_cfg.hd_sprites = (g_cfg.hd_sprites + 1) % SPRITE_MODE_COUNT;
+                        g_cfg.smooth_sprites = (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH);
                         if (g_cfg.hd_sprites > 0) g_cfg.hd_renderer = true;
                         cfg_changed = true;
                     } else if (ev.key.scancode == SDL_SCANCODE_F8) {
@@ -1477,8 +1491,8 @@ int main(int argc, char **argv) {
             g_cfg.hd_bloom       = acfg.hd_bloom;
             g_cfg.msaa_samples   = (acfg.msaa_samples <= 0) ? 0 : (acfg.msaa_samples <= 2 ? 2 : 4);
             g_cfg.show_fps       = acfg.show_fps;
-            g_cfg.hd_sprites     = acfg.hd_sprites < 0 ? 0 : (acfg.hd_sprites > 2 ? 2 : acfg.hd_sprites);
-            g_cfg.smooth_sprites = (g_cfg.hd_sprites == 1);
+            g_cfg.hd_sprites     = acfg.hd_sprites < 0 ? 0 : (acfg.hd_sprites >= SPRITE_MODE_COUNT ? SPRITE_MODE_4XBRZ : acfg.hd_sprites);
+            g_cfg.smooth_sprites = (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH);
             audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
             if (need_interp_reset) interp_reset_timing();
             if (need_audio_reset)  audio_hq_reset();

@@ -19,7 +19,7 @@ typedef struct PortConfig {
     bool hd_bloom;        /* F12: dual-scale neon bloom on 3D arena/wireframes */
     int  msaa_samples;    /* Shift+F5: 0 (Off), 2 (2x), or 4 (4x) MSAA on HD FBO */
     bool show_fps;        /* F4: compact FPS & frame-time HUD overlay */
-    int  hd_sprites;      /* Shift+F8: 0=Crisp Pixel, 1=Smooth Sharp-Bilinear, 2=HD 4xBRZ */
+    int  hd_sprites;      /* Shift+F8: 0=Pixel, 1=Sharp AA, 2=4xBRZ, 3=6xBRZ, 4=Bicubic, 5=Jinc, 6=MMPX */
     bool smooth_sprites;  /* Legacy alias kept synced with hd_sprites >= 1 */
     bool skip_intro;      /* Skip ~22s boot splash logos while still running staged asset loaders */
     bool dump_dl_stats;   /* Diagnostic: log display-list opcode statistics */
@@ -53,6 +53,17 @@ typedef enum ControlsPreset {
     CTRL_PRESET_CUSTOM   = 3
 } ControlsPreset;
 
+typedef enum SpriteUpscaleMode {
+    SPRITE_MODE_PIXEL   = 0,
+    SPRITE_MODE_SMOOTH  = 1,
+    SPRITE_MODE_4XBRZ   = 2,
+    SPRITE_MODE_6XBRZ   = 3,
+    SPRITE_MODE_BICUBIC = 4,
+    SPRITE_MODE_JINC    = 5,
+    SPRITE_MODE_MMPX    = 6,
+    SPRITE_MODE_COUNT   = 7
+} SpriteUpscaleMode;
+
 /* Gameplay & touch haptic events emitted by native runtime (host-only) */
 enum {
     HAPTIC_NONE   = 0,
@@ -73,6 +84,7 @@ const char  *hooks_visual_preset_name(VisualPreset preset);
 void         hooks_apply_controls_preset(ControlsPreset preset);
 ControlsPreset hooks_get_controls_preset(void);
 const char  *hooks_controls_preset_name(ControlsPreset preset);
+const char  *hooks_sprite_mode_name(int mode);
 void         hooks_print_stats(void);
 bool         hooks_load_ini(const char *save_dir);
 bool         hooks_save_ini(const char *save_dir);

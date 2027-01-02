@@ -609,9 +609,8 @@ static void update_all_dynamic_strings(void) {
     else if (g_cfg.msaa_samples >= 2) str_slot_set(STR_DYN_MSAA, "MSAA: 2x");
     else                              str_slot_set(STR_DYN_MSAA, "MSAA: Off");
 
-    if (g_cfg.hd_sprites >= 2)      str_slot_set(STR_DYN_SPRITES, "Sprites: 4xBRZ");
-    else if (g_cfg.hd_sprites == 1) str_slot_set(STR_DYN_SPRITES, "Sprites: Smooth");
-    else                            str_slot_set(STR_DYN_SPRITES, "Sprites: Pixel");
+    snprintf(buf, sizeof(buf), "Sprites: %s", hooks_sprite_mode_name(g_cfg.hd_sprites));
+    str_slot_set(STR_DYN_SPRITES, buf);
 
     str_slot_set(STR_DYN_HD_FONT, g_cfg.hd_font  ? "HD Font: On"  : "HD Font: Off");
     str_slot_set(STR_DYN_FPS_HUD, g_cfg.show_fps ? "FPS HUD: On"  : "FPS HUD: Off");
@@ -1161,9 +1160,9 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
             break;
         }
         case ITEM_HD_SPRITES: {
-            int idx = (g_cfg.hd_sprites + d + 3) % 3;
+            int idx = (g_cfg.hd_sprites + d + SPRITE_MODE_COUNT) % SPRITE_MODE_COUNT;
             g_cfg.hd_sprites = idx;
-            g_cfg.smooth_sprites = (idx == 1);
+            g_cfg.smooth_sprites = (idx == SPRITE_MODE_SMOOTH);
             if (idx > 0) g_cfg.hd_renderer = true;
             break;
         }

@@ -279,7 +279,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
     else if (vol > 100) vol = 100;
     int spr = (int)hd_sprites;
     if (spr < 0) spr = 0;
-    else if (spr > 2) spr = 2;
+    else if (spr >= SPRITE_MODE_COUNT) spr = SPRITE_MODE_4XBRZ;
     pthread_mutex_lock(&s_lock);
     s_cfg_pending.hd_renderer  = (hd_renderer == JNI_TRUE);
     s_cfg_pending.widescreen   = (widescreen == JNI_TRUE);

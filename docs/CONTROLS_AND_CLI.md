@@ -33,7 +33,7 @@ Desktop preferences are saved automatically to `saves/snakes.ini` whenever you t
 | `F7` | Toggle 44.1 kHz 15-voice stereo DSP audio vs original 4-ch 8 kHz mono |
 | `Shift+F7` | Toggle Studio Space stereo room reverb (HQ audio mode) |
 | `F8` | Toggle FreeType HD font vs original bitmap pixel font |
-| `Shift+F8` | Cycle 2D sprite upscaling (`4xBRZ` / `Smooth` / `Pixel`) |
+| `Shift+F8` | Cycle 2D sprite upscaling (`Pixel` / `Sharp AA` / `4xBRZ` / `6xBRZ` / `Bicubic` / `Jinc` / `MMPX`) |
 | `F9` | Toggle true 3D High-FPS (`60/120/144+ Hz` VSync) vs original ~21 FPS |
 | `F10` | Toggle per-pixel GPU horizon fog & seamless toroidal arena wrapping |
 | `Shift+F10` | Toggle HD Lighting (24-bit sheen, cyber-glass tiles & depth-tapered AA lines) |
@@ -68,7 +68,7 @@ Desktop preferences are saved automatically to `saves/snakes.ini` whenever you t
 | `--no-bloom` / `--bloom` | Disable or enable dual-scale Screen-Blended 3D Neon Bloom |
 | `--msaa <0\|2\|4>` | Select MSAA sample count (`0` = off, `2` = 2x, `4` = 4x) |
 | `--fps` | Show compact FPS & frame-time HUD badge |
-| `--pixel-sprites` / `--smooth-sprites` / `--hd-sprites` | Select 2D sprite upscaling (`Pixel`, `Smooth` sharp-bilinear Pixel-AA, or `4xBRZ` default) |
+| `--pixel-sprites` / `--smooth-sprites` / `--hd-sprites` / `--6xbrz-sprites` / `--bicubic-sprites` / `--jinc-sprites` / `--mmpx-sprites` | Select 2D sprite upscaling (`Pixel`, `Sharp AA` sharp-bilinear, `4xBRZ` default, `6xBRZ`, `Bicubic` Catmull-Rom, `Jinc` EWA radial Lanczos, or `MMPX` 2× + Sharp AA) |
 | `--no-vsync` | Disable VSync |
 | `--win-w <px>` / `--win-h <px>` | Custom initial window dimensions |
 | `--touch-overlay` / `--touch-layout <0-2>` | Enable native on-screen touch controls on desktop (`0` = D-Pad, `1` = L/R Pads, `2` = Swipe/Tap) |

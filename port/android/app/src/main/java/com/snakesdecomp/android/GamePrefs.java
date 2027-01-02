@@ -28,9 +28,14 @@ public final class GamePrefs {
     public static final int STEER_4WAY_FIXED  = 1;
     public static final int STEER_4WAY_CHASE  = 2;
 
-    public static final int SPRITES_PIXEL  = 0;
-    public static final int SPRITES_SMOOTH = 1;
-    public static final int SPRITES_XBRZ   = 2;
+    public static final int SPRITES_PIXEL   = 0;
+    public static final int SPRITES_SMOOTH  = 1;
+    public static final int SPRITES_XBRZ    = 2;
+    public static final int SPRITES_6XBRZ   = 3;
+    public static final int SPRITES_BICUBIC = 4;
+    public static final int SPRITES_JINC    = 5;
+    public static final int SPRITES_MMPX    = 6;
+    public static final int SPRITES_MAX     = SPRITES_MMPX;
 
     public boolean hdRenderer    = true;
     public boolean widescreen    = true;
@@ -221,7 +226,7 @@ public final class GamePrefs {
             p.msaaSamples   = sanitizeMsaa(parseIntClamped(props, "msaaSamples", 4, 0, 4));
             p.showFps       = Boolean.parseBoolean(props.getProperty("showFps", "false"));
             if (props.containsKey("hdSprites")) {
-                p.hdSprites = parseIntClamped(props, "hdSprites", SPRITES_XBRZ, SPRITES_PIXEL, SPRITES_XBRZ);
+                p.hdSprites = parseIntClamped(props, "hdSprites", SPRITES_XBRZ, SPRITES_PIXEL, SPRITES_MAX);
             } else {
                 p.hdSprites = SPRITES_XBRZ;
             }
@@ -281,7 +286,7 @@ public final class GamePrefs {
         props.setProperty("hdBloom", Boolean.toString(hdBloom));
         props.setProperty("msaaSamples", Integer.toString(sanitizeMsaa(msaaSamples)));
         props.setProperty("showFps", Boolean.toString(showFps));
-        int spr = Math.max(SPRITES_PIXEL, Math.min(SPRITES_XBRZ, hdSprites));
+        int spr = Math.max(SPRITES_PIXEL, Math.min(SPRITES_MAX, hdSprites));
         props.setProperty("hdSprites", Integer.toString(spr));
         props.setProperty("smoothSprites", Boolean.toString(spr > SPRITES_PIXEL));
         props.setProperty("skipIntro", Boolean.toString(skipIntro));
@@ -354,9 +359,13 @@ public final class GamePrefs {
             args.add(Integer.toString(msaa));
         }
         if (showFps)       args.add("--fps");
-        if (hdSprites == SPRITES_PIXEL)       args.add("--pixel-sprites");
-        else if (hdSprites == SPRITES_SMOOTH) args.add("--smooth-sprites");
-        else                                  args.add("--hd-sprites");
+        if (hdSprites == SPRITES_PIXEL)        args.add("--pixel-sprites");
+        else if (hdSprites == SPRITES_SMOOTH)  args.add("--smooth-sprites");
+        else if (hdSprites == SPRITES_6XBRZ)   args.add("--6xbrz-sprites");
+        else if (hdSprites == SPRITES_BICUBIC) args.add("--bicubic-sprites");
+        else if (hdSprites == SPRITES_JINC)    args.add("--jinc-sprites");
+        else if (hdSprites == SPRITES_MMPX)    args.add("--mmpx-sprites");
+        else                                   args.add("--hd-sprites");
         if (skipIntro)     args.add("--skip-intro");
 
         if (ctrlTapLatch)  args.add("--ctrl-tap-latch");
@@ -446,7 +455,7 @@ public final class GamePrefs {
         hdBloom          = (arr[9] != 0);
         msaaSamples      = sanitizeMsaa(arr[10]);
         showFps          = (arr[11] != 0);
-        hdSprites        = Math.max(SPRITES_PIXEL, Math.min(SPRITES_XBRZ, arr[12]));
+        hdSprites        = Math.max(SPRITES_PIXEL, Math.min(SPRITES_MAX, arr[12]));
         skipIntro        = (arr[13] != 0);
         ctrlTapLatch     = (arr[14] != 0);
         ctrlTurnQueue    = (arr[15] != 0);
@@ -474,7 +483,7 @@ public final class GamePrefs {
                 Math.max(0, Math.min(100, audioVolume)),
                 hdFont, highFps, hdFog, hdShaders,
                 hdBloom, sanitizeMsaa(msaaSamples), showFps,
-                Math.max(SPRITES_PIXEL, Math.min(SPRITES_XBRZ, hdSprites)));
+                Math.max(SPRITES_PIXEL, Math.min(SPRITES_MAX, hdSprites)));
         SnakesNative.nativeSetControls(
                 ctrlTapLatch, ctrlTurnQueue, ctrlCornerGrace, ctrlSteerMode,
                 ctrlTurnSnap, ctrlCamStiffness, ctrlLowLatency);
