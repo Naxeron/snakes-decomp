@@ -4,9 +4,9 @@
 
 No copyrighted game files are bundled in this repository, CI artifacts, or releases. Provide your own copy of **Snakes** placed in `apps/6r45_1/` at the repository root (or passed via `--app-dir <dir>`):
 
-- **Nokia N-Gage (`6r45_1`)**: `6r45-zz01.pak`..`6r45-zz05.pak`, `6r45_1.r01`..`.r05` (`6r45_1.app` is required for `decomp/`, optional for `port/`).
+- **Nokia N-Gage (`6r45_1`)**: `6r45-zz01.pak`..`6r45-zz05.pak` (`6r45_1.app` and `6r45_1.r01`..`.r05` are required for `decomp/`, optional for `port/` since all 6 locales are embedded from `port/lang/*.json`).
 - **Symbian S60 2nd Edition** (e.g. Nokia N70): extracted game assets (`port/` only).
-- **Symbian S60 3rd Edition**: extracted `.sis`/`.sisx` assets (`6r45-zz01.pakc`..`6r45-zz05.pakc`, `6r45_1b.r01`..`.r05`) (`port/` only).
+- **Symbian S60 3rd Edition**: extracted `.sis`/`.sisx` assets (`6r45-zz01.pakc`..`6r45-zz05.pakc`; `6r45_1b.r01`..`.r05` optional) (`port/` only).
 
 ---
 

@@ -9,6 +9,7 @@
 #include "sprite_loc.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/i18n.h"
 #include "../runtime/interp.h"
 #include "../renderer/gl_renderer.h"
 #include <math.h>
@@ -429,7 +430,10 @@ bool decomp_engine_load_settings_l(Cpu *cpu) {
     stream_read_block(cpu, stream_va, eng_va + 0x190Cu, 0x60u);
     stream_read_block(cpu, stream_va, eng_va + 0x196Cu, 0x24u);
 
-    mem_w32(eng_va + ENG_OFF_LANG_ID, mem_r32(eng_va + 0x80u));
+    uint32_t saved_lang = mem_r32(eng_va + 0x80u);
+    if (saved_lang > (uint32_t)I18N_LANG_COUNT) saved_lang = 1u;
+    if (i18n_get_cli_lang() > 0) saved_lang = (uint32_t)i18n_get_cli_lang();
+    mem_w32(eng_va + ENG_OFF_LANG_ID, saved_lang);
     mem_w8(eng_va + 0x09C1u, mem_r8(eng_va + 0x84u));
     call_guest_fn(cpu, 0x10092F0Cu, eng_va + 0x09C4u, eng_va + 0x0088u, 0, 0);
 

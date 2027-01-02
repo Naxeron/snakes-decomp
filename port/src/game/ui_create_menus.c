@@ -304,7 +304,7 @@ static void build_menu_pages(Cpu *cpu, uint32_t self,
     for (size_t i = 0; i < npages; i++) {
         const PageDesc *p = &pages[i];
         if (menu_port_is_enabled() &&
-            (p->id == 0x03EBu || p->id == 0x040Au || p->id == 0x03F0u || p->id == 0x0408u)) {
+            (p->id == 0x03EBu || p->id == 0x040Au || p->id == 0x03EFu || p->id == 0x03F0u || p->id == 0x0408u)) {
             continue;
         }
         uint32_t arr = gcall1(cpu, IMP_VEC_NEW_L, p->arr_bytes);

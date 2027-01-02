@@ -1,5 +1,6 @@
 #include "hle.h"
 #include "hooks.h"
+#include "i18n.h"
 #include "interp.h"
 #include "symbian.h"
 #include <math.h>
@@ -1218,9 +1219,17 @@ bool hle_euser(Cpu *cpu, int ord, const char *name) {
         case 1137: /* User::TickCount() -> 64 Hz ticks on Symbian/N-Gage! */
             r[0] = (uint32_t)((rt_now_us() * 64ull) / 1000000ull);
             return true;
-        case 625: /* User::Language() -> ELangEnglish = 1 */
-            r[0] = 1;
+        case 625: { /* User::Language() */
+            int cli_lang = i18n_get_cli_lang();
+            if (cli_lang > 0) {
+                r[0] = (uint32_t)i18n_lang_to_symbian(cli_lang);
+            } else if (g_rt.use_virtual_time) {
+                r[0] = 1u; /* deterministic English for headless tests */
+            } else {
+                r[0] = (uint32_t)i18n_lang_to_symbian(i18n_detect_system_lang());
+            }
             return true;
+        }
         case 933: /* User::ResetInactivityTime() */
             return true;
         case 535: /* User::InactivityTime() -> returns TTimeIntervalSeconds (4 bytes) */

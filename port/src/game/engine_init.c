@@ -12,6 +12,7 @@
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
+#include "../runtime/i18n.h"
 
 #include <string.h>
 
@@ -347,6 +348,10 @@ bool decomp_engine_init_loc(Cpu *cpu) {
     cpu->r[13] = sp;
 
     uint32_t lang = mem_r32(eng_va + ENG_OFF_LANG_ID);
+    if (i18n_get_cli_lang() > 0) {
+        lang = (uint32_t)i18n_get_cli_lang();
+        mem_w32(eng_va + ENG_OFF_LANG_ID, lang);
+    }
 
     uint32_t coe = call_guest_fn(cpu, 0x1009250Cu, 0, 0, 0, 0);       /* CCoeEnv::Static() */
     uint32_t doc = mem_r32(coe + 0x18u);
@@ -357,7 +362,7 @@ bool decomp_engine_init_loc(Cpu *cpu) {
 
     uint32_t use_lang = (lang == 0)
         ? call_guest_fn(cpu, 0x1009327Cu, 0, 0, 0, 0) /* User::Language() */
-        : lang;
+        : (uint32_t)i18n_lang_to_symbian((int)lang);
 
     /* Pass TFileName by value (first 4 words in r0..r3, rest on stack) + lang at [sp+0x1F8] */
     mem_w32(sp + 0x1F8u, use_lang);
@@ -1036,6 +1041,8 @@ bool decomp_engine_dtor(Cpu *cpu) {
     delete_field_ptr(cpu, eng_va, ENG_OFF_EVOLVER_FULL);
     delete_field_ptr(cpu, eng_va, ENG_OFF_LIFE_SPRITE);
     delete_field_ptr(cpu, eng_va, ENG_OFF_LIFE_SPRITE_COPY);
+
+    engine_free_synth_banners(cpu);
 
     static const uint32_t kTutOffs[5] = {
         ENG_OFF_TUT_SPRITES_EN, ENG_OFF_TUT_SPRITES_FR, ENG_OFF_TUT_SPRITES_DE,

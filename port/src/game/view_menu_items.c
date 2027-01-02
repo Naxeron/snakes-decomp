@@ -430,9 +430,10 @@ bool decomp_engine_on_refresh_page(Cpu *cpu) {
         if (found != 0) {
             uint32_t w51 = gcall2(cpu, FN_PAGE_FIND_ITEM, page, 0x51);
             uint32_t lang = mem_r32(eng + ENG_OFF_LANG_ID);
+            uint32_t lslot = (lang >= 1u && lang <= 5u) ? lang : 0u;
             uint32_t arena = mem_r32(eng + ENG_OFF_ARENA);
             mem_w32(w51 + 0x12Cu, 0);
-            mem_w32(w51 + 0x130u, arena + (lang << 8) + 0xF3F8u);
+            mem_w32(w51 + 0x130u, arena + (lslot << 8) + 0xF3F8u);
             mem_w32(eng + 0x1D08u, mem_r32(eng + 0x1D10u));
             mem_w32(eng + 0x1D0Cu, mem_r32(eng + 0x1D14u));
             uint32_t idx = mem_r32(eng + 0x1D84u);
@@ -501,7 +502,8 @@ bool decomp_engine_on_refresh_page(Cpu *cpu) {
         uint32_t w51 = gcall2(cpu, FN_PAGE_FIND_ITEM, page, 0x51);
         if (mem_r8(mem_r32(eng + ENG_OFF_ARENA) + 0xF3E7u) != 0) {
             uint32_t lang = mem_r32(eng + ENG_OFF_LANG_ID);
-            gcall2(cpu, FN_TEXT_SET_WSTR, w51, mem_r32(eng + ENG_OFF_ARENA) + (lang << 8) + 0xF3F8u);
+            uint32_t lslot = (lang >= 1u && lang <= 5u) ? lang : 0u;
+            gcall2(cpu, FN_TEXT_SET_WSTR, w51, mem_r32(eng + ENG_OFF_ARENA) + (lslot << 8) + 0xF3F8u);
         } else {
             set_widget_loc_text(cpu, w51, loc, 0x5DED81F9u);
         }

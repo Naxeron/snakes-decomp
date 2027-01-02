@@ -59,6 +59,7 @@ void gl_text_init(void) {
         "/Library/Fonts/Arial.ttf",
 #endif
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -84,6 +85,7 @@ void gl_text_init(void) {
         "/Library/Fonts/Arial Bold.ttf",
 #endif
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -92,11 +94,34 @@ void gl_text_init(void) {
     };
 
     const char *reg = NULL, *bold = NULL;
-    for (int i = 0; reg_paths[i]; i++) {
-        if (FT_New_Face(s_ft_lib, reg_paths[i], 0, &s_ft_faces[0]) == 0) { reg = reg_paths[i]; break; }
+    /* Prefer fonts that include Cyrillic coverage (U+0410 'А'), falling back to any loadable face */
+    for (int pass = 0; pass < 2 && !s_ft_faces[0]; pass++) {
+        for (int i = 0; reg_paths[i]; i++) {
+            FT_Face f = NULL;
+            if (FT_New_Face(s_ft_lib, reg_paths[i], 0, &f) == 0) {
+                if (pass == 0 && FT_Get_Char_Index(f, 0x0410) == 0) {
+                    FT_Done_Face(f);
+                    continue;
+                }
+                s_ft_faces[0] = f;
+                reg = reg_paths[i];
+                break;
+            }
+        }
     }
-    for (int i = 0; bold_paths[i]; i++) {
-        if (FT_New_Face(s_ft_lib, bold_paths[i], 0, &s_ft_faces[1]) == 0) { bold = bold_paths[i]; break; }
+    for (int pass = 0; pass < 2 && !s_ft_faces[1]; pass++) {
+        for (int i = 0; bold_paths[i]; i++) {
+            FT_Face f = NULL;
+            if (FT_New_Face(s_ft_lib, bold_paths[i], 0, &f) == 0) {
+                if (pass == 0 && FT_Get_Char_Index(f, 0x0410) == 0) {
+                    FT_Done_Face(f);
+                    continue;
+                }
+                s_ft_faces[1] = f;
+                bold = bold_paths[i];
+                break;
+            }
+        }
     }
     if (bold)     FT_New_Face(s_ft_lib, bold, 0, &s_ft_faces[2]);
     else if (reg) FT_New_Face(s_ft_lib, reg,  0, &s_ft_faces[2]);

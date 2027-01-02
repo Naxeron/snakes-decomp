@@ -17,6 +17,7 @@
 #include "../renderer/gl_renderer.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
+#include "../runtime/i18n.h"
 
 #include <math.h>
 #include <string.h>
@@ -505,6 +506,15 @@ static void recompute_layout(int w, int h) {
 
     if (!touch_controls_is_enabled()) return;
 
+    /* Keep on-screen button labels synced with active in-game language */
+    s_btns[BTN_IDX_BOOST].label  = i18n_touch("boost");
+    s_btns[BTN_IDX_OK].label     = i18n_touch("ok");
+    s_btns[BTN_IDX_ACT].label    = i18n_touch("item");
+    s_btns[BTN_IDX_SHARP].label  = i18n_touch("hex");
+    s_btns[BTN_IDX_CAM].label    = i18n_touch("cam");
+    s_btns[BTN_IDX_BRAKE].label  = i18n_touch("brake");
+    s_btns[BTN_IDX_SOFT_R].label = i18n_touch("pause");
+
     float fw = (float)w;
     float fh = (float)h;
     float scale = clamp_f((float)s_cfg.touch_scale / 100.0f, 0.80f, 1.25f);
@@ -524,7 +534,7 @@ static void recompute_layout(int w, int h) {
             float py1   = bottom_edge - dp_px(s_is_portrait ? 18.0f : 4.0f);
             s_btns[BTN_IDX_PROMPT].visible = true;
             s_btns[BTN_IDX_PROMPT].rail    = RAIL_BOTH;
-            s_btns[BTN_IDX_PROMPT].label   = s_prompt_continue ? "Continue" : "Back";
+            s_btns[BTN_IDX_PROMPT].label   = s_prompt_continue ? i18n_touch("continue") : i18n_touch("back");
             s_btns[BTN_IDX_PROMPT].scan    = s_prompt_continue ? SCAN_SELECT : SCAN_SOFT_R;
             s_btns[BTN_IDX_PROMPT].key     = s_prompt_continue ? KEY_SELECT  : KEY_SOFT_R;
             s_btns[BTN_IDX_PROMPT].x0      = mid_x - btn_w * 0.5f;

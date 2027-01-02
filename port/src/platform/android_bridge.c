@@ -2,6 +2,7 @@
 
 #include "android_bridge.h"
 #include "../runtime/hooks.h"
+#include "../runtime/i18n.h"
 #include <jni.h>
 #include <pthread.h>
 #include <string.h>
@@ -26,12 +27,12 @@ static AndroidTouchConfig s_touch_cfg = {
 
 static bool s_open_options_req = false;
 static int  s_file_action_req = ANDROID_FILE_ACT_NONE;
-static char s_files_status[64] = "Game Files Ready";
+static char s_files_status[128] = "Game Files Ready";
 static int  s_files_status_tone = ANDROID_FILES_TONE_NORMAL;
 static bool s_files_status_dirty = false;
 static int  s_send_state = ANDROID_SEND_STATE_IDLE;
 static int  s_send_pct   = 0;
-static char s_send_status[64] = "Preparing APK...";
+static char s_send_status[128] = "Preparing APK...";
 static bool s_send_dirty = false;
 static bool s_reload_saves_req = false;
 static bool s_saved_prefs_dirty = false;
@@ -737,6 +738,14 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetJavaGamepadPresent(
     pthread_mutex_lock(&s_lock);
     s_java_gamepad_present = (present == JNI_TRUE);
     pthread_mutex_unlock(&s_lock);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_snakesdecomp_android_SnakesNative_nativeGetLangCode(
+        JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    const char *code = i18n_lang_code(i18n_get_lang());
+    return (*env)->NewStringUTF(env, code ? code : "en");
 }
 
 #endif /* __ANDROID__ */

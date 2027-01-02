@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Snakes HD</string>
+    <string name="subtitle">Portage Android natif de Nokia N-Gage (6R45_1)</string>
+
+    <string name="launcher_btn_import_pkg">Importer .ZIP / .SIS / .SISX</string>
+    <string name="launcher_btn_import_folder">Importer dossier de jeu</string>
+    <string name="launcher_btn_export_saves">Exporter les sauvegardes</string>
+    <string name="launcher_prompt_import">Importez vos fichiers de jeu N-Gage ou Symbian S60</string>
+    <string name="launcher_note_saves_kept">Sauvegardes conservées (%1$d fichier(s))</string>
+    <string name="launcher_note_supported">Compatible N-Gage .ZIP et Symbian S60 .SIS / .SISX</string>
+    <string name="launcher_busy_import_pkg">Importation des fichiers Snakes…</string>
+    <string name="launcher_busy_import_folder">Importation du dossier Snakes…</string>
+    <string name="launcher_busy_export_saves">Exportation des sauvegardes…</string>
+    <string name="launcher_ready_launching">Prêt ! Lancement de Snakes…</string>
+
+    <string name="dialog_mp_name_title">Nom du joueur</string>
+    <string name="dialog_mp_name_sub">Affiché aux autres joueurs en Wi-Fi / LAN</string>
+    <string name="dialog_mp_name_hint">Entrez le nom du joueur</string>
+    <string name="dialog_mp_ip_title">IP directe de l\'hôte</string>
+    <string name="dialog_mp_ip_sub">Laissez vide pour la découverte Wi-Fi auto</string>
+    <string name="dialog_mp_ip_hint">ex. 192.168.1.42</string>
+    <string name="dialog_btn_save">Enregistrer</string>
+    <string name="dialog_btn_cancel">Annuler</string>
+    <string name="dialog_btn_auto_lan">Auto (LAN)</string>
+
+    <string name="files_no_saves_yet">Aucune sauvegarde</string>
+    <string name="files_removing">Suppression des fichiers…</string>
+    <string name="files_no_picker">Sélecteur de fichiers introuvable</string>
+    <string name="files_exporting_saves">Exportation…</string>
+    <string name="files_exported_one">1 sauvegarde exportée !</string>
+    <string name="files_exported_many">%1$d sauvegardes exportées !</string>
+    <string name="files_export_failed">Échec de l\'export</string>
+    <string name="files_restoring_saves">Restauration…</string>
+    <string name="files_restored_one">1 sauvegarde restaurée !</string>
+    <string name="files_restored_many">%1$d sauvegardes restaurées !</string>
+    <string name="files_no_saves_in_zip">Aucune sauvegarde dans le ZIP</string>
+    <string name="files_importing">Importation…</string>
+    <string name="files_reloading">Rechargement…</string>
+    <string name="files_invalid">Fichiers Snakes invalides</string>
+
+    <string name="send_checking">Vérification des fichiers…</string>
+    <string name="send_failed_build">Échec de création de l\'APK</string>
+    <string name="send_chooser_title">Envoyer Snakes HD (Quick Share)</string>
+    <string name="send_share_unavailable">Partage indisponible</string>
+
+    <string name="gdm_no_files_summary">Aucun fichier de jeu importé.\nImportez une archive Snakes .ZIP, un installeur Symbian .SIS / .SISX (N-Gage, S60 2nd / N70 ou S60 3rd) ou un dossier extrait.</string>
+    <string name="gdm_no_files_short">Aucun fichier importé</string>
+    <string name="gdm_ready_summary">%1$s (%2$d fichiers prêts)</string>
+    <string name="gdm_ready_short">%1$s  •  Prêt</string>
+    <string name="gdm_missing_prefix">Fichiers requis manquants : %1$s</string>
+    <string name="gdm_incomplete_short">Fichiers de jeu incomplets</string>
+    <string name="gdm_no_save_data">Aucune sauvegarde</string>
+    <string name="gdm_save_summary">%1$d sauvegarde(s) stockée(s) dans l\'application</string>
+    <string name="gdm_compact_no_saves">%1$s - Aucune sauv.</string>
+    <string name="gdm_compact_one_save">%1$s - 1 sauv.</string>
+    <string name="gdm_compact_many_saves">%1$s - %2$d sauv.</string>
+    <string name="gdm_export_no_saves">Aucune sauvegarde trouvée. Jouez d\'abord avant d\'exporter.</string>
+    <string name="gdm_err_open_dest">Impossible d\'ouvrir le fichier de destination.</string>
+    <string name="gdm_err_export_failed">Échec de l\'export des sauvegardes : %1$s</string>
+    <string name="gdm_export_ok">%1$d fichier(s) exporté(s) dans l\'archive ZIP !</string>
+    <string name="gdm_err_open_save_backup">Impossible d\'ouvrir la sauvegarde sélectionnée.</string>
+    <string name="gdm_err_read_save_zip">Impossible de lire le ZIP de sauvegarde : %1$s</string>
+    <string name="gdm_err_no_saves_zip">Aucun fichier de sauvegarde Snakes (sno.bin / sts.bin) trouvé dans ce ZIP.</string>
+    <string name="gdm_err_install_saves">Impossible d\'installer les sauvegardes : %1$s</string>
+    <string name="gdm_restore_ok">%1$d sauvegarde(s) restaurée(s) !</string>
+    <string name="gdm_err_inspect_bundled">Impossible d\'inspecter les fichiers inclus : %1$s</string>
+    <string name="gdm_err_no_bundled">Aucun fichier de jeu inclus.</string>
+    <string name="gdm_err_unpack_bundled">Impossible d\'extraire les fichiers inclus : %1$s</string>
+    <string name="gdm_err_open_file">Impossible d\'ouvrir le fichier sélectionné.</string>
+    <string name="gdm_err_read_file">Impossible de lire le fichier sélectionné : %1$s</string>
+    <string name="gdm_err_unsupported">Format de fichier non pris en charge.\n\nChoisissez une archive Snakes .ZIP ou un installeur Symbian .SIS / .SISX (N-Gage, S60 2nd / N70 ou S60 3rd).</string>
+    <string name="gdm_err_open_sis">Impossible d\'ouvrir le fichier SIS/SISX sélectionné.</string>
+    <string name="gdm_err_read_sis">Impossible de lire le fichier SIS/SISX : %1$s</string>
+    <string name="gdm_err_unpack_sis">Impossible d\'extraire l\'installeur SIS/SISX : %1$s</string>
+    <string name="gdm_err_open_archive">Impossible d\'ouvrir l\'archive sélectionnée.</string>
+    <string name="gdm_err_read_zip">Impossible de lire l\'archive ZIP : %1$s</string>
+    <string name="gdm_err_sis_no_assets">Le fichier .SIS/.SISX dans ce ZIP ne contient pas les données Snakes (6r45-zz01..05.pak/.pakc).</string>
+    <string name="gdm_err_zip_no_assets">Fichiers Snakes (6r45-zz01.pak/.pakc ou .SIS/.SISX) introuvables dans cette archive ZIP.</string>
+    <string name="gdm_err_reopen_archive">Impossible de rouvrir l\'archive sélectionnée.</string>
+    <string name="gdm_err_extract_zip">Erreur d\'extraction du ZIP : %1$s</string>
+    <string name="gdm_err_open_folder">Impossible d\'accéder au dossier sélectionné.</string>
+    <string name="gdm_err_folder_no_assets">Fichiers Snakes (6r45-zz01.pak/.pakc ou .SIS/.SISX) introuvables dans le dossier sélectionné.</string>
+    <string name="gdm_err_copy_folder">Erreur de copie depuis le dossier : %1$s</string>
+    <string name="gdm_err_not_snakes">Ce paquet ne contient pas les fichiers Nokia Snakes (6R45). Attendu : 6r45-zz01..05.pak/.pakc.</string>
+    <string name="gdm_err_incomplete">Fichiers Snakes incomplets. Manquants : %1$s</string>
+    <string name="gdm_err_install_files">Échec de l\'installation des fichiers : %1$s</string>
+    <string name="gdm_import_ok">%1$s (%2$d fichiers) importé avec succès !</string>
+
+    <string name="apk_err_base_unreadable">APK de base illisible</string>
+    <string name="apk_err_split_unsupported">Split APK non supporté</string>
+    <string name="apk_err_no_files">Fichiers de jeu absents</string>
+    <string name="apk_err_no_assets">Données du jeu introuvables</string>
+    <string name="apk_step_checking">Vérification…</string>
+    <string name="apk_step_copying">Copie de l\'APK…</string>
+    <string name="apk_step_key">Clé de signature…</string>
+    <string name="apk_step_packing">Empaquetage APK…</string>
+    <string name="apk_step_bundling">Ajout des données…</string>
+    <string name="apk_step_signing">Signature APK (v2)…</string>
+    <string name="apk_step_finalizing">Finalisation…</string>
+    <string name="apk_ready_fmt">Prêt (%1$.1f Mo)</string>
+</resources>

@@ -11,6 +11,7 @@
 #include "../ui/menu_port_options.h"
 #include "../runtime/mem.h"
 #include "../runtime/hooks.h"
+#include "../runtime/i18n.h"
 #include "../platform/android_bridge.h"
 #include <string.h>
 
@@ -84,11 +85,15 @@ static inline void reset_vec4_zero_one(uint32_t va) {
 /* ================= 0x1001C5EC: CgameEngine::SetLanguage ================= */
 
 bool decomp_engine_set_language(Cpu *cpu) {
-    static const uint32_t LANG_MAP[6] = { 1, 1, 2, 3, 4, 5 };
+    static const uint32_t LANG_MAP[I18N_LANG_COUNT + 1] = {
+        1, 1, 2, 3, 4, 5, I18N_SYMBIAN_RUSSIAN
+    };
     uint32_t eng_va = cpu->r[0];
     uint32_t lang = cpu->r[1];
+    if (lang < 1u || lang > (uint32_t)I18N_LANG_COUNT) lang = 1u;
 
     mem_w32(eng_va + ENG_OFF_LANG_ID, lang);
+    i18n_set_lang((int)lang);
     uint32_t ui_va = mem_r32(eng_va + ENG_OFF_MENU_MGR);
     call_guest_fn(cpu, 0x100503D0u, ui_va, 1u, 0, 0);
     uint32_t menu_obj = call_guest_fn(cpu, 0x100664B8u, ui_va, 0, 0, 0);

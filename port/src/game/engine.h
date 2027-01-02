@@ -211,6 +211,7 @@ bool decomp_engine_update_arena_focus(Cpu *cpu);    /* 0x100161BC */
 bool decomp_engine_draw_scene3d(Cpu *cpu);          /* 0x10016348 */
 bool decomp_engine_update_hud_widgets(Cpu *cpu);    /* 0x10016508 */
 bool decomp_engine_draw_hud_overlay(Cpu *cpu);      /* 0x10016704 */
+void engine_free_synth_banners(Cpu *cpu);
 bool decomp_engine_draw_floating_scores(Cpu *cpu);  /* 0x10016F70 */
 bool decomp_engine_hide_popup_sprites(Cpu *cpu);    /* 0x100176FC */
 

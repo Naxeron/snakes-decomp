@@ -1,4 +1,5 @@
 #include "hle.h"
+#include "i18n.h"
 #include "symbian.h"
 #include "s60_assets.h"
 #include <SDL3/SDL.h>
@@ -110,8 +111,9 @@ typedef struct RscData {
     size_t    size;
     uint16_t  index_off;
     int       count;
-    int       lang_id; /* 1=EN, 2=FR, 3=DE, 4=ES, 5=IT */
+    int       lang_id; /* 1=EN, 2=FR, 3=DE, 4=ES, 5=IT, 6=RU */
     bool      is_s60v3;
+    bool      is_i18n_only;
     uint8_t **decoded;
     size_t   *decoded_len;
 } RscData;
@@ -127,7 +129,7 @@ static int parse_rsc_lang_id(const char *path) {
     if (dot && (dot[1] == 'r' || dot[1] == 'R') &&
         isdigit((unsigned char)dot[2]) && isdigit((unsigned char)dot[3]) && dot[4] == '\0') {
         int id = (dot[2] - '0') * 10 + (dot[3] - '0');
-        if (id >= 1 && id <= 5) return id;
+        return i18n_lang_from_symbian(id);
     }
     return 1;
 }
@@ -206,37 +208,33 @@ static bool rsc_load_host(RscData *r, const char *path) {
 
 static bool rsc_build_fallback_ltext(const char *utf8, const uint8_t **out_ptr, size_t *out_len) {
     if (!utf8) utf8 = "";
-    const uint8_t *p = (const uint8_t *)utf8;
-    size_t n = 0;
-    while (*p && n < 250u) {
-        uint32_t cp;
-        if (p[0] < 0x80u) {
-            cp = p[0];
-            p += 1;
-        } else if ((p[0] & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u) {
-            cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu);
-            p += 2;
-        } else if ((p[0] & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
-            cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu);
-            p += 3;
-        } else {
-            cp = '?';
-            p += 1;
-        }
-        uint16_t ch = (uint16_t)(cp & 0xFFFFu);
-        memcpy(s_fallback_ltext + 1u + n * 2u, &ch, 2);
-        n++;
-    }
+    uint16_t tmp[252];
+    size_t n = i18n_utf8_to_u16(utf8, tmp, 250u);
     s_fallback_ltext[0] = (uint8_t)n;
+    if (n > 0) memcpy(s_fallback_ltext + 1u, tmp, n * 2u);
     *out_ptr = s_fallback_ltext;
     *out_len = 1u + n * 2u;
     return true;
 }
 
 static bool rsc_get_entry(const RscData *r, int res_id, const uint8_t **out_ptr, size_t *out_len) {
-    if (!r || !r->buf) return false;
+    if (!r || (!r->buf && !r->is_i18n_only)) return false;
     uint32_t uid_hi = ((uint32_t)res_id) >> 12;
     int raw_idx = (res_id & 0xFFF);
+
+    /* Serve repo/embedded localized strings first for N-Gage 0x5DED8xxx IDs
+     * (enables Russian, runtime JSON overrides, and running without .r01..r05 on disk). */
+    if (uid_hi != 0x5DCB7u) {
+        const char *loc_str = i18n_rsc(r->lang_id, (uint16_t)raw_idx);
+        if (loc_str != NULL) {
+            return rsc_build_fallback_ltext(loc_str, out_ptr, out_len);
+        }
+        if (!r->buf) {
+            return rsc_build_fallback_ltext("", out_ptr, out_len);
+        }
+    }
+
+    if (!r->buf) return false;
 
     if (r->is_s60v3) {
         int s60_idx = 0;
@@ -292,21 +290,28 @@ void hle_fs_init(void) {
         "6r45_1.r02", "6r45_1.r03", "6r45_1.r04", "6r45_1.r05",
         "6r45_1b.r02", "6r45_1b.r03", "6r45_1b.r04", "6r45_1b.r05"
     };
+    bool loaded_disk = false;
     for (size_t k = 0; k < sizeof(kDefaultRsc) / sizeof(kDefaultRsc[0]); k++) {
         if (find_file_ci(g_rt.app_dir, kDefaultRsc[k], rpath, sizeof(rpath))) {
             if (rsc_load_host(&s_default_rsc, rpath)) {
                 fprintf(stderr, "[FS] loaded default resource file %s (%d entries%s)\n",
                         rpath, s_default_rsc.count, s_default_rsc.is_s60v3 ? ", S60v3 compressed" : "");
+                loaded_disk = true;
                 break;
             }
         }
+    }
+    if (!loaded_disk) {
+        s_default_rsc.is_i18n_only = true;
+        s_default_rsc.lang_id = i18n_get_lang();
+        fprintf(stderr, "[FS] using built-in embedded locales (no .rXX on disk)\n");
     }
 }
 
 uint32_t hle_rsc_read_des16(int resource_id) {
     const RscData *rd = &s_default_rsc;
     for (int i = MAX_RSC_FILES - 1; i >= 1; i--) {
-        if (s_rsc[i].buf) { rd = &s_rsc[i]; break; }
+        if (s_rsc[i].buf || s_rsc[i].is_i18n_only) { rd = &s_rsc[i]; break; }
     }
     const uint8_t *p = NULL;
     size_t len = 0;
@@ -330,7 +335,7 @@ bool hle_rsc_read_u16_str(uint32_t res_id, uint16_t *out, uint32_t cap, uint32_t
     if (!out || cap == 0) return false;
     const RscData *rd = &s_default_rsc;
     for (int i = MAX_RSC_FILES - 1; i >= 1; i--) {
-        if (s_rsc[i].buf) { rd = &s_rsc[i]; break; }
+        if (s_rsc[i].buf || s_rsc[i].is_i18n_only) { rd = &s_rsc[i]; break; }
     }
     const uint8_t *p = NULL;
     size_t len = 0;
@@ -768,26 +773,24 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 fctx.dir  = g_rt.app_dir;
                 fctx.wild = wild;
                 fctx.mode = 0;
-                SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
-                if (fctx.count == 0 && SDL_strcasecmp(wild, "*.pak") == 0) {
-                    fctx.mode = 1;
+                if (SDL_strcasecmp(wild, "6r45_1.r??") == 0) {
+                    /* All 6 locales (.r01..r05, .r16) are built into port/lang/*.json */
+                    static const char *kBuiltInRsc[I18N_LANG_COUNT] = {
+                        "6r45_1.r01", "6r45_1.r02", "6r45_1.r03",
+                        "6r45_1.r04", "6r45_1.r05", "6r45_1.r16"
+                    };
+                    fctx.count = 0;
+                    for (int k = 0; k < I18N_LANG_COUNT; k++) {
+                        snprintf(fctx.matches[fctx.count], sizeof(fctx.matches[fctx.count]),
+                                 "%s", kBuiltInRsc[k]);
+                        fctx.sizes[fctx.count] = 16384u;
+                        fctx.count++;
+                    }
+                } else {
                     SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
-                } else if (fctx.count == 0 && SDL_strcasecmp(wild, "6r45_1.r??") == 0) {
-                    fctx.mode = 2;
-                    SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
-                    if (fctx.count == 0) {
-                        static const char *kGenericRsc[4] = {
-                            "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
-                        };
-                        char tmp_path[512];
-                        for (int k = 0; k < 4; k++) {
-                            if (find_file_ci(g_rt.app_dir, kGenericRsc[k], tmp_path, sizeof(tmp_path))) {
-                                snprintf(fctx.matches[0], sizeof(fctx.matches[0]), "6r45_1.r01");
-                                fctx.sizes[0] = portable_file_size(g_rt.app_dir, kGenericRsc[k]);
-                                fctx.count = 1;
-                                break;
-                            }
-                        }
+                    if (fctx.count == 0 && SDL_strcasecmp(wild, "*.pak") == 0) {
+                        fctx.mode = 1;
+                        SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
                     }
                 }
                 int n = fctx.count;
@@ -1092,19 +1095,30 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
             case 92: { /* RResourceFile::OpenL(RFs&, const TDesC16& name) */
                 char sym[512], host[512];
                 des16_to_cstr(r[2], sym, sizeof(sym));
-                if (!map_symbian_path(sym, host, sizeof(host), false)) {
-                    hle_leave(cpu, KErrNotFound);
-                }
+                int req_lang = parse_rsc_lang_id(sym);
                 int slot = -1;
                 for (int i = 1; i < MAX_RSC_FILES; i++) {
-                    if (!s_rsc[i].buf) { slot = i; break; }
+                    if (!s_rsc[i].buf && !s_rsc[i].is_i18n_only) { slot = i; break; }
                 }
-                if (slot < 0 || !rsc_load_host(&s_rsc[slot], host)) {
+                if (slot < 0) {
                     hle_leave(cpu, KErrNotFound);
                 }
-                mem_w32(r[0], (uint32_t)slot);
-                fprintf(stderr, "[BAFL] RResourceFile::OpenL('%s') -> %s (slot=%d, %d entries)\n",
-                        sym, host, slot, s_rsc[slot].count);
+                if (map_symbian_path(sym, host, sizeof(host), false) &&
+                    rsc_load_host(&s_rsc[slot], host)) {
+                    s_rsc[slot].lang_id = req_lang;
+                    s_rsc[slot].is_i18n_only = false;
+                    mem_w32(r[0], (uint32_t)slot);
+                    fprintf(stderr, "[BAFL] RResourceFile::OpenL('%s') -> %s (slot=%d, lang=%s, %d entries)\n",
+                            sym, host, slot, i18n_lang_code(req_lang), s_rsc[slot].count);
+                } else {
+                    /* Virtual built-in locale resource (e.g. .R16 Russian, or no .rXX files on disk) */
+                    rsc_free(&s_rsc[slot]);
+                    s_rsc[slot].is_i18n_only = true;
+                    s_rsc[slot].lang_id = req_lang;
+                    mem_w32(r[0], (uint32_t)slot);
+                    fprintf(stderr, "[BAFL] RResourceFile::OpenL('%s') -> embedded i18n (slot=%d, lang=%s)\n",
+                            sym, slot, i18n_lang_code(req_lang));
+                }
                 return true;
             }
             case 12: { /* RResourceFile::Close() */
@@ -1119,7 +1133,9 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 return true;
             case 3: { /* RResourceFile::AllocReadLC(int resId) const -> HBufC8* */
                 int slot = (int)mem_r32(r[0]);
-                const RscData *rd = (slot > 0 && slot < MAX_RSC_FILES && s_rsc[slot].buf) ? &s_rsc[slot] : &s_default_rsc;
+                const RscData *rd = (slot > 0 && slot < MAX_RSC_FILES &&
+                                     (s_rsc[slot].buf || s_rsc[slot].is_i18n_only))
+                                    ? &s_rsc[slot] : &s_default_rsc;
                 const uint8_t *p = NULL;
                 size_t len = 0;
                 if (!rsc_get_entry(rd, (int)r[1], &p, &len)) {
@@ -1173,33 +1189,14 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 return true;
             }
             case 83: { /* BaflUtils::NearestLanguageFile(const RFs&, TBuf<256>& aName) */
-                /* Pick .r01 if English (or generic .rsc) exists, else first available .r02..r05 */
+                /* All 6 locales (EN/FR/DE/ES/IT/RU) are built-in; keep recognized .Rxx extension */
                 char s[256];
                 des16_to_cstr(r[1], s, sizeof(s));
                 char *dot = strrchr(s, '.');
                 if (dot) {
-                    const char *chosen = ".r01";
-                    char tmp[512];
-                    bool has_en = find_file_ci(g_rt.app_dir, "6r45_1.r01", tmp, sizeof(tmp)) ||
-                                  find_file_ci(g_rt.app_dir, "6r45_1b.r01", tmp, sizeof(tmp)) ||
-                                  find_file_ci(g_rt.app_dir, "6r45_1.rsc", tmp, sizeof(tmp)) ||
-                                  find_file_ci(g_rt.app_dir, "6r45_1b.rsc", tmp, sizeof(tmp)) ||
-                                  find_file_ci(g_rt.app_dir, "6r45.r01", tmp, sizeof(tmp)) ||
-                                  find_file_ci(g_rt.app_dir, "6r45.rsc", tmp, sizeof(tmp));
-                    if (!has_en) {
-                        static const char *kAltExts[4] = { ".r02", ".r03", ".r04", ".r05" };
-                        for (int k = 0; k < 4; k++) {
-                            char c1[32], c2[32];
-                            snprintf(c1, sizeof(c1), "6r45_1%s", kAltExts[k]);
-                            snprintf(c2, sizeof(c2), "6r45_1b%s", kAltExts[k]);
-                            if (find_file_ci(g_rt.app_dir, c1, tmp, sizeof(tmp)) ||
-                                find_file_ci(g_rt.app_dir, c2, tmp, sizeof(tmp))) {
-                                chosen = kAltExts[k];
-                                break;
-                            }
-                        }
-                    }
-                    strcpy(dot, chosen);
+                    int lang_id = parse_rsc_lang_id(s);
+                    int sym = i18n_lang_to_symbian(lang_id);
+                    snprintf(dot, sizeof(s) - (size_t)(dot - s), ".r%02d", sym);
                 }
                 des16_copy_cstr(r[1], s);
                 return true;

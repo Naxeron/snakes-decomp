@@ -8,6 +8,7 @@
 #include "runtime/symbian.h"
 #include "runtime/hle.h"
 #include "runtime/hooks.h"
+#include "runtime/i18n.h"
 #include "runtime/interp.h"
 #include "ui/menu_port_options.h"
 #include "renderer/gl_renderer.h"
@@ -430,7 +431,6 @@ static bool dir_has_game_assets(const char *dir) {
 typedef struct AssetCheckCtx {
     const char *dir;
     bool        has_pak[5];
-    bool        has_rsc;
 } AssetCheckCtx;
 
 static SDL_EnumerationResult SDLCALL validate_assets_cb(void *userdata, const char *dirname, const char *fname) {
@@ -449,18 +449,6 @@ static SDL_EnumerationResult SDLCALL validate_assets_cb(void *userdata, const ch
         snprintf(pakc, sizeof(pakc), "6r45-zz0%d.pakc", i + 1);
         if (SDL_strcasecmp(fname, pak) == 0 || SDL_strcasecmp(fname, pakc) == 0) {
             ctx->has_pak[i] = true;
-            return SDL_ENUM_CONTINUE;
-        }
-    }
-
-    static const char *kRscNames[] = {
-        "6r45_1.r01", "6r45_1b.r01", "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc",
-        "6r45_1.r02", "6r45_1.r03", "6r45_1.r04", "6r45_1.r05",
-        "6r45_1b.r02", "6r45_1b.r03", "6r45_1b.r04", "6r45_1b.r05"
-    };
-    for (size_t k = 0; k < sizeof(kRscNames) / sizeof(kRscNames[0]); k++) {
-        if (SDL_strcasecmp(fname, kRscNames[k]) == 0) {
-            ctx->has_rsc = true;
             return SDL_ENUM_CONTINUE;
         }
     }
@@ -494,13 +482,6 @@ static bool validate_game_assets(const char *dir, char *missing_out, size_t miss
                 if (n > 0) pos += (size_t)n;
                 if (pos >= missing_sz) pos = missing_sz - 1;
             }
-        }
-    }
-    if (!ctx.has_rsc) {
-        ok = false;
-        if (missing_out && pos + 1 < missing_sz) {
-            snprintf(missing_out + pos, missing_sz - pos, "%s6r45_1.r01 (or .rsc)",
-                     pos > 0 ? ", " : "");
         }
     }
     return ok;
@@ -900,8 +881,18 @@ int main(int argc, char **argv) {
             dump_prefix = argv[++i];
         } else if (strcmp(argv[i], "--no-ini") == 0) {
             use_ini = false;
+        } else if (strcmp(argv[i], "--lang") == 0 && i + 1 < argc) {
+            const char *lcode = argv[++i];
+            int lid = i18n_lang_from_code(lcode);
+            if (lid > 0) {
+                i18n_set_cli_lang(lid);
+            } else {
+                APP_LOG("[I18N] unknown --lang '%s' (expected en, fr, de, es, it, ru)\n", lcode);
+            }
         }
     }
+
+    i18n_init(save_dir, app_dir);
 
     audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
     s_raw_host_gain = (float)g_cfg.audio_volume / 100.0f;
@@ -1106,6 +1097,7 @@ int main(int argc, char **argv) {
         if (hctx) SDL_GL_DestroyContext(hctx);
         if (hwin) SDL_DestroyWindow(hwin);
         if (hwin) SDL_Quit();
+        i18n_shutdown();
         mem_shutdown();
         return 0;
     }
@@ -1633,6 +1625,7 @@ int main(int argc, char **argv) {
     if (glctx) SDL_GL_DestroyContext(glctx);
     SDL_DestroyWindow(win);
     SDL_Quit();
+    i18n_shutdown();
     mem_shutdown();
     return 0;
 }

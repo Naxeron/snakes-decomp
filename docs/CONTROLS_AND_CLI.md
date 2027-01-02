@@ -50,8 +50,13 @@ Desktop preferences are saved automatically to `saves/snakes.ini` whenever you t
 | --- | --- |
 | `--app-dir <dir>` | Custom path to `6r45_1` game files (default: `apps/6r45_1`) |
 | `--save-dir <dir>` | Custom save directory (default: `saves/`) |
+| `--lang <code>` | Launch in a specific language (`en`, `fr`, `de`, `es`, `it`, `ru`), overriding saved/OS language |
 | `--no-ini` | Ignore and skip saving `saves/snakes.ini` |
 | `--skip-intro` | Skip boot splash logos while still running staged asset loaders |
+
+#### Runtime Translation Overrides
+
+All 6 languages (`en`, `fr`, `de`, `es`, `it`, `ru`) are embedded from `port/lang/*.json` at build time. To customize or test translations without rebuilding, place a partial or full UTF-8 JSON override file at `lang/<code>.json` next to the binary, inside `--app-dir`, or inside `--save-dir` (later paths win per key).
 
 ### Visuals & Display
 

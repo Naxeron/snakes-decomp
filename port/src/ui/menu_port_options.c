@@ -13,6 +13,7 @@
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
+#include "../runtime/i18n.h"
 #include "../runtime/interp.h"
 #include "../audio/audio_hq.h"
 #include "../renderer/gl_renderer.h"
@@ -68,6 +69,12 @@ extern void recomp_call(Cpu *cpu, uint32_t addr);
 #define LOC_CONTROLS                 0x5DED8040u
 #define LOC_SOUND                    0x5DED8041u
 #define LOC_LANGUAGE                 0x5DED8042u
+#define LOC_LANG_TITLE               0x5DED8057u
+#define LOC_LANG_EN                  0x5DED8059u
+#define LOC_LANG_FR                  0x5DED805Au
+#define LOC_LANG_IT                  0x5DED805Bu
+#define LOC_LANG_DE                  0x5DED805Cu
+#define LOC_LANG_ES                  0x5DED805Du
 #define LOC_SOUND_TITLE              0x5DED805Eu
 #define LOC_SOUNDS                   0x5DED8060u
 #define LOC_MUSIC                    0x5DED8061u
@@ -155,6 +162,7 @@ enum {
     STR_LAN_MP_TITLE,
     STR_SEND_SUB,
     STR_SEND_SHARE_APK,
+    STR_LANG_RU,
 
     /* Dynamic Sound page selectors */
     STR_DYN_HD_AUDIO,
@@ -211,8 +219,8 @@ enum {
     STR_SLOT_COUNT
 };
 
-#define STR_SLOT_CHARS 48u
-#define STR_SLOT_BYTES (4u + STR_SLOT_CHARS * 2u) /* 100 bytes per EBufC */
+#define STR_SLOT_CHARS 64u
+#define STR_SLOT_BYTES (4u + STR_SLOT_CHARS * 2u) /* 132 bytes per EBufC */
 
 /* ================= Module State ================= */
 static uint32_t s_str_pool_va        = 0;
@@ -310,38 +318,39 @@ static uint32_t str_slot_va(int slot) {
     return s_str_pool_va + (uint32_t)slot * STR_SLOT_BYTES;
 }
 
-static void str_slot_set(int slot, const char *ascii) {
+static void str_slot_set(int slot, const char *utf8) {
     uint32_t va = str_slot_va(slot);
-    if (va == 0 || !ascii) return;
-    uint32_t len = 0;
-    while (ascii[len] != '\0' && len < STR_SLOT_CHARS - 1u) {
-        mem_w16(va + 4u + len * 2u, (uint16_t)(unsigned char)ascii[len]);
-        len++;
+    if (va == 0 || !utf8) return;
+    uint16_t tmp[STR_SLOT_CHARS];
+    uint32_t len = (uint32_t)i18n_utf8_to_u16(utf8, tmp, STR_SLOT_CHARS - 1u);
+    for (uint32_t i = 0; i < len; i++) {
+        mem_w16(va + 4u + i * 2u, tmp[i]);
     }
     mem_w16(va + 4u + len * 2u, 0);
     mem_w32(va, len); /* EBufC type=0, length=len */
 }
 
 static void init_static_strings(void) {
-    str_slot_set(STR_VISUALS,        "Visuals");
-    str_slot_set(STR_CONTROLS,       "Controls");
-    str_slot_set(STR_TOUCH,          "Touch");
-    str_slot_set(STR_GAME_FILES,     "Game Files");
-    str_slot_set(STR_HD_EFFECTS,     "HD Effects");
-    str_slot_set(STR_TUNING,         "Tuning");
-    str_slot_set(STR_CONTROL_TUNING, "Control Tuning");
-    str_slot_set(STR_DECK_STYLE,     "Deck Style");
-    str_slot_set(STR_EXPORT_SAVES,   "Export Saves");
-    str_slot_set(STR_IMPORT_SAVES,   "Import Saves");
-    str_slot_set(STR_IMPORT_PKG,     "Import ZIP / SIS");
-    str_slot_set(STR_IMPORT_FOLDER,  "Import Folder");
-    str_slot_set(STR_REMOVE_FILES,   "Remove Files");
-    str_slot_set(STR_REMOVE_TITLE,   "Remove Game Files?");
-    str_slot_set(STR_REMOVE_SUB,     "Saves will be kept.");
-    str_slot_set(STR_LAN_SETUP,      "LAN Setup");
-    str_slot_set(STR_LAN_MP_TITLE,   "LAN Multiplayer");
-    str_slot_set(STR_SEND_SUB,       "Offline Quick Share");
-    str_slot_set(STR_SEND_SHARE_APK, "Share APK");
+    str_slot_set(STR_VISUALS,        i18n_ui("visuals"));
+    str_slot_set(STR_CONTROLS,       i18n_ui("controls"));
+    str_slot_set(STR_TOUCH,          i18n_ui("touch"));
+    str_slot_set(STR_GAME_FILES,     i18n_ui("game_files"));
+    str_slot_set(STR_HD_EFFECTS,     i18n_ui("hd_effects"));
+    str_slot_set(STR_TUNING,         i18n_ui("tuning"));
+    str_slot_set(STR_CONTROL_TUNING, i18n_ui("control_tuning"));
+    str_slot_set(STR_DECK_STYLE,     i18n_ui("deck_style"));
+    str_slot_set(STR_EXPORT_SAVES,   i18n_ui("export_saves"));
+    str_slot_set(STR_IMPORT_SAVES,   i18n_ui("import_saves"));
+    str_slot_set(STR_IMPORT_PKG,     i18n_ui("import_pkg"));
+    str_slot_set(STR_IMPORT_FOLDER,  i18n_ui("import_folder"));
+    str_slot_set(STR_REMOVE_FILES,   i18n_ui("remove_files"));
+    str_slot_set(STR_REMOVE_TITLE,   i18n_ui("remove_title"));
+    str_slot_set(STR_REMOVE_SUB,     i18n_ui("remove_sub"));
+    str_slot_set(STR_LAN_SETUP,      i18n_ui("lan_setup"));
+    str_slot_set(STR_LAN_MP_TITLE,   i18n_ui("lan_mp_title"));
+    str_slot_set(STR_SEND_SUB,       i18n_ui("send_sub"));
+    str_slot_set(STR_SEND_SHARE_APK, i18n_ui("send_share_apk"));
+    str_slot_set(STR_LANG_RU,        i18n_lang_name(I18N_LANG_RU));
 }
 
 /* ================= Native Widget Builders (1:1 Symbian) ================= */
@@ -551,9 +560,13 @@ bool menu_port_is_menu_active(Cpu *cpu) {
 }
 
 static void update_files_status_string(void) {
-    char status_buf[64];
+    char status_buf[128];
     int tone = ANDROID_FILES_TONE_NORMAL;
+#ifdef __ANDROID__
     android_bridge_get_files_status(status_buf, sizeof(status_buf), &tone);
+#else
+    snprintf(status_buf, sizeof(status_buf), "%s", i18n_ui("files_ready_desktop"));
+#endif
     str_slot_set(STR_DYN_FILES_STATUS, status_buf);
     if (s_files_status_lbl != 0) {
         uint32_t col = 0x0AAFu; /* Snakes periwinkle */
@@ -566,8 +579,12 @@ static void update_files_status_string(void) {
 static void update_send_game_widgets(void) {
     int state = ANDROID_SEND_STATE_IDLE;
     int pct   = 0;
-    char status_buf[64];
+    char status_buf[128];
+#ifdef __ANDROID__
     android_bridge_get_send_game_status(&state, &pct, status_buf, sizeof(status_buf));
+#else
+    snprintf(status_buf, sizeof(status_buf), "%s", i18n_ui("android_only"));
+#endif
     str_slot_set(STR_DYN_SEND_STATUS, status_buf);
     if (s_send_status_lbl != 0) {
         uint32_t col = 0x0FFFu; /* white while preparing */
@@ -586,70 +603,70 @@ static void update_send_game_widgets(void) {
 
 /* ================= Dynamic Label Formatting ================= */
 static void update_all_dynamic_strings(void) {
-    char buf[48];
+    char buf[128];
     android_bridge_get_touch_config(&s_touch_cfg);
 
     /* Sound extras */
-    str_slot_set(STR_DYN_HD_AUDIO, g_cfg.hq_audio ? "HD Audio: 44kHz" : "HD Audio: 8kHz");
-    str_slot_set(STR_DYN_REVERB,   g_cfg.audio_reverb ? "Reverb: On" : "Reverb: Off");
+    str_slot_set(STR_DYN_HD_AUDIO, g_cfg.hq_audio     ? i18n_ui("hd_audio_44") : i18n_ui("hd_audio_8"));
+    str_slot_set(STR_DYN_REVERB,   g_cfg.audio_reverb ? i18n_ui("reverb_on")   : i18n_ui("reverb_off"));
 
     /* Visuals */
-    snprintf(buf, sizeof(buf), "Preset: %s", hooks_visual_preset_name(hooks_get_visual_preset()));
+    snprintf(buf, sizeof(buf), i18n_ui("preset_fmt"), hooks_visual_preset_name(hooks_get_visual_preset()));
     str_slot_set(STR_DYN_VIS_PRESET, buf);
-    str_slot_set(STR_DYN_RENDERER,   g_cfg.hd_renderer  ? "Renderer: OpenGL" : "Renderer: 176x208");
-    str_slot_set(STR_DYN_ASPECT,     g_cfg.widescreen   ? "Aspect: Full"     : "Aspect: 4:5");
-    str_slot_set(STR_DYN_MOTION,     g_cfg.interp_60fps ? "Motion: High FPS" : "Motion: 21 FPS");
-    str_slot_set(STR_DYN_SKIP_INTRO, g_cfg.skip_intro   ? "Skip Intro: On"   : "Skip Intro: Off");
+    str_slot_set(STR_DYN_RENDERER,   g_cfg.hd_renderer  ? i18n_ui("renderer_gl")    : i18n_ui("renderer_sw"));
+    str_slot_set(STR_DYN_ASPECT,     g_cfg.widescreen   ? i18n_ui("aspect_full")    : i18n_ui("aspect_45"));
+    str_slot_set(STR_DYN_MOTION,     g_cfg.interp_60fps ? i18n_ui("motion_high")    : i18n_ui("motion_21"));
+    str_slot_set(STR_DYN_SKIP_INTRO, g_cfg.skip_intro   ? i18n_ui("skip_intro_on")  : i18n_ui("skip_intro_off"));
 
     /* HD Effects */
-    str_slot_set(STR_DYN_LIGHTING, g_cfg.hd_shaders ? "Lighting: On" : "Lighting: Off");
-    str_slot_set(STR_DYN_BLOOM,    g_cfg.hd_bloom   ? "Bloom: On"    : "Bloom: Off");
-    str_slot_set(STR_DYN_FOG,      g_cfg.hd_fog     ? "Fog: On"      : "Fog: Off");
-    if (g_cfg.msaa_samples >= 4)      str_slot_set(STR_DYN_MSAA, "MSAA: 4x");
-    else if (g_cfg.msaa_samples >= 2) str_slot_set(STR_DYN_MSAA, "MSAA: 2x");
-    else                              str_slot_set(STR_DYN_MSAA, "MSAA: Off");
+    str_slot_set(STR_DYN_LIGHTING, g_cfg.hd_shaders ? i18n_ui("lighting_on") : i18n_ui("lighting_off"));
+    str_slot_set(STR_DYN_BLOOM,    g_cfg.hd_bloom   ? i18n_ui("bloom_on")    : i18n_ui("bloom_off"));
+    str_slot_set(STR_DYN_FOG,      g_cfg.hd_fog     ? i18n_ui("fog_on")      : i18n_ui("fog_off"));
+    if (g_cfg.msaa_samples >= 4)      str_slot_set(STR_DYN_MSAA, i18n_ui("msaa_4x"));
+    else if (g_cfg.msaa_samples >= 2) str_slot_set(STR_DYN_MSAA, i18n_ui("msaa_2x"));
+    else                              str_slot_set(STR_DYN_MSAA, i18n_ui("msaa_off"));
 
-    snprintf(buf, sizeof(buf), "Sprites: %s", hooks_sprite_mode_name(g_cfg.hd_sprites));
+    snprintf(buf, sizeof(buf), i18n_ui("sprites_fmt"), hooks_sprite_mode_name(g_cfg.hd_sprites));
     str_slot_set(STR_DYN_SPRITES, buf);
 
-    str_slot_set(STR_DYN_HD_FONT, g_cfg.hd_font  ? "HD Font: On"  : "HD Font: Off");
-    str_slot_set(STR_DYN_FPS_HUD, g_cfg.show_fps ? "FPS HUD: On"  : "FPS HUD: Off");
+    str_slot_set(STR_DYN_HD_FONT, g_cfg.hd_font  ? i18n_ui("hd_font_on") : i18n_ui("hd_font_off"));
+    str_slot_set(STR_DYN_FPS_HUD, g_cfg.show_fps ? i18n_ui("fps_hud_on") : i18n_ui("fps_hud_off"));
 
     /* Controls */
-    snprintf(buf, sizeof(buf), "Preset: %s", hooks_controls_preset_name(hooks_get_controls_preset()));
+    snprintf(buf, sizeof(buf), i18n_ui("preset_fmt"), hooks_controls_preset_name(hooks_get_controls_preset()));
     str_slot_set(STR_DYN_CTRL_PRESET, buf);
-    if (g_cfg.ctrl_steer_mode == 1)      str_slot_set(STR_DYN_STEER, "Steer: 4-Way");
-    else if (g_cfg.ctrl_steer_mode == 2) str_slot_set(STR_DYN_STEER, "Steer: Chase");
-    else                                 str_slot_set(STR_DYN_STEER, "Steer: Relative");
-    str_slot_set(STR_DYN_LOW_LAT, g_cfg.ctrl_low_latency ? "Low Latency: On" : "Low Latency: Off");
+    if (g_cfg.ctrl_steer_mode == 1)      str_slot_set(STR_DYN_STEER, i18n_ui("steer_4way"));
+    else if (g_cfg.ctrl_steer_mode == 2) str_slot_set(STR_DYN_STEER, i18n_ui("steer_chase"));
+    else                                 str_slot_set(STR_DYN_STEER, i18n_ui("steer_rel"));
+    str_slot_set(STR_DYN_LOW_LAT, g_cfg.ctrl_low_latency ? i18n_ui("low_lat_on") : i18n_ui("low_lat_off"));
 
     /* Control Tuning */
-    str_slot_set(STR_DYN_TAP_LATCH,  g_cfg.ctrl_tap_latch  ? "Tap Latch: On"  : "Tap Latch: Off");
-    str_slot_set(STR_DYN_TURN_QUEUE, g_cfg.ctrl_turn_queue ? "Turn Queue: On" : "Turn Queue: Off");
-    snprintf(buf, sizeof(buf), "Snap %d%%", g_cfg.ctrl_turn_snap);
+    str_slot_set(STR_DYN_TAP_LATCH,  g_cfg.ctrl_tap_latch  ? i18n_ui("tap_latch_on")  : i18n_ui("tap_latch_off"));
+    str_slot_set(STR_DYN_TURN_QUEUE, g_cfg.ctrl_turn_queue ? i18n_ui("turn_queue_on") : i18n_ui("turn_queue_off"));
+    snprintf(buf, sizeof(buf), i18n_ui("snap_fmt"), g_cfg.ctrl_turn_snap);
     str_slot_set(STR_DYN_SNAP, buf);
-    snprintf(buf, sizeof(buf), "Cam %d%%", g_cfg.ctrl_cam_stiffness);
+    snprintf(buf, sizeof(buf), i18n_ui("cam_fmt"), g_cfg.ctrl_cam_stiffness);
     str_slot_set(STR_DYN_CAM, buf);
-    if (g_cfg.ctrl_corner_grace == 1)      str_slot_set(STR_DYN_GRACE, "Late Grace: 1");
-    else if (g_cfg.ctrl_corner_grace >= 2) str_slot_set(STR_DYN_GRACE, "Late Grace: 2");
-    else                                   str_slot_set(STR_DYN_GRACE, "Late Grace: Off");
+    if (g_cfg.ctrl_corner_grace == 1)      str_slot_set(STR_DYN_GRACE, i18n_ui("grace_1"));
+    else if (g_cfg.ctrl_corner_grace >= 2) str_slot_set(STR_DYN_GRACE, i18n_ui("grace_2"));
+    else                                   str_slot_set(STR_DYN_GRACE, i18n_ui("grace_off"));
 
     /* Touch & Deck Style */
-    if (s_touch_cfg.touch_mode == 1)      str_slot_set(STR_DYN_TOUCH_MODE, "Controls: Always");
-    else if (s_touch_cfg.touch_mode == 2) str_slot_set(STR_DYN_TOUCH_MODE, "Controls: Hidden");
-    else                                  str_slot_set(STR_DYN_TOUCH_MODE, "Controls: Auto");
+    if (s_touch_cfg.touch_mode == 1)      str_slot_set(STR_DYN_TOUCH_MODE, i18n_ui("touch_always"));
+    else if (s_touch_cfg.touch_mode == 2) str_slot_set(STR_DYN_TOUCH_MODE, i18n_ui("touch_hidden"));
+    else                                  str_slot_set(STR_DYN_TOUCH_MODE, i18n_ui("touch_auto"));
 
-    if (s_touch_cfg.touch_layout == 1)      str_slot_set(STR_DYN_TOUCH_LAYOUT, "Layout: L/R Pads");
-    else if (s_touch_cfg.touch_layout == 2) str_slot_set(STR_DYN_TOUCH_LAYOUT, "Layout: Swipe");
-    else                                    str_slot_set(STR_DYN_TOUCH_LAYOUT, "Layout: D-Pad");
+    if (s_touch_cfg.touch_layout == 1)      str_slot_set(STR_DYN_TOUCH_LAYOUT, i18n_ui("layout_lr"));
+    else if (s_touch_cfg.touch_layout == 2) str_slot_set(STR_DYN_TOUCH_LAYOUT, i18n_ui("layout_swipe"));
+    else                                    str_slot_set(STR_DYN_TOUCH_LAYOUT, i18n_ui("layout_dpad"));
 
-    str_slot_set(STR_DYN_WIDE_LR,    s_touch_cfg.smart_dpad    ? "Wide L/R: On"   : "Wide L/R: Off");
-    str_slot_set(STR_DYN_HAPTICS,    s_touch_cfg.haptics       ? "Haptics: On"    : "Haptics: Off");
-    str_slot_set(STR_DYN_EXTRA_KEYS, s_touch_cfg.extra_buttons ? "Extra Keys: On" : "Extra Keys: Off");
-    str_slot_set(STR_DYN_LEFT_HAND,  s_touch_cfg.touch_mirror  ? "Left-Hand: On"  : "Left-Hand: Off");
-    snprintf(buf, sizeof(buf), "Size %d%%", s_touch_cfg.touch_scale);
+    str_slot_set(STR_DYN_WIDE_LR,    s_touch_cfg.smart_dpad    ? i18n_ui("wide_lr_on")    : i18n_ui("wide_lr_off"));
+    str_slot_set(STR_DYN_HAPTICS,    s_touch_cfg.haptics       ? i18n_ui("haptics_on")    : i18n_ui("haptics_off"));
+    str_slot_set(STR_DYN_EXTRA_KEYS, s_touch_cfg.extra_buttons ? i18n_ui("extra_keys_on") : i18n_ui("extra_keys_off"));
+    str_slot_set(STR_DYN_LEFT_HAND,  s_touch_cfg.touch_mirror  ? i18n_ui("left_hand_on")  : i18n_ui("left_hand_off"));
+    snprintf(buf, sizeof(buf), i18n_ui("size_fmt"), s_touch_cfg.touch_scale);
     str_slot_set(STR_DYN_DECK_SIZE, buf);
-    snprintf(buf, sizeof(buf), "Alpha %d%%", s_touch_cfg.touch_opacity);
+    snprintf(buf, sizeof(buf), i18n_ui("alpha_fmt"), s_touch_cfg.touch_opacity);
     str_slot_set(STR_DYN_DECK_ALPHA, buf);
 
     /* Game Files live status */
@@ -660,21 +677,21 @@ static void update_all_dynamic_strings(void) {
     {
         char lip[40];
         lan_comms_get_local_ip(lip, sizeof(lip));
-        snprintf(buf, sizeof(buf), "IP: %.36s", lip);
+        snprintf(buf, sizeof(buf), i18n_ui("mp_ip_fmt"), lip);
         str_slot_set(STR_DYN_MP_LOCAL_IP, buf);
 
         const char *nm = g_cfg.mp_player_name[0] ? g_cfg.mp_player_name : "Snakes";
-        snprintf(buf, sizeof(buf), "Name: %.18s", nm);
+        snprintf(buf, sizeof(buf), i18n_ui("mp_name_fmt"), nm);
         str_slot_set(STR_DYN_MP_NAME, buf);
 
         if (g_cfg.mp_direct_ip[0] != '\0') {
-            snprintf(buf, sizeof(buf), "Direct: %.22s", g_cfg.mp_direct_ip);
+            snprintf(buf, sizeof(buf), i18n_ui("mp_direct_fmt"), g_cfg.mp_direct_ip);
         } else {
-            snprintf(buf, sizeof(buf), "Direct: Auto (LAN)");
+            snprintf(buf, sizeof(buf), "%s", i18n_ui("mp_direct_auto"));
         }
         str_slot_set(STR_DYN_MP_DIRECT_IP, buf);
 
-        snprintf(buf, sizeof(buf), "Port: %d", g_cfg.mp_port);
+        snprintf(buf, sizeof(buf), i18n_ui("mp_port_fmt"), g_cfg.mp_port);
         str_slot_set(STR_DYN_MP_PORT, buf);
     }
 }
@@ -752,6 +769,21 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
         w[n++] = make_selector(cpu, MENU_ITEM_PORT_REVERB,   18, 142, 140, 20, str_slot_va(STR_DYN_REVERB));
         w[n++] = make_button(cpu, 0x0Cu, 37, 166, 100, 20, get_loc_str(cpu, menu_sys, LOC_OK));
         add_page(cpu, menu_sys, 0x03F0u, 2u, w, n);
+    }
+
+    /* ---- 3b. Enhanced 0x03EF (Language: EN, FR, DE, ES, IT, RU + Back) ---- */
+    {
+        uint32_t w[8];
+        uint32_t n = 0;
+        w[n++] = make_label(cpu,  0,  10, 176, 20, get_loc_str(cpu, menu_sys, LOC_LANG_TITLE));
+        w[n++] = make_button(cpu, 0x1Du, 37,  34, 100, 20, get_loc_str(cpu, menu_sys, LOC_LANG_EN));
+        w[n++] = make_button(cpu, 0x1Eu, 37,  58, 100, 20, get_loc_str(cpu, menu_sys, LOC_LANG_FR));
+        w[n++] = make_button(cpu, 0x20u, 37,  82, 100, 20, get_loc_str(cpu, menu_sys, LOC_LANG_DE));
+        w[n++] = make_button(cpu, 0x21u, 37, 106, 100, 20, get_loc_str(cpu, menu_sys, LOC_LANG_ES));
+        w[n++] = make_button(cpu, 0x1Fu, 37, 130, 100, 20, get_loc_str(cpu, menu_sys, LOC_LANG_IT));
+        w[n++] = make_button(cpu, MENU_ITEM_LANG_RU, 37, 154, 100, 20, str_slot_va(STR_LANG_RU));
+        w[n++] = make_button(cpu, 7u,    37, 178, 100, 20, s_back);
+        add_page(cpu, menu_sys, 0x03EFu, 2u, w, n);
     }
 
     /* ---- 4. 0x0501: Visuals (8 items, layout=2, y=10..178) ---- */
@@ -1008,7 +1040,7 @@ bool menu_port_handle_action(Cpu *cpu, uint32_t eng, uint32_t page, uint32_t ite
             mem_w32(s_send_progbar + 0x248u, 0u);
             mem_w32(s_send_progbar + 0x258u, 1u);
         }
-        str_slot_set(STR_DYN_SEND_STATUS, "Preparing APK...");
+        str_slot_set(STR_DYN_SEND_STATUS, i18n_ui("preparing_apk"));
         if (s_send_status_lbl != 0) mem_w32(s_send_status_lbl + 0x134u, 0x0FFFu);
         push_page_id(cpu, eng, MENU_PAGE_PORT_SEND_GAME);
         android_bridge_request_file_action(ANDROID_FILE_ACT_SEND_GAME);

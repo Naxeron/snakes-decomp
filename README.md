@@ -15,6 +15,7 @@ A clean-room C11 decompilation and native HD PC / Android port of **Snakes** (`6
 - **HD OpenGL 3.3 / GLES 3.0 Renderer** — Float32 GPU 3D pipeline, 24-bit lighting, cyber-glass floor tiles, smooth horizon fog, dual-scale neon bloom, MSAA, 4xBRZ sprites, FreeType fonts, high-FPS 3D interpolation, and edge-to-edge widescreen & portrait modes.
 - **Instant Vanilla / Upgraded Toggle** — Switch live between the authentic 2005 `176×208` look and the HD remaster (`F5` or in-game **Options → Preferences → Visuals**).
 - **15-Voice Stereo DSP Audio** — 44.1 kHz floating-point remix of the original groove stems and SFX with stereo room reverb (or toggle raw 8 kHz mono with `F7`).
+- **6-Language Repo Locales + Russian** — Editable UTF-8 JSON translations (`en`, `fr`, `de`, `es`, `it`, `ru`) in [`port/lang/`](port/lang/) covering the full game, level names/briefings, HUD banners, port settings menus, touch controls, and Android UI — embedded at build time with optional runtime JSON overrides and full Cyrillic support in both HD and `176×208` Vanilla modes.
 - **Cross-Platform LAN Multiplayer & Android Port** — Play over local Wi-Fi/LAN across desktop and Android, with native OpenGL multi-touch controls and 1:1 in-game settings.
 
 ## Screenshots

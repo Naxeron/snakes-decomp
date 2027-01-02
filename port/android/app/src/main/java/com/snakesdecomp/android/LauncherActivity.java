@@ -165,16 +165,16 @@ public final class LauncherActivity extends AppCompatActivity {
         col.addView(statusLabel, matchWrap());
 
         // Authentic 1:1 Snakes full-bleed pointed-hexagon menu bars
-        btnImportPkg = makeRailButton("Import .ZIP / .SIS / .SISX", SnakesUi.HexBarButton.Style.PRIMARY, 48f);
+        btnImportPkg = makeRailButton(getString(R.string.launcher_btn_import_pkg), SnakesUi.HexBarButton.Style.PRIMARY, 48f);
         btnImportPkg.setOnClickListener(v -> packagePicker.launch(new String[] { "*/*" }));
         col.addView(btnImportPkg, railLp(dp(12)));
 
-        btnImportFolder = makeRailButton("Import Game Folder", SnakesUi.HexBarButton.Style.SECONDARY, 46f);
+        btnImportFolder = makeRailButton(getString(R.string.launcher_btn_import_folder), SnakesUi.HexBarButton.Style.SECONDARY, 46f);
         btnImportFolder.setOnClickListener(v -> folderPicker.launch(null));
         col.addView(btnImportFolder, railLp(dp(12)));
 
         // Only shown if user previously played & cleared assets to switch editions
-        btnExportSaves = makeRailButton("Export Save Backup", SnakesUi.HexBarButton.Style.SECONDARY, 44f);
+        btnExportSaves = makeRailButton(getString(R.string.launcher_btn_export_saves), SnakesUi.HexBarButton.Style.SECONDARY, 44f);
         btnExportSaves.setOnClickListener(v -> saveExportPicker.launch("snakes-saves-backup.zip"));
         btnExportSaves.setVisibility(View.GONE);
         col.addView(btnExportSaves, railLp(dp(12)));
@@ -240,20 +240,20 @@ public final class LauncherActivity extends AppCompatActivity {
         }
         if (statusLabel != null) {
             statusLabel.setTextColor(SnakesUi.TEXT_SELECTED);
-            statusLabel.setText("Import your N-Gage or Symbian S60 game files");
+            statusLabel.setText(getString(R.string.launcher_prompt_import));
         }
         if (saveNoteLabel != null) {
             if (hasSaves) {
-                saveNoteLabel.setText("Existing saves kept (" + GameDataManager.getSaveCount(this) + " file(s))");
+                saveNoteLabel.setText(getString(R.string.launcher_note_saves_kept, GameDataManager.getSaveCount(this)));
             } else {
-                saveNoteLabel.setText("Supports N-Gage .ZIP and Symbian S60 .SIS / .SISX");
+                saveNoteLabel.setText(getString(R.string.launcher_note_supported));
             }
         }
     }
 
     private void handlePackageSelected(Uri uri) {
         if (uri == null) return;
-        setImporting(true, "Importing Snakes files...");
+        setImporting(true, getString(R.string.launcher_busy_import_pkg));
         ioExec.execute(() -> {
             GameDataManager.ImportResult res = GameDataManager.importPackage(this, uri);
             runOnUiThread(() -> onImportFinished(res));
@@ -262,7 +262,7 @@ public final class LauncherActivity extends AppCompatActivity {
 
     private void handleFolderSelected(Uri treeUri) {
         if (treeUri == null) return;
-        setImporting(true, "Importing Snakes folder...");
+        setImporting(true, getString(R.string.launcher_busy_import_folder));
         ioExec.execute(() -> {
             GameDataManager.ImportResult res = GameDataManager.importFolder(this, treeUri);
             runOnUiThread(() -> onImportFinished(res));
@@ -271,7 +271,7 @@ public final class LauncherActivity extends AppCompatActivity {
 
     private void handleSaveExportSelected(Uri uri) {
         if (uri == null) return;
-        setImporting(true, "Exporting save backup...");
+        setImporting(true, getString(R.string.launcher_busy_export_saves));
         ioExec.execute(() -> {
             GameDataManager.ImportResult res = GameDataManager.exportSavesZip(this, uri);
             runOnUiThread(() -> {
@@ -284,7 +284,7 @@ public final class LauncherActivity extends AppCompatActivity {
     private void onImportFinished(GameDataManager.ImportResult res) {
         setImporting(false, null);
         if (res.ok) {
-            setStatus(SnakesUi.ACCENT_GREEN, "Ready! Launching Snakes...");
+            setStatus(SnakesUi.ACCENT_GREEN, getString(R.string.launcher_ready_launching));
             uiHandler.postDelayed(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     launchGameAndFinish();

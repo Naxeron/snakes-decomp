@@ -128,23 +128,25 @@ public final class GameDataManager {
         File appDir = getAppDir(ctx);
         if (!appDir.isDirectory()) {
             return new DataStatus(false, 0, Collections.emptyList(),
-                    "No game files imported yet.\nImport a Snakes .ZIP archive, a Symbian .SIS / .SISX installer (N-Gage, S60 2nd / N70, or S60 3rd), or an extracted folder.",
-                    "No game files imported");
+                    ctx.getString(R.string.gdm_no_files_summary),
+                    ctx.getString(R.string.gdm_no_files_short));
         }
 
         Validation v = validateDirectory(appDir);
         if (v.ready) {
             return new DataStatus(true, v.totalFiles, v.missing,
-                    v.editionLabel + " (" + v.totalFiles + " files ready)",
-                    v.editionLabel + "  \u2022  Ready");
+                    ctx.getString(R.string.gdm_ready_summary, v.editionLabel, v.totalFiles),
+                    ctx.getString(R.string.gdm_ready_short, v.editionLabel));
         }
 
-        StringBuilder sb = new StringBuilder("Missing required files: ");
+        StringBuilder sb = new StringBuilder();
         for (int i = 0; i < v.missing.size(); i++) {
             if (i > 0) sb.append(", ");
             sb.append(v.missing.get(i));
         }
-        return new DataStatus(false, v.totalFiles, v.missing, sb.toString(), "Incomplete game files");
+        return new DataStatus(false, v.totalFiles, v.missing,
+                ctx.getString(R.string.gdm_missing_prefix, sb.toString()),
+                ctx.getString(R.string.gdm_incomplete_short));
     }
 
     public static boolean hasSaveFiles(Context ctx) {
@@ -172,7 +174,9 @@ public final class GameDataManager {
 
     public static String getSaveSummary(Context ctx) {
         int count = getSaveCount(ctx);
-        return count == 0 ? "No save data yet" : (count + " save file(s) stored in app data");
+        return count == 0
+                ? ctx.getString(R.string.gdm_no_save_data)
+                : ctx.getString(R.string.gdm_save_summary, count);
     }
 
     /**
@@ -192,8 +196,9 @@ public final class GameDataManager {
             }
         }
         int saves = getSaveCount(ctx);
-        String saveStr = (saves == 0) ? "No saves" : (saves == 1 ? "1 save" : (saves + " saves"));
-        return ed + " - " + saveStr;
+        if (saves == 0) return ctx.getString(R.string.gdm_compact_no_saves, ed);
+        if (saves == 1) return ctx.getString(R.string.gdm_compact_one_save, ed);
+        return ctx.getString(R.string.gdm_compact_many_saves, ed, saves);
     }
 
     /**
@@ -211,13 +216,13 @@ public final class GameDataManager {
             }
         }
         if (toPack.isEmpty()) {
-            return new ImportResult(false, "No save data found yet. Play a game first before exporting saves.", 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_export_no_saves), 0);
         }
 
         int exported = 0;
         try (OutputStream raw = ctx.getContentResolver().openOutputStream(outUri)) {
             if (raw == null) {
-                return new ImportResult(false, "Unable to open destination file for writing.", 0);
+                return new ImportResult(false, ctx.getString(R.string.gdm_err_open_dest), 0);
             }
             try (ZipOutputStream zos = new ZipOutputStream(raw)) {
                 byte[] buf = new byte[16384];
@@ -235,9 +240,9 @@ public final class GameDataManager {
                 }
             }
         } catch (IOException e) {
-            return new ImportResult(false, "Failed to export save backup: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_export_failed, e.getMessage()), 0);
         }
-        return new ImportResult(true, "Exported " + exported + " save file(s) to ZIP backup!", exported);
+        return new ImportResult(true, ctx.getString(R.string.gdm_export_ok, exported), exported);
     }
 
     /**
@@ -252,7 +257,7 @@ public final class GameDataManager {
         try (InputStream raw = ctx.getContentResolver().openInputStream(inUri)) {
             if (raw == null) {
                 deleteRecursive(stageDir);
-                return new ImportResult(false, "Unable to open selected save backup.", 0);
+                return new ImportResult(false, ctx.getString(R.string.gdm_err_open_save_backup), 0);
             }
             try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw))) {
                 ZipEntry entry;
@@ -276,13 +281,12 @@ public final class GameDataManager {
             }
         } catch (IOException e) {
             deleteRecursive(stageDir);
-            return new ImportResult(false, "Failed to read save backup ZIP: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_read_save_zip, e.getMessage()), 0);
         }
 
         if (restored == 0) {
             deleteRecursive(stageDir);
-            return new ImportResult(false,
-                    "No Snakes save files (sno.bin / sts.bin) were found inside this ZIP backup.", 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_no_saves_zip), 0);
         }
 
         File saveDir = getSaveDir(ctx);
@@ -300,10 +304,10 @@ public final class GameDataManager {
             }
         } catch (IOException e) {
             deleteRecursive(stageDir);
-            return new ImportResult(false, "Failed to install restored saves: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_install_saves, e.getMessage()), 0);
         }
         deleteRecursive(stageDir);
-        return new ImportResult(true, "Restored " + restored + " save file(s) from backup!", restored);
+        return new ImportResult(true, ctx.getString(R.string.gdm_restore_ok, restored), restored);
     }
 
     public static void clearGameData(Context ctx) {
@@ -336,10 +340,10 @@ public final class GameDataManager {
         try {
             mainFiles = am.list(mainAssetDir);
         } catch (IOException e) {
-            return new ImportResult(false, "Failed to inspect bundled assets: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_inspect_bundled, e.getMessage()), 0);
         }
         if (mainFiles == null || mainFiles.length == 0) {
-            return new ImportResult(false, "No bundled game assets present.", 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_no_bundled), 0);
         }
 
         File stageRoot = new File(ctx.getCacheDir(), "bundled_stage_" + System.currentTimeMillis());
@@ -373,7 +377,7 @@ public final class GameDataManager {
             }
         } catch (IOException e) {
             deleteRecursive(stageRoot);
-            return new ImportResult(false, "Failed to unpack bundled game files: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_unpack_bundled, e.getMessage()), 0);
         }
 
         return finalizeStagedImport(ctx, stageRoot, stageMain, stageAlt, extracted);
@@ -394,7 +398,7 @@ public final class GameDataManager {
         int hdrLen = 0;
         try (InputStream raw = ctx.getContentResolver().openInputStream(uri)) {
             if (raw == null) {
-                return new ImportResult(false, "Unable to open the selected file.", 0);
+                return new ImportResult(false, ctx.getString(R.string.gdm_err_open_file), 0);
             }
             while (hdrLen < hdr.length) {
                 int n = raw.read(hdr, hdrLen, hdr.length - hdrLen);
@@ -402,7 +406,7 @@ public final class GameDataManager {
                 hdrLen += n;
             }
         } catch (IOException e) {
-            return new ImportResult(false, "Failed to read selected file: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_read_file, e.getMessage()), 0);
         }
 
         if (hdrLen >= 4 && hdr[0] == 'P' && hdr[1] == 'K'
@@ -414,21 +418,18 @@ public final class GameDataManager {
             return importSisUri(ctx, uri);
         }
 
-        return new ImportResult(false,
-                "Unsupported file format.\n\n"
-                        + "Please choose a Snakes .ZIP archive or a Symbian .SIS / .SISX installer (N-Gage, S60 2nd Edition / N70, or S60 3rd Edition).",
-                0);
+        return new ImportResult(false, ctx.getString(R.string.gdm_err_unsupported), 0);
     }
 
     private static ImportResult importSisUri(Context ctx, Uri sisUri) {
         byte[] sisBytes;
         try (InputStream raw = ctx.getContentResolver().openInputStream(sisUri)) {
             if (raw == null) {
-                return new ImportResult(false, "Unable to open the selected SIS/SISX file.", 0);
+                return new ImportResult(false, ctx.getString(R.string.gdm_err_open_sis), 0);
             }
             sisBytes = readAllBytesCapped(raw, MAX_SIS_BYTES);
         } catch (IOException e) {
-            return new ImportResult(false, "Failed to read SIS/SISX file: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_read_sis, e.getMessage()), 0);
         }
         return extractSisBytesAndInstall(ctx, sisBytes);
     }
@@ -444,7 +445,7 @@ public final class GameDataManager {
             extracted = SymbianSisExtractor.extract(sisBytes, stageMain);
         } catch (IOException e) {
             deleteRecursive(stageRoot);
-            return new ImportResult(false, "Failed to unpack Symbian SIS/SISX installer: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_unpack_sis, e.getMessage()), 0);
         }
         return finalizeStagedImport(ctx, stageRoot, stageMain, stageAlt, extracted);
     }
@@ -457,7 +458,7 @@ public final class GameDataManager {
         // Pass 1: locate extracted Snakes assets (6r45-zz01.pak/.pakc or 6r45_1.app) or embedded .sis/.sisx
         try (InputStream raw = ctx.getContentResolver().openInputStream(zipUri)) {
             if (raw == null) {
-                return new ImportResult(false, "Unable to open the selected archive.", 0);
+                return new ImportResult(false, ctx.getString(R.string.gdm_err_open_archive), 0);
             }
             try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw))) {
                 ZipEntry entry;
@@ -477,7 +478,7 @@ public final class GameDataManager {
                 }
             }
         } catch (IOException e) {
-            return new ImportResult(false, "Failed to read ZIP archive: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_read_zip, e.getMessage()), 0);
         }
 
         // If no extracted PAKs were found directly, check for a Symbian .SIS / .SISX inside the ZIP
@@ -495,13 +496,10 @@ public final class GameDataManager {
                     lastErr = res.message;
                 }
                 return new ImportResult(false,
-                        lastErr != null ? lastErr
-                                : "The .SIS/.SISX file inside this ZIP does not contain Snakes game assets (6r45-zz01..05.pak/.pakc).",
+                        lastErr != null ? lastErr : ctx.getString(R.string.gdm_err_sis_no_assets),
                         0);
             }
-            return new ImportResult(false,
-                    "Could not find Snakes game files (6r45-zz01.pak/.pakc or a Snakes .SIS/.SISX) inside this ZIP archive.",
-                    0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_zip_no_assets), 0);
         }
 
         // Check for optional sibling 6r45/ folder next to 6r45_1/
@@ -519,7 +517,7 @@ public final class GameDataManager {
         try (InputStream raw = ctx.getContentResolver().openInputStream(zipUri)) {
             if (raw == null) {
                 deleteRecursive(stageRoot);
-                return new ImportResult(false, "Unable to reopen the selected archive.", 0);
+                return new ImportResult(false, ctx.getString(R.string.gdm_err_reopen_archive), 0);
             }
             try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw))) {
                 ZipEntry entry;
@@ -548,7 +546,7 @@ public final class GameDataManager {
             }
         } catch (IOException e) {
             deleteRecursive(stageRoot);
-            return new ImportResult(false, "Error extracting ZIP archive: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_extract_zip, e.getMessage()), 0);
         }
 
         return finalizeStagedImport(ctx, stageRoot, stageMain, stageAlt, extracted);
@@ -561,7 +559,7 @@ public final class GameDataManager {
     public static ImportResult importFolder(Context ctx, Uri treeUri) {
         DocumentFile root = DocumentFile.fromTreeUri(ctx, treeUri);
         if (root == null || !root.isDirectory()) {
-            return new ImportResult(false, "Could not access the selected folder.", 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_open_folder), 0);
         }
 
         DocumentFile[] bestSis = new DocumentFile[] { null };
@@ -570,9 +568,7 @@ public final class GameDataManager {
             if (bestSis[0] != null) {
                 return importSisUri(ctx, bestSis[0].getUri());
             }
-            return new ImportResult(false,
-                    "Could not find Snakes game files (6r45-zz01.pak/.pakc or a .SIS/.SISX installer) in the selected folder.",
-                    0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_folder_no_assets), 0);
         }
 
         DocumentFile siblingDir = null;
@@ -601,7 +597,7 @@ public final class GameDataManager {
             }
         } catch (IOException e) {
             deleteRecursive(stageRoot);
-            return new ImportResult(false, "Error copying files from folder: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_copy_folder, e.getMessage()), 0);
         }
 
         return finalizeStagedImport(ctx, stageRoot, stageMain, stageAlt, copied);
@@ -634,6 +630,8 @@ public final class GameDataManager {
             }
         }
 
+        /* .r01/.rsc resource files are now optional (all 6 locales are embedded in port/lang/*.json),
+         * but inspect if present to distinguish S60v3 vs N-Gage editions. */
         File matchedRsc = null;
         for (String cand : RESOURCE_CANDIDATES) {
             File rf = findFileCaseInsensitive(dir, cand);
@@ -641,9 +639,6 @@ public final class GameDataManager {
                 matchedRsc = rf;
                 break;
             }
-        }
-        if (matchedRsc == null) {
-            missing.add("6r45_1.r01 (or 6r45_1b.r01)");
         }
 
         File appBin = findFileCaseInsensitive(dir, "6r45_1.app");
@@ -668,13 +663,11 @@ public final class GameDataManager {
         Validation v = validateDirectory(stageMain);
         if (!v.ready) {
             deleteRecursive(stageRoot);
-            if (v.missing.size() >= 6) {
-                return new ImportResult(false,
-                        "This package does not contain Nokia Snakes (6R45) game files. "
-                                + "Expected 6r45-zz01..05.pak/.pakc and 6r45_1.r01/.rsc.", 0);
+            if (v.missing.size() >= 5) {
+                return new ImportResult(false, ctx.getString(R.string.gdm_err_not_snakes), 0);
             }
             return new ImportResult(false,
-                    "Incomplete Snakes game files. Missing: " + String.join(", ", v.missing), 0);
+                    ctx.getString(R.string.gdm_err_incomplete, String.join(", ", v.missing)), 0);
         }
 
         File appsRoot = getAppsRoot(ctx);
@@ -689,12 +682,12 @@ public final class GameDataManager {
             }
         } catch (IOException e) {
             deleteRecursive(stageRoot);
-            return new ImportResult(false, "Failed to install imported files: " + e.getMessage(), 0);
+            return new ImportResult(false, ctx.getString(R.string.gdm_err_install_files, e.getMessage()), 0);
         }
 
         deleteRecursive(stageRoot);
         return new ImportResult(true,
-                "Imported " + v.editionLabel + " (" + count + " files) successfully!", count);
+                ctx.getString(R.string.gdm_import_ok, v.editionLabel, count), count);
     }
 
     private static DocumentFile findDirContainingGameAssets(

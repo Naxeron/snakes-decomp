@@ -14,6 +14,7 @@
 #include "audio_groove.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/i18n.h"
 #include "../runtime/symbian.h"
 
 #include <string.h>
@@ -766,13 +767,7 @@ bool decomp_sprite_apply_fade_lut(Cpu *cpu) {
  * 3. CLocalization (0x1008D3B4..0x1008E1C4, 0x10094918)
  * ========================================================================= */
 int32_t loc_map_language(int32_t symbian_lang) {
-    switch (symbian_lang) {
-        case 2: case 11: case 21: case 24: case 51: return 2; /* French */
-        case 3: case 12: case 22:                   return 3; /* German */
-        case 4: case 44: case 82: case 83:          return 4; /* Spanish */
-        case 5: case 61:                            return 5; /* Italian */
-        default:                                    return 1; /* English */
-    }
+    return i18n_lang_from_symbian(symbian_lang);
 }
 
 bool decomp_loc_map_language(Cpu *cpu) {
@@ -843,6 +838,7 @@ static void loc_set_language_l_impl(Cpu *cpu, uint32_t self_va, int32_t lang) {
     loc_reset_impl(cpu, self_va);
     int32_t mapped = loc_map_language(lang);
     mem_w32(self_va + 0x18u, (uint32_t)mapped);
+    i18n_set_lang(mapped);
 
     /* Build "<basePath_without_ext>.R%02d" using TParse / RResourceFile HLE */
     uint32_t saved_sp = cpu->r[13];
@@ -852,11 +848,12 @@ static void loc_set_language_l_impl(Cpu *cpu, uint32_t self_va, int32_t lang) {
     uint32_t parse_va = cpu->r[13] + 0x26Cu;
 
     call_guest(cpu, 0x10093C4Cu, parse_va, 0, 0, 0); /* TParse() */
-    /* ext = ".R%02d" */
+    /* ext = ".R%02d" using Symbian TLanguage code (01..05, 16=Russian) */
+    int32_t sym_code = i18n_lang_to_symbian(mapped);
     char ext_str[8];
     ext_str[0] = '.'; ext_str[1] = 'R';
-    ext_str[2] = (char)('0' + (mapped / 10) % 10);
-    ext_str[3] = (char)('0' + (mapped % 10));
+    ext_str[2] = (char)('0' + (sym_code / 10) % 10);
+    ext_str[3] = (char)('0' + (sym_code % 10));
     ext_str[4] = '\0';
     mem_w32(ext_va + 0u, ((uint32_t)DES_BUF << 28) | 4u);
     mem_w32(ext_va + 4u, 5u);

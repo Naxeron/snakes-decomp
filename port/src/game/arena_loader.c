@@ -14,7 +14,9 @@
 #include "entities.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/i18n.h"
 
+#include <ctype.h>
 #include <string.h>
 
 extern void recomp_call(Cpu *cpu, uint32_t addr);
@@ -111,6 +113,43 @@ static inline const uint8_t *skip_past_char(const uint8_t *p, uint8_t ch) {
         if (*p++ == ch) break;
     }
     return p;
+}
+
+static void write_arena_u16_slot(uint32_t dst_va, const char *utf8, bool wrap_quotes) {
+    memset(mem_ptr(dst_va), 0, 0x100u);
+    if (!utf8) return;
+    uint16_t tmp[122];
+    size_t n = i18n_utf8_to_u16(utf8, tmp, 120u);
+    uint32_t out_va = dst_va;
+    if (wrap_quotes) {
+        mem_w16(out_va, '"');
+        out_va += 2u;
+    }
+    for (size_t i = 0; i < n; i++) {
+        uint16_t ch = tmp[i];
+        if (ch <= 0x1Fu) ch = 0x20u;
+        mem_w16(out_va, ch);
+        out_va += 2u;
+    }
+    if (wrap_quotes) {
+        mem_w16(out_va, '"');
+        out_va += 2u;
+    }
+    mem_w16(out_va, 0u);
+}
+
+static void extract_level_stem_lower(const char *filename, char *out, size_t cap) {
+    if (!filename || cap == 0) { if (out && cap) out[0] = '\0'; return; }
+    const char *base = filename;
+    for (const char *p = filename; *p; p++) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    size_t n = 0;
+    while (base[n] && base[n] != '.' && n + 1 < cap) {
+        out[n] = (char)tolower((unsigned char)base[n]);
+        n++;
+    }
+    out[n] = '\0';
 }
 
 /* ================= CArena::LoadLevelL (0x10045B70) ================= */
@@ -894,10 +933,59 @@ static void arena_load_level_l(Cpu *cpu, CArena *a, uint32_t arena_va,
         bitstream_destroy(&bs);
     }
 
-    /* Fallback level name: copy filename16 into all 5 language name buffers if empty */
+    /* Overlay repo/embedded localized level names & tutorial briefings for all 6 languages.
+     * Slots 1..5 hold EN..IT; slot 0 (unused by 1..5) safely holds Russian (lang 6)
+     * without overflowing CArena::iTailBuf (exact sizeof == 0x12FFC). */
+    {
+        char stem[64];
+        extract_level_stem_lower(filename, stem, sizeof(stem));
+        static const struct { int lang; uint32_t slot; } kLangSlots[I18N_LANG_COUNT] = {
+            { I18N_LANG_EN, 1u },
+            { I18N_LANG_FR, 2u },
+            { I18N_LANG_DE, 3u },
+            { I18N_LANG_ES, 4u },
+            { I18N_LANG_IT, 5u },
+            { I18N_LANG_RU, 0u }
+        };
+        bool has_ru_name = false;
+        bool has_ru_intro = false;
+        for (int k = 0; k < I18N_LANG_COUNT; k++) {
+            int lang = kLangSlots[k].lang;
+            uint32_t slot = kLangSlots[k].slot;
+            const char *lname = i18n_level_name(lang, stem);
+            if (lname && lname[0]) {
+                write_arena_u16_slot(arena_va + 0xF3F8u + slot * 0x100u, lname, true);
+                if (lang == I18N_LANG_RU) has_ru_name = true;
+            }
+            if (i18n_intro_line(lang, stem, 0) != NULL) {
+                for (int tidx = 0; tidx < 9; tidx++) {
+                    const char *line_s = i18n_intro_line(lang, stem, tidx);
+                    uint32_t dst_va = arena_va + 0xF9F8u + (uint32_t)tidx * 0x600u + slot * 0x100u;
+                    write_arena_u16_slot(dst_va, line_s ? line_s : "", false);
+                }
+                if (lang == I18N_LANG_RU) has_ru_intro = true;
+            }
+        }
+        /* For custom/S60v3-only levels not listed in locale JSONs, mirror EN slot 1 into slot 0.
+         * Never mirror per-line when a Russian intro exists, or shorter Russian briefings and
+         * blank spacer lines would inherit leftover English lines from slot 1. */
+        if (!has_ru_name && mem_r16(arena_va + 0xF3F8u) == 0 && mem_r16(arena_va + 0xF4F8u) != 0) {
+            memcpy(mem_ptr(arena_va + 0xF3F8u), mem_ptr(arena_va + 0xF4F8u), 0x100u);
+        }
+        if (!has_ru_intro) {
+            for (int tidx = 0; tidx < 9; tidx++) {
+                uint32_t base_off = 0xF9F8u + (uint32_t)tidx * 0x600u;
+                if (mem_r16(arena_va + base_off) == 0 && mem_r16(arena_va + base_off + 0x100u) != 0) {
+                    memcpy(mem_ptr(arena_va + base_off), mem_ptr(arena_va + base_off + 0x100u), 0x100u);
+                }
+            }
+        }
+    }
+
+    /* Fallback level name: copy filename16 into all language name buffers if empty */
     if (mem_r16(arena_va + 0xF4F8u) == 0 && filename16_va != 0) {
-        for (int lang = 1; lang <= 5; lang++) {
-            uint32_t dst_va = arena_va + 0xF3F8u + (uint32_t)lang * 0x100u;
+        for (int slot = 0; slot <= 5; slot++) {
+            uint32_t dst_va = arena_va + 0xF3F8u + (uint32_t)slot * 0x100u;
             uint32_t src = filename16_va;
             uint32_t dst = dst_va;
             for (;;) {

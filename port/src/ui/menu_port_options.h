@@ -37,6 +37,7 @@
 #define MENU_ITEM_PORT_MP_SETUP       0x0204u
 #define MENU_ITEM_PORT_HD_AUDIO       0x0220u
 #define MENU_ITEM_PORT_REVERB         0x0221u
+#define MENU_ITEM_LANG_RU             0x0225u
 
 /* Initialize / reset port menu runtime state (call after hle_init) */
 void menu_port_init(void);

@@ -4,8 +4,31 @@ project(snakes_recomp C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+set(SNAKES_LOCALE_FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/lang/en.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lang/fr.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lang/de.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lang/es.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lang/it.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lang/ru.json"
+)
+set(SNAKES_LOCALE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/lang_embed.h")
+
+add_custom_command(
+    OUTPUT "${SNAKES_LOCALE_HEADER}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/lang"
+        "-DOUTPUT_FILE=${SNAKES_LOCALE_HEADER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_locales.cmake"
+    DEPENDS ${SNAKES_LOCALE_FILES} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_locales.cmake"
+    COMMENT "Embedding locale JSON files into lang_embed.h"
+    VERBATIM
+)
+
 set(SNAKES_SOURCES
+    "${SNAKES_LOCALE_HEADER}"
     src/main.c
+    src/runtime/i18n.c
     src/runtime/mem.c
     src/runtime/rodata_synth.c
     src/runtime/s60_assets.c
@@ -90,6 +113,7 @@ if(ANDROID)
 
     target_include_directories(main PRIVATE
         src
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
     )
 
     target_link_libraries(main PRIVATE
@@ -138,7 +162,10 @@ else()
 
     add_executable(snakes_recomp ${SNAKES_SOURCES})
 
-    target_include_directories(snakes_recomp PRIVATE src)
+    target_include_directories(snakes_recomp PRIVATE
+        src
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    )
 
     target_link_libraries(snakes_recomp PRIVATE
         ${SNAKES_SDL3_TARGET}

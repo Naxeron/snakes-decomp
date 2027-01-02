@@ -8,6 +8,7 @@
 #include "../ui/menu_port_options.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
+#include "../runtime/i18n.h"
 
 #include <string.h>
 
@@ -887,6 +888,7 @@ bool decomp_engine_on_button_pressed(Cpu *cpu) {
         case 0x1F: mem_w32(eng + 0x19A4u, 5); break;
         case 0x20: mem_w32(eng + 0x19A4u, 3); break;
         case 0x21: mem_w32(eng + 0x19A4u, 4); break;
+        case MENU_ITEM_LANG_RU: mem_w32(eng + 0x19A4u, I18N_LANG_RU); break;
         default: break;
         }
         if (item_id != 7 && item_id != 1) {

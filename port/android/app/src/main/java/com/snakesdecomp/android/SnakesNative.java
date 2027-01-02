@@ -128,4 +128,5 @@ public final class SnakesNative {
     public static native int   nativePollFileActionRequest();
     public static native void  nativeSetFilesStatus(String status, int tone, boolean reloadSaves);
     public static native void  nativeSetSendGameStatus(int state, int progressPct, String status);
+    public static native String nativeGetLangCode();
 }

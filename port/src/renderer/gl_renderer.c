@@ -8,6 +8,7 @@
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
 #include "../runtime/font.h"
+#include "../runtime/i18n.h"
 #include "../runtime/interp.h"
 #include "../platform/android_bridge.h"
 #include "../platform/touch_controls.h"
@@ -2313,8 +2314,9 @@ void gl_ui_radial_glow(float cx, float cy, float radius, float r, float g, float
 void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
                          float r, float g, float b, float a) {
     if (!s_ui_active || !ascii || ascii[0] == '\0' || px_height <= 1.0f || a <= 0.002f) return;
-    int len = (int)strlen(ascii);
-    if (len > 48) len = 48;
+    uint16_t u16[48];
+    int len = (int)i18n_utf8_to_u16(ascii, u16, 48u);
+    if (len <= 0) return;
 
     if (g_cfg.hd_renderer && g_cfg.hd_font && gl_text_is_ft_ready()) {
         const int style = 2;
@@ -2322,7 +2324,7 @@ void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
         float sc = px_height / cap_ref;
         float total_w = 0.0f;
         for (int i = 0; i < len; i++) {
-            total_w += gl_text_get_glyph(style, (uint16_t)(unsigned char)ascii[i])->adv * sc;
+            total_w += gl_text_get_glyph(style, u16[i])->adv * sc;
         }
         float x = cx - total_w * 0.5f;
         float base_y = cy + px_height * 0.5f;
@@ -2333,7 +2335,7 @@ void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
             float sh_y = px_height * (0.65f / 7.8f);
             float sx = x;
             for (int i = 0; i < len; i++) {
-                const GlAtlasGlyph *ag = gl_text_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
+                const GlAtlasGlyph *ag = gl_text_get_glyph(style, u16[i]);
                 if (ag->bw > 0.0f && ag->bh > 0.0f) {
                     float gx0 = sx + ag->bl * sc + sh_x;
                     float gy0 = base_y - ag->bt * sc + sh_y;
@@ -2344,7 +2346,7 @@ void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
             }
         }
         for (int i = 0; i < len; i++) {
-            const GlAtlasGlyph *ag = gl_text_get_glyph(style, (uint16_t)(unsigned char)ascii[i]);
+            const GlAtlasGlyph *ag = gl_text_get_glyph(style, u16[i]);
             if (ag->bw > 0.0f && ag->bh > 0.0f) {
                 float gx0 = x + ag->bl * sc;
                 float gy0 = base_y - ag->bt * sc;
@@ -2361,12 +2363,12 @@ void gl_ui_text_centered(const char *ascii, float cx, float cy, float px_height,
     if (sc < 1.0f) sc = 1.0f;
     int total_adv = 0;
     for (int i = 0; i < len; i++) {
-        total_adv += font_char_advance((uint16_t)(unsigned char)ascii[i], style);
+        total_adv += font_char_advance(u16[i], style);
     }
     float x = cx - ((float)total_adv * sc) * 0.5f;
     float top_y = cy - (8.0f * sc) * 0.5f;
     for (int i = 0; i < len; i++) {
-        uint16_t ch = (uint16_t)(unsigned char)ascii[i];
+        uint16_t ch = u16[i];
         const BitmapGlyph *bg = font_get_glyph(ch);
         const BitmapGlyph *bo = font_get_bold_override(ch);
         for (int ry = 0; ry < 9; ry++) {

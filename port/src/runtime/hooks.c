@@ -1,4 +1,5 @@
 #include "hooks.h"
+#include "i18n.h"
 #include "mem.h"
 #include "hle.h"
 #include "../renderer/gl_renderer.h"
@@ -87,9 +88,9 @@ VisualPreset hooks_get_visual_preset(void) {
 
 const char *hooks_visual_preset_name(VisualPreset preset) {
     switch (preset) {
-        case VISUAL_PRESET_VANILLA:  return "Vanilla";
-        case VISUAL_PRESET_UPGRADED: return "Upgraded";
-        default:                     return "Custom";
+        case VISUAL_PRESET_VANILLA:  return i18n_ui("preset_vanilla");
+        case VISUAL_PRESET_UPGRADED: return i18n_ui("preset_upgraded");
+        default:                     return i18n_ui("preset_custom");
     }
 }
 
@@ -142,23 +143,23 @@ ControlsPreset hooks_get_controls_preset(void) {
 
 const char *hooks_controls_preset_name(ControlsPreset preset) {
     switch (preset) {
-        case CTRL_PRESET_ORIGINAL: return "Original";
-        case CTRL_PRESET_CRISP:    return "Crisp";
-        case CTRL_PRESET_ARCADE:   return "Arcade";
-        default:                   return "Custom";
+        case CTRL_PRESET_ORIGINAL: return i18n_ui("preset_original");
+        case CTRL_PRESET_CRISP:    return i18n_ui("preset_crisp");
+        case CTRL_PRESET_ARCADE:   return i18n_ui("preset_arcade");
+        default:                   return i18n_ui("preset_custom");
     }
 }
 
 const char *hooks_sprite_mode_name(int mode) {
     switch (mode) {
-        case SPRITE_MODE_PIXEL:   return "Pixel";
-        case SPRITE_MODE_SMOOTH:  return "Sharp AA";
-        case SPRITE_MODE_4XBRZ:   return "4xBRZ";
-        case SPRITE_MODE_6XBRZ:   return "6xBRZ";
-        case SPRITE_MODE_BICUBIC: return "Bicubic";
-        case SPRITE_MODE_JINC:    return "Jinc";
-        case SPRITE_MODE_MMPX:    return "MMPX";
-        default:                  return "4xBRZ";
+        case SPRITE_MODE_PIXEL:   return i18n_ui("sprite_pixel");
+        case SPRITE_MODE_SMOOTH:  return i18n_ui("sprite_smooth");
+        case SPRITE_MODE_4XBRZ:   return i18n_ui("sprite_4xbrz");
+        case SPRITE_MODE_6XBRZ:   return i18n_ui("sprite_6xbrz");
+        case SPRITE_MODE_BICUBIC: return i18n_ui("sprite_bicubic");
+        case SPRITE_MODE_JINC:    return i18n_ui("sprite_jinc");
+        case SPRITE_MODE_MMPX:    return i18n_ui("sprite_mmpx");
+        default:                  return i18n_ui("sprite_4xbrz");
     }
 }
 

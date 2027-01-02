@@ -57,6 +57,11 @@ static inline uint32_t loc_get(Cpu *cpu, uint32_t loc_va, uint32_t id) {
     return call_guest_fn(cpu, 0x1008D7F4u, loc_va, id, 0, 0);
 }
 
+static inline uint32_t arena_lang_slot(uint32_t eng_va) {
+    uint32_t lang = mem_r32(eng_va + ENG_OFF_LANG_ID);
+    return (lang >= 1u && lang <= 5u) ? lang : 0u;
+}
+
 static inline uint32_t fade_gray(uint32_t n) {
     n &= 0xFu;
     return (n << 8) | (n << 4) | n;
@@ -304,12 +309,12 @@ static void draw_state_arena_preview(Cpu *cpu, uint32_t eng_va) {
     mem_w32(arena_va + 8u, 1u);
     call_guest_fn(cpu, 0x1003F08Cu, arena_va, rend_va, 0, 0);
 
-    uint32_t lang = mem_r32(eng_va + ENG_OFF_LANG_ID);
+    uint32_t lslot = arena_lang_slot(eng_va);
     int32_t y = 5;
     for (int32_t i = 0; i <= 8; i++) {
         uint32_t base = mem_r32(eng_va + ENG_OFF_ARENA) + 0xF9F8u + (uint32_t)(i * 0x600);
         if (base != 0) {
-            submit_text_cstr(cpu, rend_va, 0, y, base + (lang << 8),
+            submit_text_cstr(cpu, rend_va, 0, y, base + (lslot << 8),
                              0x0FFFu, 0xB0, 0x14, 0, 0, 0);
             y += 15;
         }
@@ -403,7 +408,7 @@ static void draw_state_level_intro(Cpu *cpu, uint32_t eng_va) {
             uint32_t hdr = format_level_header(cpu, loc_va, get_cur_level_display_num(eng_va));
             uint32_t col = (t <= 31) ? fade : 0x0FFFu;
             submit_text_des(cpu, rend_va, 0, 4, hdr, col, 0xB0, 0x14, 0, 0, 0);
-            uint32_t name_va = arena_va + 0xF3F8u + (mem_r32(eng_va + ENG_OFF_LANG_ID) << 8);
+            uint32_t name_va = arena_va + 0xF3F8u + (arena_lang_slot(eng_va) << 8);
             submit_text_cstr(cpu, rend_va, 0, 0x1B, name_va, col, 0xB0, 0x14, 1, 0, 0);
         }
 
@@ -492,7 +497,7 @@ static void draw_state_level_intro(Cpu *cpu, uint32_t eng_va) {
         uint32_t timer_spr = mem_r32(mem_r32(eng_va + ENG_OFF_COUNTDOWN_TIMER) + 4u);
 
         if (t <= 15) {
-            uint32_t name_va = arena_va + 0xF3F8u + (mem_r32(eng_va + ENG_OFF_LANG_ID) << 8);
+            uint32_t name_va = arena_va + 0xF3F8u + (arena_lang_slot(eng_va) << 8);
             submit_text_cstr(cpu, rend_va, 0, 0x1B, name_va, fade_out, 0xB0, 0x14, 1, 0, 0);
             uint32_t hdr = format_level_header(cpu, loc_va, get_cur_level_display_num(eng_va));
             submit_text_des(cpu, rend_va, 0, 4, hdr, fade_out, 0xB0, 0x14, 0, 0, 0);
@@ -561,7 +566,7 @@ static void draw_state_mp_level_intro(Cpu *cpu, uint32_t eng_va) {
             uint32_t col = (t <= 31) ? fade_gray((uint32_t)t) : 0x0FFFu;
             uint32_t hdr = format_level_header(cpu, get_loc_mgr(eng_va), get_cur_level_display_num(eng_va));
             submit_text_des(cpu, rend_va, 0, 4, hdr, col, 0xB0, 0x14, 0, 0, 0);
-            uint32_t name_va = arena_va + 0xF3F8u + (mem_r32(eng_va + ENG_OFF_LANG_ID) << 8);
+            uint32_t name_va = arena_va + 0xF3F8u + (arena_lang_slot(eng_va) << 8);
             submit_text_cstr(cpu, rend_va, 0, 0x1B, name_va, col, 0xB0, 0x14, 1, 0, 0);
         }
     } else if (sub == 2u) {
@@ -569,7 +574,7 @@ static void draw_state_mp_level_intro(Cpu *cpu, uint32_t eng_va) {
         int32_t t = (int32_t)mem_r32(eng_va + 0x18E4u);
         if (t <= 15) {
             uint32_t fade_out = fade_gray((uint32_t)(t ^ 0xF));
-            uint32_t name_va = arena_va + 0xF3F8u + (mem_r32(eng_va + ENG_OFF_LANG_ID) << 8);
+            uint32_t name_va = arena_va + 0xF3F8u + (arena_lang_slot(eng_va) << 8);
             submit_text_cstr(cpu, rend_va, 0, 0x1B, name_va, fade_out, 0xB0, 0x14, 1, 0, 0);
             uint32_t hdr = format_level_header(cpu, get_loc_mgr(eng_va), get_cur_level_display_num(eng_va));
             submit_text_des(cpu, rend_va, 0, 4, hdr, fade_out, 0xB0, 0x14, 0, 0, 0);

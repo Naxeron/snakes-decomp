@@ -10,9 +10,11 @@
 #include "snake.h"
 #include "bix_hud.h"
 #include "sprite_loc.h"
+#include "banner_font.h"
 #include "../runtime/mem.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
+#include "../runtime/i18n.h"
 #include "../runtime/interp.h"
 #include "../renderer/gl_renderer.h"
 
@@ -771,6 +773,73 @@ bool decomp_engine_update_hud_widgets(Cpu *cpu) {
     return true;
 }
 
+/* ================= Synthesized Localized HUD Banner Sprites ================= */
+
+static uint32_t s_synth_banners[I18N_BANNER_COUNT];
+static int      s_synth_lang = -1;
+static uint32_t s_synth_eng_va = 0u;
+
+void engine_free_synth_banners(Cpu *cpu) {
+    for (int i = 0; i < I18N_BANNER_COUNT; i++) {
+        uint32_t sp = s_synth_banners[i];
+        if (sp != 0u) {
+            if (cpu && mem_r32(sp) == VTABLE_CSPRITE) {
+                uint32_t vtbl = mem_r32(sp);
+                call_guest_fn(cpu, mem_r32(vtbl + 8u), sp, 3u, 0, 0);
+            }
+            s_synth_banners[i] = 0u;
+        }
+    }
+    s_synth_lang = -1;
+    s_synth_eng_va = 0u;
+}
+
+static uint32_t engine_get_synth_banner(Cpu *cpu, uint32_t eng_va, int cur_lang, int idx) {
+    if (idx < 0 || idx >= I18N_BANNER_COUNT) return 0u;
+    if (s_synth_lang != cur_lang || s_synth_eng_va != eng_va) {
+        engine_free_synth_banners(cpu);
+        s_synth_lang = cur_lang;
+        s_synth_eng_va = eng_va;
+    }
+    uint32_t cached = s_synth_banners[idx];
+    if (cached != 0u && mem_r32(cached) == VTABLE_CSPRITE) {
+        return cached;
+    }
+
+    const char *btxt = i18n_banner(cur_lang, idx);
+    if (!btxt || !btxt[0]) return 0u;
+
+    uint16_t u16[64];
+    int blen = (int)i18n_utf8_to_u16(btxt, u16, 64u);
+    if (blen <= 0) return 0u;
+
+    int W = 0, H = 0, nlines = 0;
+    int line_off[2] = { 0, 0 }, line_len[2] = { 0, 0 };
+    int line_w[2]   = { 0, 0 }, line_h[2]   = { 0, 0 };
+    bool line_acc[2] = { false, false };
+    banner_layout(u16, blen, &W, &H, &nlines, line_off, line_len, line_w, line_h, line_acc);
+    if (W <= 0 || H <= 0 || nlines <= 0) return 0u;
+
+    uint32_t spr_va = call_guest_fn(cpu, 0x1008BAF8u, (uint32_t)W, (uint32_t)H, 0, 0);
+    if (spr_va == 0u) return 0u;
+
+    CSprite *s = GUEST_PTR(CSprite, spr_va);
+    s->iOriginX  = W >> 1;
+    s->iOriginY  = H >> 1;
+    s->iHasAlpha = 1;
+    s->iVisible  = 0;
+
+    uint32_t pix_va = mem_r32(s->iFrames);
+    if (pix_va != 0u) {
+        banner_rasterize(GUEST_PTR(uint16_t, pix_va), W, H, u16,
+                         nlines, line_off, line_len, line_w, line_h, line_acc,
+                         k_banner_top_rgb444[idx]);
+    }
+
+    s_synth_banners[idx] = spr_va;
+    return spr_va;
+}
+
 /* ================= 0x10016704: CgameEngine::DrawHudOverlay ================= */
 
 bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
@@ -784,8 +853,10 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
     r->iIs3DMode = 0;
     mat4_set_scale(&r->iModelMatrix, FX_ONE);
 
-    /* Center-stacked active tutorial/event popup sprites */
+    /* Center-stacked active tutorial/event popup banners */
     uint32_t tut_arr = mem_r32(eng_va + ENG_OFF_CUR_TUT_SPRITES);
+    int cur_lang = (int)mem_r32(eng_va + ENG_OFF_LANG_ID);
+    bool use_synth_banners = i18n_banner_use_text(cur_lang);
     int32_t total_h = 0;
     for (uint32_t i = 0; i <= 10; i++) {
         uint32_t sp = mem_r32(tut_arr + i * 4u);
@@ -797,9 +868,21 @@ bool decomp_engine_draw_hud_overlay(Cpu *cpu) {
     for (uint32_t i = 0; i <= 10; i++) {
         uint32_t sp = mem_r32(tut_arr + i * 4u);
         if (sp != 0 && mem_r32(sp + 0x1Cu) > 1u && mem_r8(sp + 0x2Cu) != 0) {
+            uint32_t draw_sp = sp;
+            if (use_synth_banners) {
+                uint32_t synth_sp = engine_get_synth_banner(cpu, eng_va, cur_lang, (int)i);
+                if (synth_sp != 0u) {
+                    mem_w8 (synth_sp + 0x2Cu, mem_r8 (sp + 0x2Cu)); /* iVisible */
+                    mem_w8 (synth_sp + 0x2Du, mem_r8 (sp + 0x2Du)); /* iFading */
+                    mem_w8 (synth_sp + 0x2Eu, mem_r8 (sp + 0x2Eu)); /* iFadeIn */
+                    mem_w32(synth_sp + 0x30u, mem_r32(sp + 0x30u)); /* iFadeStep (zoom scale) */
+                    mem_w32(synth_sp + 0x34u, mem_r32(sp + 0x34u)); /* iFadeDelay */
+                    draw_sp = synth_sp;
+                }
+            }
             uint32_t stk[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 12u };
-            call_guest_fn_stack(cpu, 0x10038B98u, rend_va, 0x58u, (uint32_t)y_cur, sp, stk, 3);
-            y_cur += 1 + (int32_t)mem_r32(sp + 0x20u);
+            call_guest_fn_stack(cpu, 0x10038B98u, rend_va, 0x58u, (uint32_t)y_cur, draw_sp, stk, 3);
+            y_cur += 1 + (int32_t)mem_r32(draw_sp + 0x20u);
         }
     }
 

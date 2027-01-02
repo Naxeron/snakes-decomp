@@ -94,6 +94,56 @@ public final class ApkBundler {
         void onProgress(int percent, String status);
     }
 
+    public static final class Messages {
+        final String errNoAssets;
+        final String stepChecking;
+        final String stepCopying;
+        final String stepKey;
+        final String stepPacking;
+        final String stepBundling;
+        final String stepSigning;
+        final String stepFinalizing;
+        final String readyFmt;
+
+        Messages(String errNoAssets, String stepChecking, String stepCopying, String stepKey,
+                 String stepPacking, String stepBundling, String stepSigning, String stepFinalizing,
+                 String readyFmt) {
+            this.errNoAssets = errNoAssets;
+            this.stepChecking = stepChecking;
+            this.stepCopying = stepCopying;
+            this.stepKey = stepKey;
+            this.stepPacking = stepPacking;
+            this.stepBundling = stepBundling;
+            this.stepSigning = stepSigning;
+            this.stepFinalizing = stepFinalizing;
+            this.readyFmt = readyFmt;
+        }
+
+        static final Messages DEFAULT = new Messages(
+                "No game assets found",
+                "Checking game files...",
+                "Copying game APK...",
+                "Preparing signing key...",
+                "Packing game APK...",
+                "Bundling game assets...",
+                "Signing APK (v2)...",
+                "Finalizing...",
+                "Ready (%.1f MB)");
+
+        static Messages fromContext(Context ctx) {
+            return new Messages(
+                    ctx.getString(R.string.apk_err_no_assets),
+                    ctx.getString(R.string.apk_step_checking),
+                    ctx.getString(R.string.apk_step_copying),
+                    ctx.getString(R.string.apk_step_key),
+                    ctx.getString(R.string.apk_step_packing),
+                    ctx.getString(R.string.apk_step_bundling),
+                    ctx.getString(R.string.apk_step_signing),
+                    ctx.getString(R.string.apk_step_finalizing),
+                    ctx.getString(R.string.apk_ready_fmt));
+        }
+    }
+
     public static final class BundleResult {
         public final boolean ok;
         public final File apkFile;
@@ -182,17 +232,17 @@ public final class ApkBundler {
         try {
             File baseApk = new File(ctx.getApplicationInfo().sourceDir);
             if (!baseApk.isFile()) {
-                return new BundleResult(false, null, "Base APK unreadable");
+                return new BundleResult(false, null, ctx.getString(R.string.apk_err_base_unreadable));
             }
             if (ctx.getApplicationInfo().splitSourceDirs != null
                     && ctx.getApplicationInfo().splitSourceDirs.length > 0) {
-                return new BundleResult(false, null, "Split APK unsupported");
+                return new BundleResult(false, null, ctx.getString(R.string.apk_err_split_unsupported));
             }
 
             File mainAppDir = GameDataManager.getAppDir(ctx);
             File altAppDir  = GameDataManager.getAltAppDir(ctx);
             if (!GameDataManager.getStatus(ctx).ready) {
-                return new BundleResult(false, null, "No game files ready");
+                return new BundleResult(false, null, ctx.getString(R.string.apk_err_no_files));
             }
 
             File shareDir = new File(ctx.getCacheDir(), SHARE_DIR_NAME);
@@ -201,7 +251,9 @@ public final class ApkBundler {
             File stampFile = new File(shareDir, SHARE_STAMP_NAME);
             File keyDir   = new File(ctx.getFilesDir(), KEY_DIR_NAME);
 
-            return buildStandaloneApkCore(baseApk, mainAppDir, altAppDir, keyDir, outApk, stampFile, listener);
+            return buildStandaloneApkCore(
+                    baseApk, mainAppDir, altAppDir, keyDir, outApk, stampFile,
+                    listener, Messages.fromContext(ctx));
         } catch (Exception e) {
             String msg = e.getMessage();
             if (msg == null || msg.isEmpty()) msg = e.getClass().getSimpleName();
@@ -221,12 +273,27 @@ public final class ApkBundler {
             File outApk,
             File stampFile,
             ProgressListener listener) throws IOException, GeneralSecurityException {
+        return buildStandaloneApkCore(
+                baseApk, mainAppDir, altAppDir, keyDir, outApk, stampFile,
+                listener, Messages.DEFAULT);
+    }
 
-        report(listener, 5, "Checking game files...");
+    public static BundleResult buildStandaloneApkCore(
+            File baseApk,
+            File mainAppDir,
+            File altAppDir,
+            File keyDir,
+            File outApk,
+            File stampFile,
+            ProgressListener listener,
+            Messages msgs) throws IOException, GeneralSecurityException {
+
+        final Messages m = (msgs != null) ? msgs : Messages.DEFAULT;
+        report(listener, 5, m.stepChecking);
 
         Map<String, File> assetsToBundle = collectGameAssets(mainAppDir, altAppDir);
         if (assetsToBundle.isEmpty()) {
-            return new BundleResult(false, null, "No game assets found");
+            return new BundleResult(false, null, m.errNoAssets);
         }
 
         // Fast-path: if baseApk already bundles the exact same game assets (e.g. a friend
@@ -235,25 +302,25 @@ public final class ApkBundler {
         if (baseApkMatchesBundledAssets(baseApk, assetsToBundle)) {
             String fastStamp = "PREBUNDLED:" + baseApk.length() + ":" + baseApk.lastModified();
             if (outApk.isFile() && outApk.length() > 0 && fastStamp.equals(readStamp(stampFile))) {
-                report(listener, 100, formatReadyLabel(outApk));
-                return new BundleResult(true, outApk, formatReadyLabel(outApk));
+                report(listener, 100, formatReadyLabel(outApk, m));
+                return new BundleResult(true, outApk, formatReadyLabel(outApk, m));
             }
-            report(listener, 45, "Copying game APK...");
+            report(listener, 45, m.stepCopying);
             File tmpOut = new File(outApk.getParentFile(), outApk.getName() + ".tmp");
             copyFile(baseApk, tmpOut);
             replaceFile(tmpOut, outApk);
             writeStamp(stampFile, fastStamp);
-            report(listener, 100, formatReadyLabel(outApk));
-            return new BundleResult(true, outApk, formatReadyLabel(outApk));
+            report(listener, 100, formatReadyLabel(outApk, m));
+            return new BundleResult(true, outApk, formatReadyLabel(outApk, m));
         }
 
-        report(listener, 10, "Preparing signing key...");
+        report(listener, 10, m.stepKey);
         SigningIdentity identity = loadOrCreateSigningIdentity(keyDir);
 
         String stamp = computeCacheStamp(baseApk, assetsToBundle, identity.fingerprint);
         if (outApk.isFile() && outApk.length() > 0 && stamp.equals(readStamp(stampFile))) {
-            report(listener, 100, formatReadyLabel(outApk));
-            return new BundleResult(true, outApk, formatReadyLabel(outApk));
+            report(listener, 100, formatReadyLabel(outApk, m));
+            return new BundleResult(true, outApk, formatReadyLabel(outApk, m));
         }
 
         File parentDir = outApk.getParentFile();
@@ -262,26 +329,26 @@ public final class ApkBundler {
         File signedTmp   = new File(parentDir, outApk.getName() + ".signed.tmp");
 
         try {
-            report(listener, 15, "Packing game APK...");
-            repackAndAlignApk(baseApk, assetsToBundle, unsignedTmp, listener);
+            report(listener, 15, m.stepPacking);
+            repackAndAlignApk(baseApk, assetsToBundle, unsignedTmp, listener, m);
 
-            report(listener, 82, "Signing APK (v2)...");
+            report(listener, 82, m.stepSigning);
             signApkV2(unsignedTmp, signedTmp, identity);
 
-            report(listener, 96, "Finalizing...");
+            report(listener, 96, m.stepFinalizing);
             replaceFile(signedTmp, outApk);
             writeStamp(stampFile, stamp);
-            report(listener, 100, formatReadyLabel(outApk));
-            return new BundleResult(true, outApk, formatReadyLabel(outApk));
+            report(listener, 100, formatReadyLabel(outApk, m));
+            return new BundleResult(true, outApk, formatReadyLabel(outApk, m));
         } finally {
             unsignedTmp.delete();
             signedTmp.delete();
         }
     }
 
-    private static String formatReadyLabel(File apk) {
+    private static String formatReadyLabel(File apk, Messages m) {
         double mb = apk.length() / (1024.0 * 1024.0);
-        return String.format(Locale.US, "Ready (%.1f MB)", mb);
+        return String.format(Locale.getDefault(), m.readyFmt, mb);
     }
 
     private static void report(ProgressListener listener, int pct, String status) {
@@ -370,7 +437,8 @@ public final class ApkBundler {
             File baseApk,
             Map<String, File> assetsToBundle,
             File outUnsignedApk,
-            ProgressListener listener) throws IOException {
+            ProgressListener listener,
+            Messages m) throws IOException {
 
         List<ZipSrcEntry> srcEntries = readCentralDirectory(baseApk);
         List<ZipSrcEntry> keptEntries = new ArrayList<>(srcEntries.size());
@@ -420,7 +488,7 @@ public final class ApkBundler {
                 doneSteps++;
                 if ((doneSteps & 7) == 0 || doneSteps == keptEntries.size()) {
                     int pct = 15 + (doneSteps * 55) / Math.max(1, totalSteps);
-                    report(listener, pct, "Packing game APK...");
+                    report(listener, pct, m.stepPacking);
                 }
             }
 
@@ -456,7 +524,7 @@ public final class ApkBundler {
 
                 doneSteps++;
                 int pct = 15 + (doneSteps * 65) / Math.max(1, totalSteps);
-                report(listener, pct, "Bundling game assets...");
+                report(listener, pct, m.stepBundling);
             }
 
             // 3. Write Central Directory
