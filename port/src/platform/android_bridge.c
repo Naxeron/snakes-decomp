@@ -234,7 +234,7 @@ static void push_key_locked(AndroidKeyEvent ev) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSendKey(
+Java_com_snakeshd_android_SnakesNative_nativeSendKey(
         JNIEnv *env, jclass clazz, jint scan_code, jint key_code, jboolean pressed) {
     (void)env;
     (void)clazz;
@@ -249,7 +249,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSendKey(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeReleaseAllKeys(
+Java_com_snakeshd_android_SnakesNative_nativeReleaseAllKeys(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
@@ -262,7 +262,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeReleaseAllKeys(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
+Java_com_snakeshd_android_SnakesNative_nativeSetConfig(
         JNIEnv *env, jclass clazz,
         jboolean hd_renderer, jboolean widescreen, jboolean hq_audio,
         jboolean audio_reverb, jint audio_volume,
@@ -300,7 +300,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetConfig(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetControls(
+Java_com_snakeshd_android_SnakesNative_nativeSetControls(
         JNIEnv *env, jclass clazz,
         jboolean tap_latch, jboolean turn_queue, jint corner_grace,
         jint steer_mode, jint turn_snap, jint cam_stiffness, jboolean low_latency) {
@@ -323,7 +323,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetControls(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetViewportRect(
+Java_com_snakeshd_android_SnakesNative_nativeSetViewportRect(
         JNIEnv *env, jclass clazz, jint x, jint y, jint w, jint h) {
     (void)env;
     (void)clazz;
@@ -339,7 +339,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetViewportRect(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetSettingsPaused(
+Java_com_snakeshd_android_SnakesNative_nativeSetSettingsPaused(
         JNIEnv *env, jclass clazz, jboolean paused) {
     (void)env;
     (void)clazz;
@@ -349,7 +349,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetSettingsPaused(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetAudioFocus(
+Java_com_snakeshd_android_SnakesNative_nativeSetAudioFocus(
         JNIEnv *env, jclass clazz, jboolean paused, jfloat duck_gain) {
     (void)env;
     (void)clazz;
@@ -363,7 +363,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetAudioFocus(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeRequestQuit(
+Java_com_snakeshd_android_SnakesNative_nativeRequestQuit(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
@@ -373,7 +373,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeRequestQuit(
 }
 
 JNIEXPORT jint JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeGetGamepadCount(
+Java_com_snakeshd_android_SnakesNative_nativeGetGamepadCount(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
@@ -384,7 +384,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeGetGamepadCount(
 }
 
 JNIEXPORT jint JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeGetRuntimeFlags(
+Java_com_snakeshd_android_SnakesNative_nativeGetRuntimeFlags(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
@@ -395,7 +395,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeGetRuntimeFlags(
 }
 
 JNIEXPORT jint JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativePollHapticEvent(
+Java_com_snakeshd_android_SnakesNative_nativePollHapticEvent(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
@@ -547,7 +547,7 @@ bool android_bridge_poll_mp_config(char *name_out, size_t name_cap,
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeRequestOpenOptions(
+Java_com_snakeshd_android_SnakesNative_nativeRequestOpenOptions(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
@@ -557,7 +557,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeRequestOpenOptions(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetTouchConfig(
+Java_com_snakeshd_android_SnakesNative_nativeSetTouchConfig(
         JNIEnv *env, jclass clazz,
         jint touch_mode, jint touch_layout, jboolean smart_dpad, jboolean extra_buttons,
         jint touch_scale, jint touch_opacity, jboolean touch_mirror, jboolean haptics) {
@@ -580,7 +580,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetTouchConfig(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetMultiplayerConfig(
+Java_com_snakeshd_android_SnakesNative_nativeSetMultiplayerConfig(
         JNIEnv *env, jclass clazz, jstring player_name, jstring direct_ip, jint port) {
     (void)clazz;
     const char *utf_name = (player_name != NULL) ? (*env)->GetStringUTFChars(env, player_name, NULL) : NULL;
@@ -612,7 +612,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetMultiplayerConfig(
 }
 
 JNIEXPORT jintArray JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativePollSavedPrefs(
+Java_com_snakeshd_android_SnakesNative_nativePollSavedPrefs(
         JNIEnv *env, jclass clazz) {
     (void)clazz;
     int local[30];
@@ -634,7 +634,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativePollSavedPrefs(
 }
 
 JNIEXPORT jint JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativePollFileActionRequest(
+Java_com_snakeshd_android_SnakesNative_nativePollFileActionRequest(
         JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
@@ -646,7 +646,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativePollFileActionRequest(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetFilesStatus(
+Java_com_snakeshd_android_SnakesNative_nativeSetFilesStatus(
         JNIEnv *env, jclass clazz, jstring status, jint tone, jboolean reload_saves) {
     (void)clazz;
     const char *utf = NULL;
@@ -676,7 +676,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetFilesStatus(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetSendGameStatus(
+Java_com_snakeshd_android_SnakesNative_nativeSetSendGameStatus(
         JNIEnv *env, jclass clazz, jint state, jint progress_pct, jstring status) {
     (void)clazz;
     const char *utf = NULL;
@@ -709,7 +709,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetSendGameStatus(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetSafeInsets(
+Java_com_snakeshd_android_SnakesNative_nativeSetSafeInsets(
         JNIEnv *env, jclass clazz,
         jint left, jint top, jint right, jint bottom, jfloat density) {
     (void)env;
@@ -731,7 +731,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetSafeInsets(
 }
 
 JNIEXPORT void JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeSetJavaGamepadPresent(
+Java_com_snakeshd_android_SnakesNative_nativeSetJavaGamepadPresent(
         JNIEnv *env, jclass clazz, jboolean present) {
     (void)env;
     (void)clazz;
@@ -741,7 +741,7 @@ Java_com_snakesdecomp_android_SnakesNative_nativeSetJavaGamepadPresent(
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_snakesdecomp_android_SnakesNative_nativeGetLangCode(
+Java_com_snakeshd_android_SnakesNative_nativeGetLangCode(
         JNIEnv *env, jclass clazz) {
     (void)clazz;
     const char *code = i18n_lang_code(i18n_get_lang());

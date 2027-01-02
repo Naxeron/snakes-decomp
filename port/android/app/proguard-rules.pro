@@ -1,2 +1,2 @@
 -keep class org.libsdl.app.** { *; }
--keep class com.snakesdecomp.android.SnakesNative { *; }
+-keep class com.snakeshd.android.SnakesNative { *; }

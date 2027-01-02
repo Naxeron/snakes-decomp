@@ -82,7 +82,7 @@ jobs:
           cmake --build "${RUNNER_TEMP}/sdl3-build" -j"$(nproc)"
           cmake --install "${RUNNER_TEMP}/sdl3-build"
 
-      - name: Configure and build port (snakes_recomp)
+      - name: Configure and build port (snakeshd)
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-prefix/lib/pkgconfig
         run: |
@@ -104,20 +104,20 @@ jobs:
 
       - name: Stage and verify portable Linux bundle
         run: |
-          STAGE="dist/snakes-decomp-linux-x86_64"
+          STAGE="dist/SnakesHD-linux-x86_64"
           mkdir -p "$STAGE"
-          cp build/snakes_recomp "$STAGE/snakes_recomp"
+          cp build/snakeshd "$STAGE/snakeshd"
           cp -L "${RUNNER_TEMP}/sdl3-prefix/lib/libSDL3.so.0" "$STAGE/libSDL3.so.0"
           cp README.md "$STAGE/README.md"
-          chmod +x "$STAGE/snakes_recomp"
+          chmod +x "$STAGE/snakeshd"
           echo "=== RUNPATH / NEEDED ==="
-          readelf -d "$STAGE/snakes_recomp" | grep -E "NEEDED|RUNPATH|RPATH"
-          if ! readelf -d "$STAGE/snakes_recomp" | grep -Fq '[$ORIGIN]'; then
-            echo "::error::Expected RUNPATH [\$ORIGIN] not found in snakes_recomp!"
+          readelf -d "$STAGE/snakeshd" | grep -E "NEEDED|RUNPATH|RPATH"
+          if ! readelf -d "$STAGE/snakeshd" | grep -Fq '[$ORIGIN]'; then
+            echo "::error::Expected RUNPATH [\$ORIGIN] not found in snakeshd!"
             exit 1
           fi
           echo "=== LDD CHECK ==="
-          LDD_OUT=$(ldd "$STAGE/snakes_recomp")
+          LDD_OUT=$(ldd "$STAGE/snakeshd")
           printf '%s\n' "$LDD_OUT"
           if grep -q "not found" <<< "$LDD_OUT"; then
             echo "::error::Unresolved shared library detected!"
@@ -127,8 +127,8 @@ jobs:
       - name: Upload Linux build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: snakes-decomp-linux-x86_64
-          path: dist/snakes-decomp-linux-x86_64
+          name: SnakesHD-linux-x86_64
+          path: dist/SnakesHD-linux-x86_64
           retention-days: 14
 
   windows:
@@ -240,9 +240,9 @@ jobs:
           $deps = Join-Path $env:RUNNER_TEMP "win-deps"
           $sdlDll = (Get-ChildItem (Join-Path $deps "sdl3") -Recurse -Filter "SDL3.dll" | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1).FullName
           if (-not $sdlDll) { throw "x64 SDL3.dll not found" }
-          $stage = "dist\snakes-decomp-windows-x86_64"
+          $stage = "dist\SnakesHD-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "build\Release\snakes_recomp.exe" (Join-Path $stage "snakes_recomp.exe")
+          Copy-Item "build\Release\snakeshd.exe" (Join-Path $stage "snakeshd.exe")
           Copy-Item $sdlDll (Join-Path $stage "SDL3.dll")
           Copy-Item "README.md" (Join-Path $stage "README.md")
           Get-ChildItem $stage | Format-Table Name, Length
@@ -250,8 +250,8 @@ jobs:
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: snakes-decomp-windows-x86_64
-          path: dist/snakes-decomp-windows-x86_64
+          name: SnakesHD-windows-x86_64
+          path: dist/SnakesHD-windows-x86_64
           retention-days: 14
 
   macos:
@@ -326,24 +326,24 @@ jobs:
 
       - name: Stage, relink, sign, and verify portable macOS bundle
         run: |
-          STAGE="dist/snakes-decomp-macos-arm64"
+          STAGE="dist/SnakesHD-macos-arm64"
           mkdir -p "$STAGE"
-          cp build/snakes_recomp "$STAGE/snakes_recomp"
+          cp build/snakeshd "$STAGE/snakeshd"
           cp -L "${RUNNER_TEMP}/mac-deps/lib/libSDL3.0.dylib" "$STAGE/libSDL3.0.dylib"
-          chmod +x "$STAGE/snakes_recomp"
+          chmod +x "$STAGE/snakeshd"
           cp README.md "$STAGE/README.md"
 
-          OLD_SDL=$(otool -L "$STAGE/snakes_recomp" | awk '/libSDL3/{print $1; exit}')
+          OLD_SDL=$(otool -L "$STAGE/snakeshd" | awk '/libSDL3/{print $1; exit}')
           if [ -n "$OLD_SDL" ]; then
-            install_name_tool -change "$OLD_SDL" "@executable_path/libSDL3.0.dylib" "$STAGE/snakes_recomp"
+            install_name_tool -change "$OLD_SDL" "@executable_path/libSDL3.0.dylib" "$STAGE/snakeshd"
           fi
           install_name_tool -id "@executable_path/libSDL3.0.dylib" "$STAGE/libSDL3.0.dylib"
           codesign --force --sign - "$STAGE/libSDL3.0.dylib"
-          codesign --force --sign - "$STAGE/snakes_recomp"
-          codesign --verify --strict "$STAGE/snakes_recomp"
+          codesign --force --sign - "$STAGE/snakeshd"
+          codesign --verify --strict "$STAGE/snakeshd"
 
           echo "=== OTOOL -L CHECK ==="
-          OTOOL_OUT=$(otool -L "$STAGE/snakes_recomp")
+          OTOOL_OUT=$(otool -L "$STAGE/snakeshd")
           printf '%s\n' "$OTOOL_OUT"
           if grep -E "(/opt/homebrew|/usr/local|${RUNNER_TEMP})" <<< "$OTOOL_OUT"; then
             echo "::error::Non-portable dylib reference detected!"
@@ -353,8 +353,8 @@ jobs:
       - name: Upload macOS build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: snakes-decomp-macos-arm64
-          path: dist/snakes-decomp-macos-arm64
+          name: SnakesHD-macos-arm64
+          path: dist/SnakesHD-macos-arm64
           retention-days: 14
 
   android:

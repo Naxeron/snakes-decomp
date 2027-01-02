@@ -1,4 +1,4 @@
-package com.snakesdecomp.android;
+package com.snakeshd.android;
 
 import android.content.Intent;
 import android.graphics.Color;
@@ -33,8 +33,8 @@ import java.util.concurrent.Executors;
  */
 public final class LauncherActivity extends AppCompatActivity {
 
-    public static final String EXTRA_RELAUNCH_GAME = "com.snakesdecomp.android.RELAUNCH_GAME";
-    public static final String EXTRA_SKIP_BUNDLED_EXTRACT = "com.snakesdecomp.android.SKIP_BUNDLED_EXTRACT";
+    public static final String EXTRA_RELAUNCH_GAME = "com.snakeshd.android.RELAUNCH_GAME";
+    public static final String EXTRA_SKIP_BUNDLED_EXTRACT = "com.snakeshd.android.SKIP_BUNDLED_EXTRACT";
 
     private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());

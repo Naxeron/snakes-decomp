@@ -1,4 +1,4 @@
-package com.snakesdecomp.android;
+package com.snakeshd.android;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;

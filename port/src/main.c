@@ -910,7 +910,7 @@ int main(int argc, char **argv) {
                  "Copy your own Nokia N-Gage (6r45_1) or Symbian S60 Snakes files into:\n"
                  "  apps/6r45_1/\n"
                  "or pass the folder path via:\n"
-                 "  snakes_recomp --app-dir <path-to-game-files>",
+                 "  snakeshd --app-dir <path-to-game-files>",
                  app_dir, missing_assets[0] ? missing_assets : "missing required assets");
         APP_LOG("[ERROR] %s\n", err_msg);
 #ifndef __ANDROID__

@@ -54,7 +54,7 @@ The repository keeps the original bit-exact decompilation completely separate fr
 ```bash
 cmake -S port -B port/build -G Ninja
 cmake --build port/build
-./port/build/snakes_recomp
+./port/build/snakeshd
 ```
 
 **Original Bit-Exact Decompile (`decomp/`)** — requires CMake >= 3.19, C11 compiler, `SDL3`, `zlib` only:

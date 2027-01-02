@@ -28,7 +28,7 @@ cmake --build port/build
 Run from the repository root, `port/`, or `port/build/` — the executable automatically searches `./apps/6r45_1`, `../apps/6r45_1`, and `../../apps/6r45_1`:
 
 ```bash
-./port/build/snakes_recomp
+./port/build/snakeshd
 ```
 
 ---
@@ -78,9 +78,9 @@ By default, `assembleRelease` falls back to the Android debug signing key so the
 - **Continuous Integration** (`.github/workflows/ci.yml`): Runs on every push and pull request to `main`, verifying clean-room asset hygiene and building both `port/` and `decomp/` across **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`arm64`)**, plus the universal **Android APK** (`aapt2`, `apksigner`, 16 KB `zipalign`, 16 KB ELF `LOAD` alignment, clean-room APK check).
 - **Automated Releases** (`.github/workflows/release.yml`): Triggered automatically when pushing a version tag matching `v*` (e.g. `git tag -a v0.4.0 -m "Snakes HD v0.4.0" && git push origin v0.4.0`), or manually via **Actions → Release → Run workflow**. Builds all four platform release packages from `port/`, generates `SHA256SUMS.txt`, and publishes a GitHub Release:
   - `SnakesHD-<version>-android.apk` (Universal `arm64-v8a`, `armeabi-v7a`, `x86_64`; Android 7.0+ / API 24+, 16 KB aligned)
-  - `snakes-decomp-<version>-windows-x86_64.zip` (`snakes_recomp.exe` + `SDL3.dll`)
-  - `snakes-decomp-<version>-macos-arm64.tar.gz` (`snakes_recomp` + `libSDL3.0.dylib`)
-  - `snakes-decomp-<version>-linux-x86_64.tar.gz` (`snakes_recomp` + `libSDL3.so.0`)
+  - `SnakesHD-<version>-windows-x86_64.zip` (`snakeshd.exe` + `SDL3.dll`)
+  - `SnakesHD-<version>-macos-arm64.tar.gz` (`snakeshd` + `libSDL3.0.dylib`)
+  - `SnakesHD-<version>-linux-x86_64.tar.gz` (`snakeshd` + `libSDL3.so.0`)
   - `SHA256SUMS.txt`
 
 ### Optional Android Release Signing in GitHub Actions

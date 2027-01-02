@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(snakes_recomp C)
+project(snakeshd C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -160,14 +160,14 @@ else()
     find_package(OpenGL REQUIRED)
     find_package(ZLIB REQUIRED)
 
-    add_executable(snakes_recomp ${SNAKES_SOURCES})
+    add_executable(snakeshd ${SNAKES_SOURCES})
 
-    target_include_directories(snakes_recomp PRIVATE
+    target_include_directories(snakeshd PRIVATE
         src
         "${CMAKE_CURRENT_BINARY_DIR}/generated"
     )
 
-    target_link_libraries(snakes_recomp PRIVATE
+    target_link_libraries(snakeshd PRIVATE
         ${SNAKES_SDL3_TARGET}
         ${SNAKES_FREETYPE_TARGET}
         OpenGL::GL
@@ -175,16 +175,16 @@ else()
     )
 
     if(WIN32)
-        target_link_libraries(snakes_recomp PRIVATE ws2_32)
+        target_link_libraries(snakeshd PRIVATE ws2_32)
     else()
-        target_link_libraries(snakes_recomp PRIVATE m)
+        target_link_libraries(snakeshd PRIVATE m)
     endif()
 
     if(MSVC)
-        target_compile_definitions(snakes_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
-        target_compile_options(snakes_recomp PRIVATE /O2 /wd4101 /wd4102 /wd4244 /wd4267 /wd4018)
+        target_compile_definitions(snakeshd PRIVATE _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(snakeshd PRIVATE /O2 /wd4101 /wd4102 /wd4244 /wd4267 /wd4018)
     else()
-        target_compile_options(snakes_recomp PRIVATE
+        target_compile_options(snakeshd PRIVATE
             -O2
             -Wno-unused-label
             -Wno-unused-variable
@@ -192,6 +192,6 @@ else()
     endif()
 
     if(APPLE)
-        target_compile_definitions(snakes_recomp PRIVATE GL_SILENCE_DEPRECATION)
+        target_compile_definitions(snakeshd PRIVATE GL_SILENCE_DEPRECATION)
     endif()
 endif()

@@ -114,7 +114,7 @@ jobs:
           cmake --build "${RUNNER_TEMP}/sdl3-build" -j"$(nproc)"
           cmake --install "${RUNNER_TEMP}/sdl3-build"
 
-      - name: Configure and build snakes_recomp
+      - name: Configure and build snakeshd
         env:
           PKG_CONFIG_PATH: ${{ runner.temp }}/sdl3-prefix/lib/pkgconfig
         run: |
@@ -129,18 +129,18 @@ jobs:
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
-          PKG_NAME="snakes-decomp-${TAG}-linux-x86_64"
+          PKG_NAME="SnakesHD-${TAG}-linux-x86_64"
           mkdir -p "dist/${PKG_NAME}"
-          cp build/snakes_recomp "dist/${PKG_NAME}/snakes_recomp"
+          cp build/snakeshd "dist/${PKG_NAME}/snakeshd"
           cp -L "${RUNNER_TEMP}/sdl3-prefix/lib/libSDL3.so.0" "dist/${PKG_NAME}/libSDL3.so.0"
           cp README.md "dist/${PKG_NAME}/README.md"
-          chmod +x "dist/${PKG_NAME}/snakes_recomp"
-          readelf -d "dist/${PKG_NAME}/snakes_recomp" | grep -E "NEEDED|RUNPATH|RPATH"
-          if ! readelf -d "dist/${PKG_NAME}/snakes_recomp" | grep -Fq '[$ORIGIN]'; then
-            echo "::error::Expected RUNPATH [\$ORIGIN] not found in snakes_recomp!"
+          chmod +x "dist/${PKG_NAME}/snakeshd"
+          readelf -d "dist/${PKG_NAME}/snakeshd" | grep -E "NEEDED|RUNPATH|RPATH"
+          if ! readelf -d "dist/${PKG_NAME}/snakeshd" | grep -Fq '[$ORIGIN]'; then
+            echo "::error::Expected RUNPATH [\$ORIGIN] not found in snakeshd!"
             exit 1
           fi
-          LDD_OUT=$(ldd "dist/${PKG_NAME}/snakes_recomp")
+          LDD_OUT=$(ldd "dist/${PKG_NAME}/snakeshd")
           printf '%s\n' "$LDD_OUT"
           if grep -q "not found" <<< "$LDD_OUT"; then
             echo "::error::Unresolved shared library detected!"
@@ -152,7 +152,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-linux
-          path: dist/snakes-decomp-${{ needs.resolve-tag.outputs.tag }}-linux-x86_64.tar.gz
+          path: dist/SnakesHD-${{ needs.resolve-tag.outputs.tag }}-linux-x86_64.tar.gz
 
   build-windows:
     name: Build Windows (x86_64)
@@ -231,7 +231,7 @@ jobs:
           cmake --build $ftBld --config Release --parallel
           cmake --install $ftBld --config Release
 
-      - name: Configure and build snakes_recomp (MSVC x64)
+      - name: Configure and build snakeshd (MSVC x64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -256,10 +256,10 @@ jobs:
           $deps = Join-Path $env:RUNNER_TEMP "win-deps"
           $sdlDll = (Get-ChildItem (Join-Path $deps "sdl3") -Recurse -Filter "SDL3.dll" | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1).FullName
           if (-not $sdlDll) { throw "x64 SDL3.dll not found" }
-          $pkgName = "snakes-decomp-$env:TAG-windows-x86_64"
+          $pkgName = "SnakesHD-$env:TAG-windows-x86_64"
           $stage = Join-Path "dist" $pkgName
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "build\Release\snakes_recomp.exe" (Join-Path $stage "snakes_recomp.exe")
+          Copy-Item "build\Release\snakeshd.exe" (Join-Path $stage "snakeshd.exe")
           Copy-Item $sdlDll (Join-Path $stage "SDL3.dll")
           Copy-Item "README.md" (Join-Path $stage "README.md")
           Compress-Archive -Path $stage -DestinationPath "dist\$pkgName.zip" -Force
@@ -268,7 +268,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-windows
-          path: dist/snakes-decomp-${{ needs.resolve-tag.outputs.tag }}-windows-x86_64.zip
+          path: dist/SnakesHD-${{ needs.resolve-tag.outputs.tag }}-windows-x86_64.zip
 
   build-macos:
     name: Build macOS (arm64)
@@ -328,7 +328,7 @@ jobs:
           cmake --build "${RUNNER_TEMP}/ft-build" -j"$(sysctl -n hw.ncpu)"
           cmake --install "${RUNNER_TEMP}/ft-build"
 
-      - name: Configure and build snakes_recomp (arm64)
+      - name: Configure and build snakeshd (arm64)
         run: |
           PREFIX="${RUNNER_TEMP}/mac-deps"
           cmake -S port -B build -G Ninja \
@@ -342,24 +342,24 @@ jobs:
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
-          PKG_NAME="snakes-decomp-${TAG}-macos-arm64"
+          PKG_NAME="SnakesHD-${TAG}-macos-arm64"
           STAGE="dist/${PKG_NAME}"
           mkdir -p "$STAGE"
-          cp build/snakes_recomp "$STAGE/snakes_recomp"
+          cp build/snakeshd "$STAGE/snakeshd"
           cp -L "${RUNNER_TEMP}/mac-deps/lib/libSDL3.0.dylib" "$STAGE/libSDL3.0.dylib"
-          chmod +x "$STAGE/snakes_recomp"
+          chmod +x "$STAGE/snakeshd"
           cp README.md "$STAGE/README.md"
 
-          OLD_SDL=$(otool -L "$STAGE/snakes_recomp" | awk '/libSDL3/{print $1; exit}')
+          OLD_SDL=$(otool -L "$STAGE/snakeshd" | awk '/libSDL3/{print $1; exit}')
           if [ -n "$OLD_SDL" ]; then
-            install_name_tool -change "$OLD_SDL" "@executable_path/libSDL3.0.dylib" "$STAGE/snakes_recomp"
+            install_name_tool -change "$OLD_SDL" "@executable_path/libSDL3.0.dylib" "$STAGE/snakeshd"
           fi
           install_name_tool -id "@executable_path/libSDL3.0.dylib" "$STAGE/libSDL3.0.dylib"
           codesign --force --sign - "$STAGE/libSDL3.0.dylib"
-          codesign --force --sign - "$STAGE/snakes_recomp"
-          codesign --verify --strict "$STAGE/snakes_recomp"
+          codesign --force --sign - "$STAGE/snakeshd"
+          codesign --verify --strict "$STAGE/snakeshd"
 
-          OTOOL_OUT=$(otool -L "$STAGE/snakes_recomp")
+          OTOOL_OUT=$(otool -L "$STAGE/snakeshd")
           printf '%s\n' "$OTOOL_OUT"
           if grep -E "(/opt/homebrew|/usr/local|${RUNNER_TEMP})" <<< "$OTOOL_OUT"; then
             echo "::error::Non-portable dylib reference detected!"
@@ -371,7 +371,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-macos
-          path: dist/snakes-decomp-${{ needs.resolve-tag.outputs.tag }}-macos-arm64.tar.gz
+          path: dist/SnakesHD-${{ needs.resolve-tag.outputs.tag }}-macos-arm64.tar.gz
 
   build-android:
     name: Build Android APK
@@ -549,12 +549,12 @@ jobs:
           - **Android (Universal APK — \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)**: \`SnakesHD-${TAG}-android.apk\`
             - ${SIGN_NOTE}
             - Supports Android 7.0+ (API 24+), 16 KB page-size aligned for Android 15+.
-          - **Windows (x86_64 portable ZIP)**: \`snakes-decomp-${TAG}-windows-x86_64.zip\`
-            - Standalone \`snakes_recomp.exe\` + bundled \`SDL3.dll\` (static FreeType & zlib).
-          - **macOS (Apple Silicon \`arm64\` portable bundle)**: \`snakes-decomp-${TAG}-macos-arm64.tar.gz\`
-            - Standalone \`snakes_recomp\` + bundled \`libSDL3.0.dylib\` (ad-hoc signed, static FreeType).
-          - **Linux (x86_64 portable bundle)**: \`snakes-decomp-${TAG}-linux-x86_64.tar.gz\`
-            - Includes \`snakes_recomp\` and bundled \`libSDL3.so.0\`.
+          - **Windows (x86_64 portable ZIP)**: \`SnakesHD-${TAG}-windows-x86_64.zip\`
+            - Standalone \`snakeshd.exe\` + bundled \`SDL3.dll\` (static FreeType & zlib).
+          - **macOS (Apple Silicon \`arm64\` portable bundle)**: \`SnakesHD-${TAG}-macos-arm64.tar.gz\`
+            - Standalone \`snakeshd\` + bundled \`libSDL3.0.dylib\` (ad-hoc signed, static FreeType).
+          - **Linux (x86_64 portable bundle)**: \`SnakesHD-${TAG}-linux-x86_64.tar.gz\`
+            - Includes \`snakeshd\` and bundled \`libSDL3.so.0\`.
           - **Checksums**: \`SHA256SUMS.txt\`
 
           > **Clean-room build**: No copyrighted game files are bundled. Provide your own Nokia N-Gage (\`6R45_1\` \`.zip\` / folder) or Symbian S60 2nd/3rd Edition (\`.sis\` / \`.sisx\`) **Snakes** game files.

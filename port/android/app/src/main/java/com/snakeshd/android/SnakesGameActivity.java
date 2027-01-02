@@ -1,4 +1,4 @@
-package com.snakesdecomp.android;
+package com.snakeshd.android;
 
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;

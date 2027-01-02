@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SnakesAndroid"
+rootProject.name = "SnakesHD"
 include(":app")

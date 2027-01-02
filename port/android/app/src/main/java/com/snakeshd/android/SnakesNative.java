@@ -1,4 +1,4 @@
-package com.snakesdecomp.android;
+package com.snakeshd.android;
 
 /**
  * JNI bridge to native Snakes runtime (src/platform/android_bridge.c).

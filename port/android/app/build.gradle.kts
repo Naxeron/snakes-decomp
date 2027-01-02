@@ -68,12 +68,12 @@ val hasReleaseKeystore = !ksPath.isNullOrBlank()
     && !ksKeyPassword.isNullOrBlank()
 
 android {
-    namespace = "com.snakesdecomp.android"
+    namespace = "com.snakeshd.android"
     compileSdk = 35
     ndkVersion = "27.3.13750724"
 
     defaultConfig {
-        applicationId = "com.snakesdecomp.android"
+        applicationId = "com.snakeshd.android"
         minSdk = 24
         targetSdk = 35
         versionCode = propVersionCode ?: 400

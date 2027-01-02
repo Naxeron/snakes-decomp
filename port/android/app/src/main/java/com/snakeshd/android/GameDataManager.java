@@ -1,4 +1,4 @@
-package com.snakesdecomp.android;
+package com.snakeshd.android;
 
 import android.content.Context;
 import android.content.res.AssetManager;
