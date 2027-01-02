@@ -91,7 +91,8 @@ const trackedAudioContexts = new Set();
 if (typeof window.AudioContext === 'function') {
   const NativeAC = window.AudioContext;
   window.AudioContext = function WrappedAudioContext(...args) {
-    const ctx = new NativeAC(...args);
+    const opts = args.length === 0 ? [{ latencyHint: 'interactive' }] : args;
+    const ctx = new NativeAC(...opts);
     trackedAudioContexts.add(ctx);
     ctx.addEventListener('statechange', updateAudioUnlockUi);
     queueMicrotask(updateAudioUnlockUi);

@@ -281,8 +281,8 @@ static bool sdl_can_accept_pcm(void) {
     int sr = s_audio_rate > 0 ? s_audio_rate : 8000;
     int ch = s_audio_ch > 0 ? s_audio_ch : 1;
 #ifdef __EMSCRIPTEN__
-    /* Web Audio renders in larger browser blocks; ~115 ms target avoids rAF jitter underruns */
-    int target = (sr * ch * 2 * 115) / 1000;
+    /* Keep Web Audio SFX snappy (~60 ms queue, just over one 48 ms Symbian chunk) */
+    int target = (sr * ch * 2 * 60) / 1000;
 #else
     /* ~55 ms queue target (just over one 48 ms Symbian chunk) for snappy SFX latency */
     int target = (sr * ch * 2 * 55) / 1000;
@@ -1703,6 +1703,8 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR, "#canvas");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    /* SDL3 Emscripten doubles sample frames (512 -> 1024 = ~21 ms @ 48 kHz) for crisp SFX latency */
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
 #endif
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {

@@ -34,6 +34,16 @@ void hooks_init_defaults(void) {
     g_cfg.smooth_sprites    = false;
     g_cfg.skip_intro        = false;
     g_cfg.dump_dl_stats     = false;
+#ifdef __EMSCRIPTEN__
+    /* Match Android default: Crisp controls (T0 low-latency pivot, tap latch, turn queue) */
+    g_cfg.ctrl_tap_latch    = true;
+    g_cfg.ctrl_turn_queue   = true;
+    g_cfg.ctrl_corner_grace = 0;
+    g_cfg.ctrl_steer_mode   = 0;
+    g_cfg.ctrl_turn_snap    = 65;
+    g_cfg.ctrl_cam_stiffness= 75;
+    g_cfg.ctrl_low_latency  = true;
+#else
     g_cfg.ctrl_tap_latch    = false;
     g_cfg.ctrl_turn_queue   = false;
     g_cfg.ctrl_corner_grace = 0;
@@ -41,6 +51,7 @@ void hooks_init_defaults(void) {
     g_cfg.ctrl_turn_snap    = 0;
     g_cfg.ctrl_cam_stiffness= 35;
     g_cfg.ctrl_low_latency  = false;
+#endif
     snprintf(g_cfg.mp_player_name, sizeof(g_cfg.mp_player_name), "Snakes");
     g_cfg.mp_direct_ip[0]   = '\0';
     g_cfg.mp_port           = LAN_COMMS_DEFAULT_PORT;
