@@ -899,14 +899,14 @@ bool decomp_spawner_update(Cpu *cpu) {
             if (idx != -1) {
                 uint32_t pickup = mem_r32(mem_r32(arena + 0x34u) + (uint32_t)idx * 4u);
                 mem_w8(pickup + 0x36u, 1u);
-            }
-            if (mem_r8(arena + 0x12FF8u) == 0 &&
-                ((uint32_t)sp->iPickupType == 0x1B000u || ((uint32_t)sp->iPickupType & 0x60000000u) != 0)) {
-                uint32_t eng  = mem_r32(arena + 0xF3E0u);
-                uint32_t sub  = eng + 4u;
-                uint32_t vtbl = mem_r32(sub);
-                uint32_t vfn  = mem_r32(vtbl + 0x20u);
-                call_guest_fn(cpu, vfn, sub, 0x14u, 1u, 0u);
+                if (mem_r8(arena + 0x12FF8u) == 0 &&
+                    ((uint32_t)sp->iPickupType == 0x1B000u || ((uint32_t)sp->iPickupType & 0x60000000u) != 0)) {
+                    uint32_t eng  = mem_r32(arena + 0xF3E0u);
+                    uint32_t sub  = eng + 4u;
+                    uint32_t vtbl = mem_r32(sub);
+                    uint32_t vfn  = mem_r32(vtbl + 0x20u);
+                    call_guest_fn(cpu, vfn, sub, 0x14u, 1u, 0u);
+                }
             }
         }
     } else if (sp->base.iCompleted) {

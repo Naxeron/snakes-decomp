@@ -824,9 +824,13 @@ bool touch_controls_is_gameplay_visible(int win_w, int win_h) {
 /* ================= Per-Frame Update, Flash Decay & Pulse Release ================= */
 void touch_controls_update(Cpu *cpu, int win_w, int win_h, uint64_t now_us) {
     float dt_s = 0.016f;
-    if (s_prev_update_us > 0 && now_us > s_prev_update_us) {
-        dt_s = (float)(now_us - s_prev_update_us) / 1000000.0f;
-        if (dt_s > 0.10f) dt_s = 0.10f;
+    if (s_prev_update_us > 0) {
+        if (now_us > s_prev_update_us) {
+            dt_s = (float)(now_us - s_prev_update_us) / 1000000.0f;
+            if (dt_s > 0.10f) dt_s = 0.10f;
+        } else {
+            dt_s = 0.0f;
+        }
     }
     s_prev_update_us = now_us;
     s_now_us = now_us;

@@ -84,13 +84,13 @@ void rend_apply_post_fade(CRenderer3D *r) {
             lut_addr = r->iFadeWhiteLut;
             level_mask = (15u - r->iFadeStep) << 12;
             break;
-        case 3: /* Fade from black */
-            lut_addr = r->iFadeBlackLut;
-            level_mask = r->iFadeStep << 12;
-            break;
-        case 4: /* Fade to black */
+        case 3: /* Fade to black */
             lut_addr = r->iFadeBlackLut;
             level_mask = (15u - r->iFadeStep) << 12;
+            break;
+        case 4: /* Fade from black */
+            lut_addr = r->iFadeBlackLut;
+            level_mask = r->iFadeStep << 12;
             break;
         default:
             return;

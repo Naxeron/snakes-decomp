@@ -123,6 +123,7 @@ static float          s_frame_clear_r   = 0.0f, s_frame_clear_g = 0.0f, s_frame_
 static uint32_t       s_frame_lut_black = 0u;
 static InterpRenderFx s_frame_fx;
 static uint64_t       s_last_gl_render_us = 0;
+static float          s_trail_accum_ticks = 0.0f;
 
 /* High-precision FPS HUD counter (accurate past 10,000+ FPS) */
 static uint64_t s_fps_win_start_ns = 0;
@@ -911,6 +912,7 @@ static void gl_renderer_cleanup_internal(bool delete_gl_objects, bool reset_pres
     s_t2d_cur_tex = 0;
     s_t2d_cur_mode = -1;
     s_last_gl_render_us = 0;
+    s_trail_accum_ticks = 0.0f;
     s_fps_win_start_ns = 0;
     s_fps_win_frames = 0;
     s_fps_label[0] = '\0';
@@ -1693,37 +1695,56 @@ static void apply_clear_or_trail(uint32_t rend, uint32_t cm, bool clear_white,
     } else if (cm == 2u || cm == 3u) {
         glDepthMask(GL_TRUE);
         glClear(GL_DEPTH_BUFFER_BIT);
-        float alpha_tick = 2.0f / 15.0f;
-        if (cm == 2u) {
-            uint32_t tbl = mem_r32(rend + 0x268u);
-            if (tbl) {
-                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0FFFu) * 2u);
-                float a = (float)(15u - ((mapped >> 8) & 0xFu)) / 15.0f;
-                if (a >= 0.05f) alpha_tick = a;
+        cr = cg = cb = (cm == 3u) ? 1.0f : 0.0f;
+
+        /* Accumulate sub-tick elapsed time before blending onto an 8-bit RGBA8 FBO:
+         * avoids both high-FPS floor speed-up and 8-bit rounding stall at 1k-10k FPS. */
+        float fade_dt = dt_ticks;
+        if (g_interp_subframe) {
+            s_trail_accum_ticks += dt_ticks;
+            if (s_trail_accum_ticks < 0.35f) {
+                fade_dt = 0.0f;
+            } else {
+                fade_dt = s_trail_accum_ticks;
+                if (fade_dt > 1.5f) fade_dt = 1.5f;
+                s_trail_accum_ticks = 0.0f;
             }
         } else {
-            uint32_t tbl = mem_r32(rend + 0x26Cu);
-            if (tbl) {
-                uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0000u) * 2u);
-                float a = (float)((mapped >> 8) & 0xFu) / 15.0f;
-                if (a >= 0.05f) alpha_tick = a;
-            }
+            s_trail_accum_ticks = 0.0f;
         }
-        float alpha_sub = (dt_ticks == 1.0f) ? alpha_tick : (1.0f - powf(1.0f - alpha_tick, dt_ticks));
-        cr = cg = cb = (cm == 3u) ? 1.0f : 0.0f;
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_FALSE);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        Gpu2DVert q[4] = {
-            { s_proj_l, s_proj_t, cr, cg, cb, alpha_sub, 0, 0, 0 },
-            { s_proj_r, s_proj_t, cr, cg, cb, alpha_sub, 0, 0, 0 },
-            { s_proj_r, s_proj_b, cr, cg, cb, alpha_sub, 0, 0, 0 },
-            { s_proj_l, s_proj_b, cr, cg, cb, alpha_sub, 0, 0, 0 }
-        };
-        u2d_push_tri(q[0], q[1], q[2]);
-        u2d_push_tri(q[0], q[2], q[3]);
-        u2d_flush();
+
+        if (fade_dt > 0.0f) {
+            float alpha_tick = 2.0f / 15.0f;
+            if (cm == 2u) {
+                uint32_t tbl = mem_r32(rend + 0x268u);
+                if (tbl) {
+                    uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0FFFu) * 2u);
+                    float a = (float)(15u - ((mapped >> 8) & 0xFu)) / 15.0f;
+                    if (a >= 0.05f) alpha_tick = a;
+                }
+            } else {
+                uint32_t tbl = mem_r32(rend + 0x26Cu);
+                if (tbl) {
+                    uint16_t mapped = mem_r16(tbl + ((0xEu << 12) | 0x0000u) * 2u);
+                    float a = (float)((mapped >> 8) & 0xFu) / 15.0f;
+                    if (a >= 0.05f) alpha_tick = a;
+                }
+            }
+            float alpha_sub = (fade_dt == 1.0f) ? alpha_tick : (1.0f - powf(1.0f - alpha_tick, fade_dt));
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            Gpu2DVert q[4] = {
+                { s_proj_l, s_proj_t, cr, cg, cb, alpha_sub, 0, 0, 0 },
+                { s_proj_r, s_proj_t, cr, cg, cb, alpha_sub, 0, 0, 0 },
+                { s_proj_r, s_proj_b, cr, cg, cb, alpha_sub, 0, 0, 0 },
+                { s_proj_l, s_proj_b, cr, cg, cb, alpha_sub, 0, 0, 0 }
+            };
+            u2d_push_tri(q[0], q[1], q[2]);
+            u2d_push_tri(q[0], q[2], q[3]);
+            u2d_flush();
+        }
     } else if (cm == 4u) {
         if (clear_white) { cr = cg = cb = 1.0f; }
         else if (fx->bg_pulse_active) { cr = fx->bg_pulse_r; cg = fx->bg_pulse_g; cb = fx->bg_pulse_b; }
@@ -1774,7 +1795,9 @@ static InterpRenderFx step_authoritative_render_fx(uint32_t rend) {
     if (fade_mode >= 1u && fade_mode <= 4u) {
         uint32_t fade_val = mem_r32(rend + 0x2A0u) & 0xFu;
         bool     is_white = (fade_mode == 1u || fade_mode == 2u);
-        uint32_t level = (fade_mode == 2u || fade_mode == 4u) ? (15u - fade_val) : fade_val;
+        /* Match ARM CRenderer3D::ApplyPostFade (0x1006E0D0):
+         * 1=to white (step), 2=from white (15-step), 3=to black (15-step), 4=from black (step). */
+        uint32_t level = (fade_mode == 2u || fade_mode == 3u) ? (15u - fade_val) : fade_val;
         uint32_t tbl   = mem_r32(rend + (is_white ? 0x26Cu : 0x268u));
         float alpha = 0.0f;
         if (tbl) {
@@ -1828,15 +1851,21 @@ bool gl_renderer_render_display_list(Cpu *cpu, uint32_t rend) {
 
     uint64_t now_us = rt_now_us();
     float dt_ticks = 1.0f;
-    if (g_interp_subframe && s_last_gl_render_us > 0 && now_us > s_last_gl_render_us) {
-        float period = (float)interp_get_period_us();
-        dt_ticks = (float)(now_us - s_last_gl_render_us) / (period > 1000.0f ? period : 46875.0f);
-        if (dt_ticks < 0.01f) dt_ticks = 0.01f;
-        if (dt_ticks > 1.5f)  dt_ticks = 1.5f;
+    if (g_interp_subframe) {
+        if (s_last_gl_render_us > 0 && now_us > s_last_gl_render_us) {
+            float period = (float)interp_get_period_us();
+            dt_ticks = (float)(now_us - s_last_gl_render_us) / (period > 1000.0f ? period : 46875.0f);
+            if (dt_ticks > 1.5f) dt_ticks = 1.5f;
+        } else {
+            dt_ticks = 0.0f;
+        }
+    } else {
+        s_trail_accum_ticks = 0.0f;
     }
     s_last_gl_render_us = now_us;
 
     uint32_t cm          = mem_r32(rend + 0x2A4u);
+    if (cm != 2u && cm != 3u) s_trail_accum_ticks = 0.0f;
     bool     clear_white = (mem_r8(rend + 0x299u) != 0);
     uint32_t lut_black   = mem_r32(rend + 0x268u);
 

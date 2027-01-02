@@ -1556,11 +1556,20 @@ bool decomp_label_draw(Cpu *cpu) {
 
     if (mem_r8(self + 0x120u) != 0) {
         int32_t half_h = ((int32_t)mem_r32(self + 0x14u) >> 1) << 12;
-        mem_w32(self + 0x28u, (uint32_t)((int32_t)mem_r32(self + 0x28u) + half_h));
-        mem_w32(self + 0x38u, (uint32_t)((int32_t)mem_r32(self + 0x38u) + half_h));
-        mem_w32(self + 0x48u, (uint32_t)((int32_t)mem_r32(self + 0x48u) - half_h));
-        mem_w32(self + 0x58u, (uint32_t)((int32_t)mem_r32(self + 0x58u) - half_h));
-        return decomp_menu_item_draw(cpu);
+        uint32_t s28 = mem_r32(self + 0x28u);
+        uint32_t s38 = mem_r32(self + 0x38u);
+        uint32_t s48 = mem_r32(self + 0x48u);
+        uint32_t s58 = mem_r32(self + 0x58u);
+        mem_w32(self + 0x28u, (uint32_t)((int32_t)s28 + half_h));
+        mem_w32(self + 0x38u, (uint32_t)((int32_t)s38 + half_h));
+        mem_w32(self + 0x48u, (uint32_t)((int32_t)s48 - half_h));
+        mem_w32(self + 0x58u, (uint32_t)((int32_t)s58 - half_h));
+        bool ok = decomp_menu_item_draw(cpu);
+        mem_w32(self + 0x28u, s28);
+        mem_w32(self + 0x38u, s38);
+        mem_w32(self + 0x48u, s48);
+        mem_w32(self + 0x58u, s58);
+        return ok;
     }
 
     call_draw_text(cpu, FN_REND_DRAW_TDESC, rend,

@@ -4,6 +4,7 @@
  */
 #include "particles.h"
 #include "../runtime/mem.h"
+#include "../runtime/interp.h"
 
 extern void recomp_call(Cpu *cpu, uint32_t addr);
 
@@ -351,8 +352,11 @@ bool decomp_explosion_draw(Cpu *cpu) {
     cpu->r[1] = mem_r32(self + 0x914u);
     recomp_call(cpu, FN_MTX_SET_ROTY);
 
-    uint32_t spin = (mem_r32(self + 0xF64u) + 0xFAu) & 0xFFFu;
-    mem_w32(self + 0xF64u, spin);
+    uint32_t spin = mem_r32(self + 0xF64u);
+    if (!g_interp_subframe) {
+        spin = (spin + 0xFAu) & 0xFFFu;
+        mem_w32(self + 0xF64u, spin);
+    }
     cpu->r[0] = mat_spin;
     cpu->r[1] = spin;
     recomp_call(cpu, FN_MTX_SET_ROTZ);

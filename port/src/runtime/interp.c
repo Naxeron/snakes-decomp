@@ -59,6 +59,7 @@ typedef struct SnapExplosion {
     TVector4 spark_verts[96];
     TVector4 debris_pos[20];
     TFixed   scale;
+    TFixed   spin;
 } SnapExplosion;
 
 typedef struct SnapSnake {
@@ -384,6 +385,7 @@ static inline double wrap_angle_4096(double a) {
 
 /* Exact analytical critically-damped 2nd-order spring on cyclic 4096-turn angles (C1 smooth, zero overshoot) */
 static inline void smooth_damp_angle(double *cur, double *vel, double target, double tau, double dt) {
+    if (dt <= 0.0) return;
     if (tau <= 1e-4) {
         *cur = wrap_angle_4096(target);
         *vel = 0.0;
@@ -822,6 +824,7 @@ static void capture_scene(SceneSnapshot *snap, uint32_t eng_va) {
             memcpy(ss->exp.spark_verts, mem_ptr(s->iExplosionFX + 0x004u), sizeof(ss->exp.spark_verts));
             memcpy(ss->exp.debris_pos,  mem_ptr(s->iExplosionFX + 0xCDCu), sizeof(ss->exp.debris_pos));
             ss->exp.scale  = (TFixed)mem_r32(s->iExplosionFX + 0xF74u);
+            ss->exp.spin   = (TFixed)mem_r32(s->iExplosionFX + 0xF64u);
         }
     }
 
@@ -1168,6 +1171,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                 memcpy(mem_ptr(eva + 0xCDCu + (uint32_t)k * 16u), &v, 16);
             }
             mem_w32(eva + 0xF74u, (uint32_t)lerp_fx(ps->exp.scale, cs->exp.scale, t));
+            mem_w32(eva + 0xF64u, (uint32_t)(lerp_angle_fx(ps->exp.spin, cs->exp.spin, t) & 0xFFF));
         }
     }
 
@@ -1204,7 +1208,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                                   s_vis_cam.eng_va != curr->eng_va ||
                                   s_vis_cam.arena_va != curr->arena_va ||
                                   s_vis_cam.view_snake_idx != curr->view_snake_idx ||
-                                  render_now_us <= s_vis_cam.last_us ||
+                                  render_now_us < s_vis_cam.last_us ||
                                   (render_now_us - s_vis_cam.last_us) > 150000ull);
                 if (reset_cam) {
                     s_vis_cam.valid          = true;
@@ -1224,8 +1228,7 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                     s_pending_rewind_va      = 0;
                 } else {
                     double dt = (double)(render_now_us - s_vis_cam.last_us) * 1e-6;
-                    if (dt < 0.0005) dt = 0.0005;
-                    if (dt > 0.05)   dt = 0.05;
+                    if (dt > 0.05) dt = 0.05;
                     s_vis_cam.last_us = render_now_us;
 
                     /* Zero-lag lock to interpolated head position; absorb ONLY genuine Corner Grace
@@ -1252,17 +1255,19 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
                         }
                         s_pending_rewind_va = 0;
                     }
-                    if (fabs(s_vis_cam.rewind_off_x) > 0.25 ||
-                        fabs(s_vis_cam.rewind_off_y) > 0.25 ||
-                        fabs(s_vis_cam.rewind_off_z) > 0.25) {
-                        double decay = exp(-dt / 0.028);
-                        s_vis_cam.rewind_off_x *= decay;
-                        s_vis_cam.rewind_off_y *= decay;
-                        s_vis_cam.rewind_off_z *= decay;
-                    } else {
-                        s_vis_cam.rewind_off_x = 0.0;
-                        s_vis_cam.rewind_off_y = 0.0;
-                        s_vis_cam.rewind_off_z = 0.0;
+                    if (dt > 0.0) {
+                        if (fabs(s_vis_cam.rewind_off_x) > 0.25 ||
+                            fabs(s_vis_cam.rewind_off_y) > 0.25 ||
+                            fabs(s_vis_cam.rewind_off_z) > 0.25) {
+                            double decay = exp(-dt / 0.028);
+                            s_vis_cam.rewind_off_x *= decay;
+                            s_vis_cam.rewind_off_y *= decay;
+                            s_vis_cam.rewind_off_z *= decay;
+                        } else {
+                            s_vis_cam.rewind_off_x = 0.0;
+                            s_vis_cam.rewind_off_y = 0.0;
+                            s_vis_cam.rewind_off_z = 0.0;
+                        }
                     }
 
                     double u = clampd((double)(g_cfg.ctrl_cam_stiffness - 35) / 65.0, 0.0, 1.0);
@@ -1576,13 +1581,21 @@ static void apply_interpolated_scene(const SceneSnapshot *prev, const SceneSnaps
     s_subframe_fx = curr->fx;
     if (use_prev) {
         if (prev->fx.fade_active && curr->fx.fade_active && prev->fx.fade_white == curr->fx.fade_white) {
-            s_subframe_fx.fade_alpha = lerpf(prev->fx.fade_alpha, curr->fx.fade_alpha, t);
+            if (fabsf(curr->fx.fade_alpha - prev->fx.fade_alpha) <= 0.5f) {
+                s_subframe_fx.fade_alpha = lerpf(prev->fx.fade_alpha, curr->fx.fade_alpha, t);
+            }
         } else if (!prev->fx.fade_active && curr->fx.fade_active) {
-            s_subframe_fx.fade_alpha = lerpf(0.0f, curr->fx.fade_alpha, t);
+            /* Ramp up from 0 only when a fade-out begins near clear; a fade-in starts at full opacity */
+            if (curr->fx.fade_alpha <= 0.5f) {
+                s_subframe_fx.fade_alpha = lerpf(0.0f, curr->fx.fade_alpha, t);
+            }
         } else if (prev->fx.fade_active && !curr->fx.fade_active) {
-            s_subframe_fx.fade_active = true;
-            s_subframe_fx.fade_white  = prev->fx.fade_white;
-            s_subframe_fx.fade_alpha  = lerpf(prev->fx.fade_alpha, 0.0f, t);
+            /* Ramp down to 0 only when a fade-in finishes near clear; a finished fade-out must not flash clear */
+            if (prev->fx.fade_alpha <= 0.5f) {
+                s_subframe_fx.fade_active = true;
+                s_subframe_fx.fade_white  = prev->fx.fade_white;
+                s_subframe_fx.fade_alpha  = lerpf(prev->fx.fade_alpha, 0.0f, t);
+            }
         }
 
         if (prev->fx.bg_pulse_active && curr->fx.bg_pulse_active) {
@@ -1675,6 +1688,7 @@ static void restore_authoritative_scene(const SceneSnapshot *curr) {
             memcpy(mem_ptr(cs->exp.va + 0x004u), cs->exp.spark_verts, sizeof(cs->exp.spark_verts));
             memcpy(mem_ptr(cs->exp.va + 0xCDCu), cs->exp.debris_pos,  sizeof(cs->exp.debris_pos));
             mem_w32(cs->exp.va + 0xF74u, (uint32_t)cs->exp.scale);
+            mem_w32(cs->exp.va + 0xF64u, (uint32_t)cs->exp.spin);
         }
     }
 

@@ -8,6 +8,7 @@
 #include "sprite_loc.h"
 #include "bix_hud.h"
 #include "../runtime/mem.h"
+#include "../runtime/interp.h"
 #include "../renderer/gl_renderer.h"
 #include <math.h>
 #include <string.h>
@@ -1073,9 +1074,11 @@ static void draw_state_credits(Cpu *cpu, uint32_t eng_va) {
     }
 
     if (y < 0) {
-        uint32_t ui = mem_r32(eng_va + ENG_OFF_MENU_MGR);
-        uint32_t menu = call_guest_fn(cpu, 0x100501E8u, ui, 0x3E8u, 0, 0);
-        call_guest_fn(cpu, 0x100500B8u, ui, menu, 1u, 0);
+        if (!g_interp_subframe) {
+            uint32_t ui = mem_r32(eng_va + ENG_OFF_MENU_MGR);
+            uint32_t menu = call_guest_fn(cpu, 0x100501E8u, ui, 0x3E8u, 0, 0);
+            call_guest_fn(cpu, 0x100500B8u, ui, menu, 1u, 0);
+        }
     } else {
         while (y <= 0xCD && i <= 70) {
             int32_t align = CREDITS_TABLE[i].align;
