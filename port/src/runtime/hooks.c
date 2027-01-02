@@ -4,6 +4,7 @@
 #include "hle.h"
 #include "../renderer/gl_renderer.h"
 #include "../net/lan_comms.h"
+#include "../platform/web_bridge.h"
 #include <stdio.h>
 #include <string.h>
 #include <limits.h>
@@ -249,6 +250,7 @@ bool hooks_load_ini(const char *save_dir) {
         }
     }
     fclose(f);
+    web_bridge_schedule_fs_sync();
     return true;
 }
 
@@ -290,6 +292,7 @@ bool hooks_save_ini(const char *save_dir) {
     fprintf(f, "mp_direct_ip=%s\n", g_cfg.mp_direct_ip);
     fprintf(f, "mp_port=%d\n", clamp_int(g_cfg.mp_port, 1024, 65535));
     fclose(f);
+    web_bridge_schedule_fs_sync();
     return true;
 }
 

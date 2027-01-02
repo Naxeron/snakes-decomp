@@ -15,7 +15,12 @@
 #include "audio/audio_hq.h"
 #include "platform/android_bridge.h"
 #include "platform/touch_controls.h"
+#include "platform/web_bridge.h"
 #include "net/lan_comms.h"
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -274,8 +279,13 @@ static bool sdl_can_accept_pcm(void) {
     if (!s_audio_stream) return true;
     int sr = s_audio_rate > 0 ? s_audio_rate : 8000;
     int ch = s_audio_ch > 0 ? s_audio_ch : 1;
+#ifdef __EMSCRIPTEN__
+    /* Web Audio renders in larger browser blocks; ~115 ms target avoids rAF jitter underruns */
+    int target = (sr * ch * 2 * 115) / 1000;
+#else
     /* ~55 ms queue target (just over one 48 ms Symbian chunk) for snappy SFX latency */
     int target = (sr * ch * 2 * 55) / 1000;
+#endif
     return SDL_GetAudioStreamQueued(s_audio_stream) < target;
 }
 
@@ -497,6 +507,9 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
             snprintf(save_out, save_sz, "%s/saves", internal);
             return;
         }
+#elif defined(__EMSCRIPTEN__)
+        snprintf(save_out, save_sz, "/snakes/saves");
+        return;
 #endif
         snprintf(save_out, save_sz, "saves");
         return;
@@ -510,6 +523,10 @@ static void resolve_dirs(const char *explicit_app_dir, char *app_out, size_t app
             return;
         }
     }
+#elif defined(__EMSCRIPTEN__)
+    snprintf(app_out, app_sz, "/snakes/apps/6r45_1");
+    snprintf(save_out, save_sz, "/snakes/saves");
+    return;
 #endif
     if (dir_has_game_assets("apps/6r45_1")) {
         snprintf(app_out, app_sz, "apps/6r45_1");
@@ -566,6 +583,9 @@ static void set_gl_attributes(void) {
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+#ifdef __EMSCRIPTEN__
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
 #else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -580,6 +600,9 @@ static void set_gl_attributes(void) {
 }
 
 static void apply_gl_swap_interval(bool vsync) {
+#ifdef __EMSCRIPTEN__
+    (void)vsync;
+#else
     if (vsync) {
         /* Try adaptive VSync first, fall back to standard VSync */
         if (!SDL_GL_SetSwapInterval(-1)) {
@@ -588,6 +611,7 @@ static void apply_gl_swap_interval(bool vsync) {
     } else {
         SDL_GL_SetSwapInterval(0);
     }
+#endif
 }
 
 static SDL_GLContext create_gl_context(SDL_Window *win, bool vsync) {
@@ -694,6 +718,566 @@ static bool ensure_gl_ready(SDL_Window *win, SDL_GLContext *p_glctx, void **p_la
     *p_need_rebuild = false;
     return true;
 }
+
+typedef struct HeldVKey {
+    int  scan;
+    int  key;
+    bool held;
+} HeldVKey;
+
+typedef struct AppLoopCtx {
+    Cpu          cpu;
+    SDL_Window  *win;
+    SDL_GLContext glctx;
+    void        *last_egl_surface;
+    int          draw_w, draw_h;
+    int          vp_x, vp_y, vp_w, vp_h;
+    bool         vsync;
+    bool         use_ini;
+    bool         cli_touch_overlay;
+    char         save_dir[512];
+    HeldVKey     held_vkeys[32];
+    bool         is_fullscreen;
+    bool         app_paused;
+    bool         prev_settings_paused;
+    bool         prev_hq_audio;
+    bool         prev_hd_renderer;
+    bool         need_gl_rebind;
+    bool         need_gl_rebuild;
+    SDL_FingerID menu_finger_id;
+    bool         menu_finger_active;
+} AppLoopCtx;
+
+static AppLoopCtx s_app;
+
+static void app_loop_shutdown(AppLoopCtx *app) {
+    lan_comms_shutdown();
+    gamepad_shutdown();
+    android_bridge_shutdown();
+    if (s_audio_stream) { SDL_DestroyAudioStream(s_audio_stream); s_audio_stream = NULL; }
+    gl_renderer_shutdown();
+    if (app->glctx) { SDL_GL_DestroyContext(app->glctx); app->glctx = NULL; }
+    if (app->win)   { SDL_DestroyWindow(app->win);       app->win = NULL; }
+    SDL_Quit();
+    i18n_shutdown();
+    mem_shutdown();
+    web_bridge_on_exited();
+}
+
+static void app_loop_step(AppLoopCtx *app) {
+#ifdef __EMSCRIPTEN__
+    int req_w = 0, req_h = 0;
+    if (web_bridge_poll_resize(&req_w, &req_h) && req_w > 0 && req_h > 0) {
+        SDL_SetWindowSize(app->win, req_w, req_h);
+        SDL_GetWindowSizeInPixels(app->win, &app->draw_w, &app->draw_h);
+        g_rt.frame_dirty = true;
+    }
+    bool modal_open = web_bridge_is_modal_open();
+#else
+    bool modal_open = false;
+#endif
+
+    int pres_x = (app->vp_w > 0 && app->vp_h > 0 && app->vp_w <= app->draw_w && app->vp_h <= app->draw_h) ? app->vp_x : 0;
+    int pres_y = (app->vp_w > 0 && app->vp_h > 0 && app->vp_w <= app->draw_w && app->vp_h <= app->draw_h) ? app->vp_y : 0;
+    int pres_w = (app->vp_w > 0 && app->vp_h > 0 && app->vp_w <= app->draw_w && app->vp_h <= app->draw_h) ? app->vp_w : app->draw_w;
+    int pres_h = (app->vp_w > 0 && app->vp_h > 0 && app->vp_w <= app->draw_w && app->vp_h <= app->draw_h) ? app->vp_h : app->draw_h;
+
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_TERMINATING) {
+            g_rt.quit_requested = true;
+        } else if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+            for (int i = 0; i < 32; i++) {
+                if (app->held_vkeys[i].held) {
+                    rt_send_key(&app->cpu, app->held_vkeys[i].scan, app->held_vkeys[i].key, 2);
+                    app->held_vkeys[i].held = false;
+                }
+            }
+            touch_controls_release_all(&app->cpu);
+            app->menu_finger_active = false;
+            /* Auto-pause active gameplay cleanly before backgrounding */
+            if (!android_bridge_is_settings_paused() &&
+                (android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0) {
+                rt_send_key(&app->cpu, 165, 0xF843, 3);
+                rt_send_key(&app->cpu, 165, 0xF843, 1);
+                rt_send_key(&app->cpu, 165, 0xF843, 2);
+            }
+            app->app_paused = true;
+            app->need_gl_rebind = true;
+            s_audio_dev_paused = true;
+            if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
+        } else if (ev.type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
+            app->app_paused = false;
+            app->need_gl_rebind = true;
+        } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+            app->app_paused = false;
+            app->need_gl_rebind = true;
+            interp_reset_timing();
+            g_rt.frame_dirty = true;
+        } else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            touch_controls_release_all(&app->cpu);
+            app->menu_finger_active = false;
+        } else if (ev.type == SDL_EVENT_RENDER_DEVICE_RESET || ev.type == SDL_EVENT_RENDER_TARGETS_RESET) {
+            APP_LOG("[GL] Received render reset event (type=0x%X)\n", ev.type);
+            app->need_gl_rebind = true;
+            app->need_gl_rebuild = true;
+            g_rt.frame_dirty = true;
+        } else if (ev.type == SDL_EVENT_WINDOW_RESTORED ||
+                   ev.type == SDL_EVENT_WINDOW_EXPOSED ||
+                   ev.type == SDL_EVENT_WINDOW_RESIZED ||
+                   ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+#ifdef __ANDROID__
+            app->need_gl_rebind = true;
+#endif
+            g_rt.frame_dirty = true;
+        } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
+            gamepad_open(ev.gdevice.which);
+        } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
+            gamepad_close(ev.gdevice.which);
+        } else if (modal_open) {
+            /* Browser HTML dialog is open; don't forward input into the game */
+            continue;
+        } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+            bool down = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+            int sc, kc;
+            if (map_gamepad_button((SDL_GamepadButton)ev.gbutton.button, &sc, &kc)) {
+                if (down) {
+                    rt_send_key(&app->cpu, sc, kc, 3);
+                    rt_send_key(&app->cpu, sc, kc, 1);
+                } else {
+                    rt_send_key(&app->cpu, sc, kc, 2);
+                }
+            }
+        } else if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+            gamepad_handle_axis(&app->cpu, (SDL_GamepadAxis)ev.gaxis.axis, ev.gaxis.value);
+        } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            if (ev.button.button == SDL_BUTTON_LEFT &&
+                ev.button.which != SDL_TOUCH_MOUSEID && pres_w > 0 && pres_h > 0) {
+                int log_w = app->draw_w, log_h = app->draw_h;
+                SDL_GetWindowSize(app->win, &log_w, &log_h);
+                float sx = (log_w > 0) ? ((float)app->draw_w / (float)log_w) : 1.0f;
+                float sy = (log_h > 0) ? ((float)app->draw_h / (float)log_h) : 1.0f;
+                float px = ev.button.x * sx;
+                float py = ev.button.y * sy;
+                int ev_t = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) ? 0 : 2;
+                bool handled = false;
+                bool allow_mouse_touch = app->cli_touch_overlay;
+#ifdef __EMSCRIPTEN__
+                {
+                    AndroidTouchConfig tc;
+                    android_bridge_get_touch_config(&tc);
+                    if (tc.touch_mode == 1) allow_mouse_touch = true;
+                }
+#endif
+                if (allow_mouse_touch && app->draw_w > 0 && app->draw_h > 0) {
+                    handled = touch_controls_handle_finger(&app->cpu, ev_t, (SDL_FingerID)0x7FFFFFFFu,
+                                                           px / (float)app->draw_w, py / (float)app->draw_h,
+                                                           app->draw_w, app->draw_h);
+                }
+                if (!handled) {
+                    float nx = (px - (float)pres_x) / (float)pres_w;
+                    float ny = (py - (float)pres_y) / (float)pres_h;
+                    menu_port_handle_pointer(&app->cpu, ev_t, nx, ny, pres_w, pres_h);
+                }
+            }
+        } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+            if ((ev.motion.state & SDL_BUTTON_LMASK) &&
+                ev.motion.which != SDL_TOUCH_MOUSEID && pres_w > 0 && pres_h > 0) {
+                int log_w = app->draw_w, log_h = app->draw_h;
+                SDL_GetWindowSize(app->win, &log_w, &log_h);
+                float sx = (log_w > 0) ? ((float)app->draw_w / (float)log_w) : 1.0f;
+                float sy = (log_h > 0) ? ((float)app->draw_h / (float)log_h) : 1.0f;
+                float px = ev.motion.x * sx;
+                float py = ev.motion.y * sy;
+                bool handled = false;
+                bool allow_mouse_touch = app->cli_touch_overlay;
+#ifdef __EMSCRIPTEN__
+                {
+                    AndroidTouchConfig tc;
+                    android_bridge_get_touch_config(&tc);
+                    if (tc.touch_mode == 1) allow_mouse_touch = true;
+                }
+#endif
+                if (allow_mouse_touch && app->draw_w > 0 && app->draw_h > 0) {
+                    handled = touch_controls_handle_finger(&app->cpu, 1, (SDL_FingerID)0x7FFFFFFFu,
+                                                           px / (float)app->draw_w, py / (float)app->draw_h,
+                                                           app->draw_w, app->draw_h);
+                }
+                if (!handled) {
+                    float nx = (px - (float)pres_x) / (float)pres_w;
+                    float ny = (py - (float)pres_y) / (float)pres_h;
+                    menu_port_handle_pointer(&app->cpu, 1, nx, ny, pres_w, pres_h);
+                }
+            }
+        } else if (ev.type == SDL_EVENT_FINGER_DOWN ||
+                   ev.type == SDL_EVENT_FINGER_MOTION ||
+                   ev.type == SDL_EVENT_FINGER_UP ||
+                   ev.type == SDL_EVENT_FINGER_CANCELED) {
+            if (ev.type == SDL_EVENT_FINGER_DOWN) {
+                web_bridge_mark_touch_seen();
+            }
+            int ev_t = (ev.type == SDL_EVENT_FINGER_DOWN) ? 0
+                     : (ev.type == SDL_EVENT_FINGER_MOTION ? 1
+                     : (ev.type == SDL_EVENT_FINGER_UP ? 2 : 3));
+            bool handled_by_touch = false;
+            if (app->draw_w > 0 && app->draw_h > 0) {
+                handled_by_touch = touch_controls_handle_finger(
+                    &app->cpu, ev_t, ev.tfinger.fingerID,
+                    ev.tfinger.x, ev.tfinger.y, app->draw_w, app->draw_h);
+            }
+            if (ev_t == 3 && app->menu_finger_active) {
+                app->menu_finger_active = false;
+                menu_port_handle_pointer(&app->cpu, 2, -10.0f, -10.0f, pres_w, pres_h);
+            } else if (!handled_by_touch && pres_w > 0 && pres_h > 0) {
+                float px = ev.tfinger.x * (float)app->draw_w;
+                float py = ev.tfinger.y * (float)app->draw_h;
+                float nx = (px - (float)pres_x) / (float)pres_w;
+                float ny = (py - (float)pres_y) / (float)pres_h;
+                if (ev.type == SDL_EVENT_FINGER_DOWN) {
+                    if (!app->menu_finger_active &&
+                        px >= (float)pres_x && px <= (float)(pres_x + pres_w) &&
+                        py >= (float)pres_y && py <= (float)(pres_y + pres_h)) {
+                        if (menu_port_handle_pointer(&app->cpu, 0, nx, ny, pres_w, pres_h)) {
+                            app->menu_finger_active = true;
+                            app->menu_finger_id = ev.tfinger.fingerID;
+                        }
+                    }
+                } else if (app->menu_finger_active && ev.tfinger.fingerID == app->menu_finger_id) {
+                    if (ev.type == SDL_EVENT_FINGER_UP) {
+                        app->menu_finger_active = false;
+                        menu_port_handle_pointer(&app->cpu, 2, nx, ny, pres_w, pres_h);
+                    } else {
+                        menu_port_handle_pointer(&app->cpu, 1, nx, ny, pres_w, pres_h);
+                    }
+                }
+            }
+        } else if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
+            bool down = (ev.type == SDL_EVENT_KEY_DOWN);
+            if (down && !ev.key.repeat) {
+                if (ev.key.scancode == SDL_SCANCODE_F11 ||
+                    (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
+                    app->is_fullscreen = !app->is_fullscreen;
+#ifdef __EMSCRIPTEN__
+                    web_bridge_request_fullscreen(app->is_fullscreen);
+#else
+                    SDL_SetWindowFullscreen(app->win, app->is_fullscreen);
+#endif
+                    continue;
+                }
+                if (ev.key.scancode == SDL_SCANCODE_F2) {
+                    menu_port_open_settings(&app->cpu);
+                    continue;
+                }
+                bool cfg_changed = false;
+                if (ev.key.scancode == SDL_SCANCODE_F3) {
+                    cycle_desktop_controls_preset();
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F4) {
+                    g_cfg.show_fps = !g_cfg.show_fps;
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F5 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                    g_cfg.msaa_samples = (g_cfg.msaa_samples >= 4) ? 2 : (g_cfg.msaa_samples == 2 ? 0 : 4);
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F5) {
+                    VisualPreset next = (hooks_get_visual_preset() == VISUAL_PRESET_VANILLA)
+                        ? VISUAL_PRESET_UPGRADED : VISUAL_PRESET_VANILLA;
+                    hooks_apply_visual_preset(next);
+                    interp_reset_timing();
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F6) {
+                    g_cfg.widescreen = !g_cfg.widescreen;
+                    if (g_cfg.widescreen) g_cfg.hd_renderer = true;
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F7 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                    g_cfg.audio_reverb = !g_cfg.audio_reverb;
+                    audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F7) {
+                    g_cfg.hq_audio = !g_cfg.hq_audio;
+                    audio_hq_reset();
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F8 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                    g_cfg.hd_sprites = (g_cfg.hd_sprites + 1) % SPRITE_MODE_COUNT;
+                    g_cfg.smooth_sprites = (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH);
+                    if (g_cfg.hd_sprites > 0) g_cfg.hd_renderer = true;
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F8) {
+                    g_cfg.hd_font = !g_cfg.hd_font;
+                    if (g_cfg.hd_font) g_cfg.hd_renderer = true;
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F9) {
+                    g_cfg.interp_60fps = !g_cfg.interp_60fps;
+                    if (g_cfg.interp_60fps) g_cfg.hd_renderer = true;
+                    interp_reset_timing();
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F10 && (ev.key.mod & SDL_KMOD_SHIFT)) {
+                    g_cfg.hd_shaders = !g_cfg.hd_shaders;
+                    if (g_cfg.hd_shaders) g_cfg.hd_renderer = true;
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F10) {
+                    g_cfg.hd_fog = !g_cfg.hd_fog;
+                    if (g_cfg.hd_fog) g_cfg.hd_renderer = true;
+                    cfg_changed = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_F12) {
+                    g_cfg.hd_bloom = !g_cfg.hd_bloom;
+                    if (g_cfg.hd_bloom) g_cfg.hd_renderer = true;
+                    cfg_changed = true;
+                }
+                if (cfg_changed) {
+                    g_rt.frame_dirty = true;
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+                    update_window_title(app->win);
+#endif
+#ifndef __ANDROID__
+                    if (app->use_ini) hooks_save_ini(app->save_dir);
+#endif
+                    continue;
+                }
+            }
+            int sc, kc;
+            if (map_sdl_key(ev.key.scancode, &sc, &kc)) {
+                if (down) {
+                    if (!ev.key.repeat) rt_send_key(&app->cpu, sc, kc, 3);
+                    rt_send_key(&app->cpu, sc, kc, 1);
+                } else {
+                    rt_send_key(&app->cpu, sc, kc, 2);
+                }
+            }
+        }
+    }
+
+    if (android_bridge_quit_requested()) {
+        g_rt.quit_requested = true;
+        return;
+    }
+
+    if (app->app_paused) {
+#ifndef __EMSCRIPTEN__
+        SDL_Delay(20);
+#endif
+        return;
+    }
+
+    if (android_bridge_poll_open_options()) {
+        menu_port_open_settings(&app->cpu);
+    }
+    menu_port_poll_bridge(&app->cpu);
+
+    /* Drain Android / Web bridge updates (touch keys, live HD toggles, viewport rect) */
+    AndroidKeyEvent akev;
+    while (android_bridge_poll_key(&akev)) {
+        if (akev.release_all) {
+            touch_controls_release_all(&app->cpu);
+            for (int i = 0; i < 32; i++) {
+                if (app->held_vkeys[i].held) {
+                    rt_send_key(&app->cpu, app->held_vkeys[i].scan, app->held_vkeys[i].key, 2);
+                    app->held_vkeys[i].held = false;
+                }
+            }
+        } else if (akev.pressed) {
+            bool already = false;
+            for (int i = 0; i < 32; i++) {
+                if (app->held_vkeys[i].held && app->held_vkeys[i].scan == akev.scan_code) {
+                    already = true;
+                    break;
+                }
+            }
+            if (!already) {
+                for (int i = 0; i < 32; i++) {
+                    if (!app->held_vkeys[i].held) {
+                        app->held_vkeys[i].scan = akev.scan_code;
+                        app->held_vkeys[i].key = akev.key_code;
+                        app->held_vkeys[i].held = true;
+                        break;
+                    }
+                }
+                rt_send_key(&app->cpu, akev.scan_code, akev.key_code, 3);
+                rt_send_key(&app->cpu, akev.scan_code, akev.key_code, 1);
+            }
+        } else {
+            for (int i = 0; i < 32; i++) {
+                if (app->held_vkeys[i].held && app->held_vkeys[i].scan == akev.scan_code) {
+                    app->held_vkeys[i].held = false;
+                    break;
+                }
+            }
+            rt_send_key(&app->cpu, akev.scan_code, akev.key_code, 2);
+        }
+    }
+
+    AndroidConfigUpdate acfg;
+    if (android_bridge_poll_config(&acfg)) {
+        bool need_interp_reset = (g_cfg.hd_renderer != acfg.hd_renderer ||
+                                  g_cfg.interp_60fps != acfg.interp_60fps);
+        bool need_audio_reset  = (g_cfg.hq_audio != acfg.hq_audio);
+        g_cfg.hd_renderer    = acfg.hd_renderer;
+        g_cfg.widescreen     = acfg.widescreen;
+        g_cfg.hq_audio       = acfg.hq_audio;
+        g_cfg.audio_reverb   = acfg.audio_reverb;
+        g_cfg.audio_volume   = acfg.audio_volume < 0 ? 0 : (acfg.audio_volume > 100 ? 100 : acfg.audio_volume);
+        g_cfg.hd_font        = acfg.hd_font;
+        g_cfg.interp_60fps   = acfg.interp_60fps;
+        g_cfg.hd_fog         = acfg.hd_fog;
+        g_cfg.hd_shaders     = acfg.hd_shaders;
+        g_cfg.hd_bloom       = acfg.hd_bloom;
+        g_cfg.msaa_samples   = (acfg.msaa_samples <= 0) ? 0 : (acfg.msaa_samples <= 2 ? 2 : 4);
+        g_cfg.show_fps       = acfg.show_fps;
+        g_cfg.hd_sprites     = acfg.hd_sprites < 0 ? 0 : (acfg.hd_sprites >= SPRITE_MODE_COUNT ? SPRITE_MODE_4XBRZ : acfg.hd_sprites);
+        g_cfg.smooth_sprites = (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH);
+        audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
+        if (need_interp_reset) interp_reset_timing();
+        if (need_audio_reset)  audio_hq_reset();
+        g_rt.frame_dirty = true;
+    }
+
+    AndroidControlConfig actrl;
+    if (android_bridge_poll_controls(&actrl)) {
+        g_cfg.ctrl_tap_latch     = actrl.tap_latch;
+        g_cfg.ctrl_turn_queue    = actrl.turn_queue;
+        g_cfg.ctrl_corner_grace  = actrl.corner_grace;
+        g_cfg.ctrl_steer_mode    = actrl.steer_mode;
+        g_cfg.ctrl_turn_snap     = actrl.turn_snap;
+        g_cfg.ctrl_cam_stiffness = actrl.cam_stiffness;
+        g_cfg.ctrl_low_latency   = actrl.low_latency;
+        g_rt.frame_dirty = true;
+    }
+
+    if (android_bridge_get_viewport(&app->vp_x, &app->vp_y, &app->vp_w, &app->vp_h)) {
+        gl_renderer_set_present_rect(app->vp_x, app->vp_y, app->vp_w, app->vp_h);
+        g_rt.frame_dirty = true;
+    }
+
+    if (g_cfg.hq_audio != app->prev_hq_audio) {
+        app->prev_hq_audio = g_cfg.hq_audio;
+        audio_hq_reset();
+    }
+    if (g_cfg.hd_renderer != app->prev_hd_renderer) {
+        app->prev_hd_renderer = g_cfg.hd_renderer;
+        g_rt.frame_dirty = true;
+        g_rt.gl_frame_ready = false;
+        if (gl_renderer_is_ready() && interp_has_snapshot()) {
+            interp_render_frame(&app->cpu, 1.0f);
+        }
+    }
+    if (menu_port_consume_config_changed()) {
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+        update_window_title(app->win);
+#endif
+    }
+
+    bool settings_paused = android_bridge_is_settings_paused();
+    if (settings_paused != app->prev_settings_paused) {
+        app->prev_settings_paused = settings_paused;
+        if (!settings_paused) {
+            interp_reset_timing();
+            g_rt.frame_dirty = true;
+        }
+    }
+
+    /* Unified audio focus, host volume, and hardware stream pause/resume */
+    bool focus_paused = false;
+    float focus_duck = 1.0f;
+    android_bridge_get_audio_focus(&focus_paused, &focus_duck);
+    float user_vol = (float)g_cfg.audio_volume / 100.0f;
+    bool want_silent_pace = focus_paused || (g_cfg.audio_volume <= 0);
+    bool want_dev_paused  = app->app_paused || settings_paused || want_silent_pace;
+
+    audio_hq_set_host_gain(user_vol, focus_paused ? 0.0f : focus_duck);
+    s_raw_host_gain = user_vol * (focus_paused ? 0.0f : focus_duck);
+
+    if (want_silent_pace != s_audio_silent_pace) {
+        s_audio_silent_pace = want_silent_pace;
+        s_last_silent_pcm_us = rt_now_us();
+        if (want_silent_pace && s_audio_stream) {
+            SDL_ClearAudioStream(s_audio_stream);
+        }
+    }
+    if (want_dev_paused != s_audio_dev_paused) {
+        s_audio_dev_paused = want_dev_paused;
+        if (s_audio_stream) {
+            if (s_audio_dev_paused) SDL_PauseAudioStreamDevice(s_audio_stream);
+            else                    SDL_ResumeAudioStreamDevice(s_audio_stream);
+        }
+    }
+
+    /* Ensure EGL surface & GL context/objects are valid before any GPU draw or tick */
+    if (!ensure_gl_ready(app->win, &app->glctx, &app->last_egl_surface, app->vsync,
+                         app->vp_x, app->vp_y, app->vp_w, app->vp_h, &app->draw_w, &app->draw_h,
+                         &app->need_gl_rebind, &app->need_gl_rebuild)) {
+#ifndef __EMSCRIPTEN__
+        SDL_Delay(16);
+#endif
+        return;
+    }
+
+    int fb_w = (app->vp_w > 0 && app->vp_h > 0 && app->vp_w <= app->draw_w && app->vp_h <= app->draw_h) ? app->vp_w : app->draw_w;
+    int fb_h = (app->vp_w > 0 && app->vp_h > 0 && app->vp_w <= app->draw_w && app->vp_h <= app->draw_h) ? app->vp_h : app->draw_h;
+
+    if (settings_paused) {
+#ifndef __EMSCRIPTEN__
+        SDL_Delay(16);
+#endif
+        return;
+    }
+
+    uint64_t frame_us = rt_now_us();
+    touch_controls_update(&app->cpu, app->draw_w, app->draw_h, frame_us);
+    rt_pump_actives_at(&app->cpu, frame_us);
+    rt_drain_ready_actives(&app->cpu);
+    web_bridge_sync_runtime_ui();
+
+    int haptic_ev = hooks_pop_haptic();
+    if (haptic_ev != HAPTIC_NONE) {
+        gamepad_rumble_for_event(haptic_ev);
+        android_bridge_push_haptic(haptic_ev);
+    }
+
+    if (gl_renderer_is_ready() && interp_can_render()) {
+        /* True 3D engine-level high-FPS (60/120/144+ Hz / uncapped) */
+        gl_renderer_resize(fb_w, fb_h);
+        interp_render_frame_at(&app->cpu, frame_us);
+        gl_renderer_present(app->draw_w, app->draw_h, NULL, gl_renderer_has_valid_frame());
+        if (!SDL_GL_SwapWindow(app->win)) {
+            APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
+            app->need_gl_rebind = true;
+            g_rt.frame_dirty = true;
+        } else {
+            g_rt.frame_dirty = false;
+        }
+    } else if (g_rt.frame_dirty) {
+        gl_renderer_resize(fb_w, fb_h);
+        if (gl_renderer_is_ready() && !g_rt.gl_frame_ready && interp_has_snapshot()) {
+            interp_render_frame(&app->cpu, 1.0f);
+        }
+        gl_renderer_present(app->draw_w, app->draw_h, NULL, gl_renderer_has_valid_frame());
+        if (!SDL_GL_SwapWindow(app->win)) {
+            APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
+            app->need_gl_rebind = true;
+        } else {
+            g_rt.frame_dirty = false;
+        }
+    } else {
+#ifndef __EMSCRIPTEN__
+        SDL_Delay(2);
+#endif
+    }
+}
+
+#ifdef __EMSCRIPTEN__
+static void em_main_loop(void *arg) {
+    AppLoopCtx *app = (AppLoopCtx *)arg;
+    if (g_rt.quit_requested) {
+        emscripten_cancel_main_loop();
+        app_loop_shutdown(app);
+        return;
+    }
+    app_loop_step(app);
+    if (g_rt.quit_requested) {
+        emscripten_cancel_main_loop();
+        app_loop_shutdown(app);
+    }
+}
+#endif
 
 int main(int argc, char **argv) {
     const char *explicit_app_dir = NULL;
@@ -913,7 +1497,7 @@ int main(int argc, char **argv) {
                  "  snakeshd --app-dir <path-to-game-files>",
                  app_dir, missing_assets[0] ? missing_assets : "missing required assets");
         APP_LOG("[ERROR] %s\n", err_msg);
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
         if (headless_steps <= 0) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
                                      "Snakes HD - Missing Game Files",
@@ -1105,6 +1689,10 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown");
     SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "1");
+#elif defined(__EMSCRIPTEN__)
+    SDL_SetHint(SDL_HINT_EMSCRIPTEN_CANVAS_SELECTOR, "#canvas");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 #endif
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
@@ -1118,6 +1706,15 @@ int main(int argc, char **argv) {
 
     int init_w = (cli_win_w > 0) ? cli_win_w : (g_cfg.widescreen ? 1280 : (SCREEN_W * 4));
     int init_h = (cli_win_h > 0) ? cli_win_h : (g_cfg.widescreen ? 720  : (SCREEN_H * 4));
+#ifdef __EMSCRIPTEN__
+    {
+        int web_w = 0, web_h = 0;
+        if (web_bridge_poll_resize(&web_w, &web_h) && web_w > 0 && web_h > 0) {
+            init_w = web_w;
+            init_h = web_h;
+        }
+    }
+#endif
     SDL_WindowFlags win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #ifdef __ANDROID__
     win_flags |= SDL_WINDOW_FULLSCREEN;
@@ -1146,486 +1743,41 @@ int main(int argc, char **argv) {
     } else if (vp_w > 0 && vp_h > 0) {
         gl_renderer_set_present_rect(vp_x, vp_y, vp_w, vp_h);
     }
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     update_window_title(win);
 #endif
     gamepad_scan_initial();
 
     g_rt.audio.on_pcm = sdl_on_pcm;
     g_rt.audio.can_accept_pcm = sdl_can_accept_pcm;
-    boot_symbian_app(&cpu);
 
-    struct { int scan; int key; bool held; } held_vkeys[32];
-    memset(held_vkeys, 0, sizeof(held_vkeys));
+    memset(&s_app, 0, sizeof(s_app));
+    s_app.win                  = win;
+    s_app.glctx                = glctx;
+    s_app.last_egl_surface     = last_egl_surface;
+    s_app.draw_w               = draw_w;
+    s_app.draw_h               = draw_h;
+    s_app.vp_x                 = vp_x;
+    s_app.vp_y                 = vp_y;
+    s_app.vp_w                 = vp_w;
+    s_app.vp_h                 = vp_h;
+    s_app.vsync                = vsync;
+    s_app.use_ini              = use_ini;
+    s_app.cli_touch_overlay    = cli_touch_overlay;
+    snprintf(s_app.save_dir, sizeof(s_app.save_dir), "%s", save_dir);
+    s_app.prev_hq_audio        = g_cfg.hq_audio;
+    s_app.prev_hd_renderer     = g_cfg.hd_renderer;
 
-    bool is_fullscreen = false;
-    bool app_paused = false;
-    bool prev_settings_paused = false;
-    bool prev_hq_audio = g_cfg.hq_audio;
-    bool prev_hd_renderer = g_cfg.hd_renderer;
-    bool need_gl_rebind = false;
-    bool need_gl_rebuild = false;
-    SDL_FingerID menu_finger_id = 0;
-    bool menu_finger_active = false;
-    while (!g_rt.quit_requested) {
-        int pres_x = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_x : 0;
-        int pres_y = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_y : 0;
-        int pres_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
-        int pres_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
+    boot_symbian_app(&s_app.cpu);
 
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_TERMINATING) {
-                g_rt.quit_requested = true;
-            } else if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
-                for (int i = 0; i < 32; i++) {
-                    if (held_vkeys[i].held) {
-                        rt_send_key(&cpu, held_vkeys[i].scan, held_vkeys[i].key, 2);
-                        held_vkeys[i].held = false;
-                    }
-                }
-                touch_controls_release_all(&cpu);
-                menu_finger_active = false;
-                /* Auto-pause active gameplay cleanly before backgrounding */
-                if (!android_bridge_is_settings_paused() &&
-                    (android_bridge_get_runtime_flags() & ANDROID_RT_FLAG_IN_GAMEPLAY) != 0) {
-                    rt_send_key(&cpu, 165, 0xF843, 3);
-                    rt_send_key(&cpu, 165, 0xF843, 1);
-                    rt_send_key(&cpu, 165, 0xF843, 2);
-                }
-                app_paused = true;
-                need_gl_rebind = true;
-                s_audio_dev_paused = true;
-                if (s_audio_stream) SDL_PauseAudioStreamDevice(s_audio_stream);
-            } else if (ev.type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
-                app_paused = false;
-                need_gl_rebind = true;
-            } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
-                app_paused = false;
-                need_gl_rebind = true;
-                interp_reset_timing();
-                g_rt.frame_dirty = true;
-            } else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-                touch_controls_release_all(&cpu);
-                menu_finger_active = false;
-            } else if (ev.type == SDL_EVENT_RENDER_DEVICE_RESET || ev.type == SDL_EVENT_RENDER_TARGETS_RESET) {
-                APP_LOG("[GL] Received render reset event (type=0x%X)\n", ev.type);
-                need_gl_rebind = true;
-                need_gl_rebuild = true;
-                g_rt.frame_dirty = true;
-            } else if (ev.type == SDL_EVENT_WINDOW_RESTORED ||
-                       ev.type == SDL_EVENT_WINDOW_EXPOSED ||
-                       ev.type == SDL_EVENT_WINDOW_RESIZED ||
-                       ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-#ifdef __ANDROID__
-                need_gl_rebind = true;
-#endif
-                g_rt.frame_dirty = true;
-            } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
-                gamepad_open(ev.gdevice.which);
-            } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
-                gamepad_close(ev.gdevice.which);
-            } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-                bool down = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
-                int sc, kc;
-                if (map_gamepad_button((SDL_GamepadButton)ev.gbutton.button, &sc, &kc)) {
-                    if (down) {
-                        rt_send_key(&cpu, sc, kc, 3);
-                        rt_send_key(&cpu, sc, kc, 1);
-                    } else {
-                        rt_send_key(&cpu, sc, kc, 2);
-                    }
-                }
-            } else if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
-                gamepad_handle_axis(&cpu, (SDL_GamepadAxis)ev.gaxis.axis, ev.gaxis.value);
-            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                if (ev.button.button == SDL_BUTTON_LEFT &&
-                    ev.button.which != SDL_TOUCH_MOUSEID && pres_w > 0 && pres_h > 0) {
-                    int log_w = draw_w, log_h = draw_h;
-                    SDL_GetWindowSize(win, &log_w, &log_h);
-                    float sx = (log_w > 0) ? ((float)draw_w / (float)log_w) : 1.0f;
-                    float sy = (log_h > 0) ? ((float)draw_h / (float)log_h) : 1.0f;
-                    float px = ev.button.x * sx;
-                    float py = ev.button.y * sy;
-                    int ev_t = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) ? 0 : 2;
-                    bool handled = false;
-                    if (cli_touch_overlay && draw_w > 0 && draw_h > 0) {
-                        handled = touch_controls_handle_finger(&cpu, ev_t, (SDL_FingerID)0x7FFFFFFFu,
-                                                               px / (float)draw_w, py / (float)draw_h,
-                                                               draw_w, draw_h);
-                    }
-                    if (!handled) {
-                        float nx = (px - (float)pres_x) / (float)pres_w;
-                        float ny = (py - (float)pres_y) / (float)pres_h;
-                        menu_port_handle_pointer(&cpu, ev_t, nx, ny, pres_w, pres_h);
-                    }
-                }
-            } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
-                if ((ev.motion.state & SDL_BUTTON_LMASK) &&
-                    ev.motion.which != SDL_TOUCH_MOUSEID && pres_w > 0 && pres_h > 0) {
-                    int log_w = draw_w, log_h = draw_h;
-                    SDL_GetWindowSize(win, &log_w, &log_h);
-                    float sx = (log_w > 0) ? ((float)draw_w / (float)log_w) : 1.0f;
-                    float sy = (log_h > 0) ? ((float)draw_h / (float)log_h) : 1.0f;
-                    float px = ev.motion.x * sx;
-                    float py = ev.motion.y * sy;
-                    bool handled = false;
-                    if (cli_touch_overlay && draw_w > 0 && draw_h > 0) {
-                        handled = touch_controls_handle_finger(&cpu, 1, (SDL_FingerID)0x7FFFFFFFu,
-                                                               px / (float)draw_w, py / (float)draw_h,
-                                                               draw_w, draw_h);
-                    }
-                    if (!handled) {
-                        float nx = (px - (float)pres_x) / (float)pres_w;
-                        float ny = (py - (float)pres_y) / (float)pres_h;
-                        menu_port_handle_pointer(&cpu, 1, nx, ny, pres_w, pres_h);
-                    }
-                }
-            } else if (ev.type == SDL_EVENT_FINGER_DOWN ||
-                       ev.type == SDL_EVENT_FINGER_MOTION ||
-                       ev.type == SDL_EVENT_FINGER_UP ||
-                       ev.type == SDL_EVENT_FINGER_CANCELED) {
-                int ev_t = (ev.type == SDL_EVENT_FINGER_DOWN) ? 0
-                         : (ev.type == SDL_EVENT_FINGER_MOTION ? 1
-                         : (ev.type == SDL_EVENT_FINGER_UP ? 2 : 3));
-                bool handled_by_touch = false;
-                if (draw_w > 0 && draw_h > 0) {
-                    handled_by_touch = touch_controls_handle_finger(
-                        &cpu, ev_t, ev.tfinger.fingerID,
-                        ev.tfinger.x, ev.tfinger.y, draw_w, draw_h);
-                }
-                if (ev_t == 3 && menu_finger_active) {
-                    menu_finger_active = false;
-                    menu_port_handle_pointer(&cpu, 2, -10.0f, -10.0f, pres_w, pres_h);
-                } else if (!handled_by_touch && pres_w > 0 && pres_h > 0) {
-                    float px = ev.tfinger.x * (float)draw_w;
-                    float py = ev.tfinger.y * (float)draw_h;
-                    float nx = (px - (float)pres_x) / (float)pres_w;
-                    float ny = (py - (float)pres_y) / (float)pres_h;
-                    if (ev.type == SDL_EVENT_FINGER_DOWN) {
-                        if (!menu_finger_active &&
-                            px >= (float)pres_x && px <= (float)(pres_x + pres_w) &&
-                            py >= (float)pres_y && py <= (float)(pres_y + pres_h)) {
-                            if (menu_port_handle_pointer(&cpu, 0, nx, ny, pres_w, pres_h)) {
-                                menu_finger_active = true;
-                                menu_finger_id = ev.tfinger.fingerID;
-                            }
-                        }
-                    } else if (menu_finger_active && ev.tfinger.fingerID == menu_finger_id) {
-                        if (ev.type == SDL_EVENT_FINGER_UP) {
-                            menu_finger_active = false;
-                            menu_port_handle_pointer(&cpu, 2, nx, ny, pres_w, pres_h);
-                        } else {
-                            menu_port_handle_pointer(&cpu, 1, nx, ny, pres_w, pres_h);
-                        }
-                    }
-                }
-            } else if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
-                bool down = (ev.type == SDL_EVENT_KEY_DOWN);
-                if (down && !ev.key.repeat) {
-                    if (ev.key.scancode == SDL_SCANCODE_F11 ||
-                        (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
-                        is_fullscreen = !is_fullscreen;
-                        SDL_SetWindowFullscreen(win, is_fullscreen);
-                        continue;
-                    }
-                    if (ev.key.scancode == SDL_SCANCODE_F2) {
-                        menu_port_open_settings(&cpu);
-                        continue;
-                    }
-                    bool cfg_changed = false;
-                    if (ev.key.scancode == SDL_SCANCODE_F3) {
-                        cycle_desktop_controls_preset();
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F4) {
-                        g_cfg.show_fps = !g_cfg.show_fps;
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F5 && (ev.key.mod & SDL_KMOD_SHIFT)) {
-                        g_cfg.msaa_samples = (g_cfg.msaa_samples >= 4) ? 2 : (g_cfg.msaa_samples == 2 ? 0 : 4);
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F5) {
-                        VisualPreset next = (hooks_get_visual_preset() == VISUAL_PRESET_VANILLA)
-                            ? VISUAL_PRESET_UPGRADED : VISUAL_PRESET_VANILLA;
-                        hooks_apply_visual_preset(next);
-                        interp_reset_timing();
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F6) {
-                        g_cfg.widescreen = !g_cfg.widescreen;
-                        if (g_cfg.widescreen) g_cfg.hd_renderer = true;
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F7 && (ev.key.mod & SDL_KMOD_SHIFT)) {
-                        g_cfg.audio_reverb = !g_cfg.audio_reverb;
-                        audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F7) {
-                        g_cfg.hq_audio = !g_cfg.hq_audio;
-                        audio_hq_reset();
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F8 && (ev.key.mod & SDL_KMOD_SHIFT)) {
-                        g_cfg.hd_sprites = (g_cfg.hd_sprites + 1) % SPRITE_MODE_COUNT;
-                        g_cfg.smooth_sprites = (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH);
-                        if (g_cfg.hd_sprites > 0) g_cfg.hd_renderer = true;
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F8) {
-                        g_cfg.hd_font = !g_cfg.hd_font;
-                        if (g_cfg.hd_font) g_cfg.hd_renderer = true;
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F9) {
-                        g_cfg.interp_60fps = !g_cfg.interp_60fps;
-                        if (g_cfg.interp_60fps) g_cfg.hd_renderer = true;
-                        interp_reset_timing();
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F10 && (ev.key.mod & SDL_KMOD_SHIFT)) {
-                        g_cfg.hd_shaders = !g_cfg.hd_shaders;
-                        if (g_cfg.hd_shaders) g_cfg.hd_renderer = true;
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F10) {
-                        g_cfg.hd_fog = !g_cfg.hd_fog;
-                        if (g_cfg.hd_fog) g_cfg.hd_renderer = true;
-                        cfg_changed = true;
-                    } else if (ev.key.scancode == SDL_SCANCODE_F12) {
-                        g_cfg.hd_bloom = !g_cfg.hd_bloom;
-                        if (g_cfg.hd_bloom) g_cfg.hd_renderer = true;
-                        cfg_changed = true;
-                    }
-                    if (cfg_changed) {
-                        g_rt.frame_dirty = true;
-#ifndef __ANDROID__
-                        update_window_title(win);
-                        if (use_ini) hooks_save_ini(save_dir);
-#endif
-                        continue;
-                    }
-                }
-                int sc, kc;
-                if (map_sdl_key(ev.key.scancode, &sc, &kc)) {
-                    if (down) {
-                        if (!ev.key.repeat) rt_send_key(&cpu, sc, kc, 3);
-                        rt_send_key(&cpu, sc, kc, 1);
-                    } else {
-                        rt_send_key(&cpu, sc, kc, 2);
-                    }
-                }
-            }
-        }
-
-        if (android_bridge_quit_requested()) {
-            g_rt.quit_requested = true;
-            break;
-        }
-
-        if (app_paused) {
-            SDL_Delay(20);
-            continue;
-        }
-
-        if (android_bridge_poll_open_options()) {
-            menu_port_open_settings(&cpu);
-        }
-        menu_port_poll_bridge(&cpu);
-
-        /* Drain Android JNI bridge updates (touch keys, live HD toggles, viewport rect) */
-        AndroidKeyEvent akev;
-        while (android_bridge_poll_key(&akev)) {
-            if (akev.release_all) {
-                touch_controls_release_all(&cpu);
-                for (int i = 0; i < 32; i++) {
-                    if (held_vkeys[i].held) {
-                        rt_send_key(&cpu, held_vkeys[i].scan, held_vkeys[i].key, 2);
-                        held_vkeys[i].held = false;
-                    }
-                }
-            } else if (akev.pressed) {
-                bool already = false;
-                for (int i = 0; i < 32; i++) {
-                    if (held_vkeys[i].held && held_vkeys[i].scan == akev.scan_code) {
-                        already = true;
-                        break;
-                    }
-                }
-                if (!already) {
-                    for (int i = 0; i < 32; i++) {
-                        if (!held_vkeys[i].held) {
-                            held_vkeys[i].scan = akev.scan_code;
-                            held_vkeys[i].key = akev.key_code;
-                            held_vkeys[i].held = true;
-                            break;
-                        }
-                    }
-                    rt_send_key(&cpu, akev.scan_code, akev.key_code, 3);
-                    rt_send_key(&cpu, akev.scan_code, akev.key_code, 1);
-                }
-            } else {
-                for (int i = 0; i < 32; i++) {
-                    if (held_vkeys[i].held && held_vkeys[i].scan == akev.scan_code) {
-                        held_vkeys[i].held = false;
-                        break;
-                    }
-                }
-                rt_send_key(&cpu, akev.scan_code, akev.key_code, 2);
-            }
-        }
-
-        AndroidConfigUpdate acfg;
-        if (android_bridge_poll_config(&acfg)) {
-            bool need_interp_reset = (g_cfg.hd_renderer != acfg.hd_renderer ||
-                                      g_cfg.interp_60fps != acfg.interp_60fps);
-            bool need_audio_reset  = (g_cfg.hq_audio != acfg.hq_audio);
-            g_cfg.hd_renderer    = acfg.hd_renderer;
-            g_cfg.widescreen     = acfg.widescreen;
-            g_cfg.hq_audio       = acfg.hq_audio;
-            g_cfg.audio_reverb   = acfg.audio_reverb;
-            g_cfg.audio_volume   = acfg.audio_volume < 0 ? 0 : (acfg.audio_volume > 100 ? 100 : acfg.audio_volume);
-            g_cfg.hd_font        = acfg.hd_font;
-            g_cfg.interp_60fps   = acfg.interp_60fps;
-            g_cfg.hd_fog         = acfg.hd_fog;
-            g_cfg.hd_shaders     = acfg.hd_shaders;
-            g_cfg.hd_bloom       = acfg.hd_bloom;
-            g_cfg.msaa_samples   = (acfg.msaa_samples <= 0) ? 0 : (acfg.msaa_samples <= 2 ? 2 : 4);
-            g_cfg.show_fps       = acfg.show_fps;
-            g_cfg.hd_sprites     = acfg.hd_sprites < 0 ? 0 : (acfg.hd_sprites >= SPRITE_MODE_COUNT ? SPRITE_MODE_4XBRZ : acfg.hd_sprites);
-            g_cfg.smooth_sprites = (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH);
-            audio_hq_set_reverb_enabled(g_cfg.audio_reverb);
-            if (need_interp_reset) interp_reset_timing();
-            if (need_audio_reset)  audio_hq_reset();
-            g_rt.frame_dirty = true;
-        }
-
-        AndroidControlConfig actrl;
-        if (android_bridge_poll_controls(&actrl)) {
-            g_cfg.ctrl_tap_latch     = actrl.tap_latch;
-            g_cfg.ctrl_turn_queue    = actrl.turn_queue;
-            g_cfg.ctrl_corner_grace  = actrl.corner_grace;
-            g_cfg.ctrl_steer_mode    = actrl.steer_mode;
-            g_cfg.ctrl_turn_snap     = actrl.turn_snap;
-            g_cfg.ctrl_cam_stiffness = actrl.cam_stiffness;
-            g_cfg.ctrl_low_latency   = actrl.low_latency;
-            g_rt.frame_dirty = true;
-        }
-
-        if (android_bridge_get_viewport(&vp_x, &vp_y, &vp_w, &vp_h)) {
-            gl_renderer_set_present_rect(vp_x, vp_y, vp_w, vp_h);
-            g_rt.frame_dirty = true;
-        }
-
-        if (g_cfg.hq_audio != prev_hq_audio) {
-            prev_hq_audio = g_cfg.hq_audio;
-            audio_hq_reset();
-        }
-        if (g_cfg.hd_renderer != prev_hd_renderer) {
-            prev_hd_renderer = g_cfg.hd_renderer;
-            g_rt.frame_dirty = true;
-            g_rt.gl_frame_ready = false;
-            if (gl_renderer_is_ready() && interp_has_snapshot()) {
-                interp_render_frame(&cpu, 1.0f);
-            }
-        }
-        if (menu_port_consume_config_changed()) {
-#ifndef __ANDROID__
-            update_window_title(win);
-#endif
-        }
-
-        bool settings_paused = android_bridge_is_settings_paused();
-        if (settings_paused != prev_settings_paused) {
-            prev_settings_paused = settings_paused;
-            if (!settings_paused) {
-                interp_reset_timing();
-                g_rt.frame_dirty = true;
-            }
-        }
-
-        /* Unified audio focus, host volume, and hardware stream pause/resume */
-        bool focus_paused = false;
-        float focus_duck = 1.0f;
-        android_bridge_get_audio_focus(&focus_paused, &focus_duck);
-        float user_vol = (float)g_cfg.audio_volume / 100.0f;
-        bool want_silent_pace = focus_paused || (g_cfg.audio_volume <= 0);
-        bool want_dev_paused  = app_paused || settings_paused || want_silent_pace;
-
-        audio_hq_set_host_gain(user_vol, focus_paused ? 0.0f : focus_duck);
-        s_raw_host_gain = user_vol * (focus_paused ? 0.0f : focus_duck);
-
-        if (want_silent_pace != s_audio_silent_pace) {
-            s_audio_silent_pace = want_silent_pace;
-            s_last_silent_pcm_us = rt_now_us();
-            if (want_silent_pace && s_audio_stream) {
-                SDL_ClearAudioStream(s_audio_stream);
-            }
-        }
-        if (want_dev_paused != s_audio_dev_paused) {
-            s_audio_dev_paused = want_dev_paused;
-            if (s_audio_stream) {
-                if (s_audio_dev_paused) SDL_PauseAudioStreamDevice(s_audio_stream);
-                else                    SDL_ResumeAudioStreamDevice(s_audio_stream);
-            }
-        }
-
-        /* Ensure EGL surface & GL context/objects are valid before any GPU draw or tick */
-        if (!ensure_gl_ready(win, &glctx, &last_egl_surface, vsync,
-                             vp_x, vp_y, vp_w, vp_h, &draw_w, &draw_h,
-                             &need_gl_rebind, &need_gl_rebuild)) {
-            SDL_Delay(16);
-            continue;
-        }
-
-        int fb_w = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_w : draw_w;
-        int fb_h = (vp_w > 0 && vp_h > 0 && vp_w <= draw_w && vp_h <= draw_h) ? vp_h : draw_h;
-
-        if (settings_paused) {
-            SDL_Delay(16);
-            continue;
-        }
-
-        uint64_t frame_us = rt_now_us();
-        touch_controls_update(&cpu, draw_w, draw_h, frame_us);
-        rt_pump_actives_at(&cpu, frame_us);
-        rt_drain_ready_actives(&cpu);
-
-        int haptic_ev = hooks_pop_haptic();
-        if (haptic_ev != HAPTIC_NONE) {
-            gamepad_rumble_for_event(haptic_ev);
-            android_bridge_push_haptic(haptic_ev);
-        }
-
-        if (gl_renderer_is_ready() && interp_can_render()) {
-            /* True 3D engine-level high-FPS (60/120/144+ Hz / uncapped) */
-            gl_renderer_resize(fb_w, fb_h);
-            interp_render_frame_at(&cpu, frame_us);
-            gl_renderer_present(draw_w, draw_h, NULL, gl_renderer_has_valid_frame());
-            if (!SDL_GL_SwapWindow(win)) {
-                APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
-                need_gl_rebind = true;
-                g_rt.frame_dirty = true;
-            } else {
-                g_rt.frame_dirty = false;
-            }
-        } else if (g_rt.frame_dirty) {
-            gl_renderer_resize(fb_w, fb_h);
-            if (gl_renderer_is_ready() && !g_rt.gl_frame_ready && interp_has_snapshot()) {
-                interp_render_frame(&cpu, 1.0f);
-            }
-            gl_renderer_present(draw_w, draw_h, NULL, gl_renderer_has_valid_frame());
-            if (!SDL_GL_SwapWindow(win)) {
-                APP_LOG("[GL] SwapWindow failed: %s\n", SDL_GetError());
-                need_gl_rebind = true;
-            } else {
-                g_rt.frame_dirty = false;
-            }
-        } else {
-            SDL_Delay(2);
-        }
-    }
-
-    lan_comms_shutdown();
-    gamepad_shutdown();
-    android_bridge_shutdown();
-    if (s_audio_stream) { SDL_DestroyAudioStream(s_audio_stream); s_audio_stream = NULL; }
-    gl_renderer_shutdown();
-    if (glctx) SDL_GL_DestroyContext(glctx);
-    SDL_DestroyWindow(win);
-    SDL_Quit();
-    i18n_shutdown();
-    mem_shutdown();
+#ifdef __EMSCRIPTEN__
+    emscripten_set_main_loop_arg(em_main_loop, &s_app, 0, 0);
     return 0;
+#else
+    while (!g_rt.quit_requested) {
+        app_loop_step(&s_app);
+    }
+    app_loop_shutdown(&s_app);
+    return 0;
+#endif
 }

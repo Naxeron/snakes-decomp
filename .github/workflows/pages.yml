@@ -1,0 +1,108 @@
+name: Deploy Web Edition (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'port/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  EMSCRIPTEN_VERSION: 7.0.5
+
+jobs:
+  build:
+    name: Build WebAssembly Bundle
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify no copyrighted game assets are tracked
+        run: |
+          BAD=$(git ls-files | grep -Ei '\.(pak|pakc|app|r0[0-9]|rsc|sis|sisx|spt|lsc)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Tracked game asset files detected:"
+            echo "$BAD"
+            exit 1
+          fi
+          echo "Clean-room repository check passed."
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Set up Emscripten (${{ env.EMSCRIPTEN_VERSION }})
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+          actions-cache-folder: emsdk-cache
+
+      - name: Cache Emscripten ports (SDL3, FreeType, zlib)
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.EMSDK }}/upstream/emscripten/cache
+          key: emsdk-ports-${{ env.EMSCRIPTEN_VERSION }}-sdl3-freetype-zlib-ubuntu2404
+
+      - name: Build clean-room Web bundle
+        run: bash port/web/build.sh
+
+      - name: Verify clean-room static bundle and add .nojekyll
+        run: |
+          DIST="port/build-web/dist"
+          for f in \
+            index.html \
+            styles.css \
+            app.js \
+            extractor.js \
+            snakeshd.mjs \
+            snakeshd.wasm \
+            fonts/LiberationSans-Regular.ttf \
+            fonts/LiberationSans-Bold.ttf; do
+            if [ ! -s "$DIST/$f" ]; then
+              echo "::error::Expected output missing or empty: $DIST/$f"
+              exit 1
+            fi
+          done
+
+          BAD=$(find "$DIST" -type f | grep -Ei '\.(pak|pakc|app|r0[0-9]|rsc|sis|sisx|spt|lsc)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Game assets found inside Web dist bundle:"
+            echo "$BAD"
+            exit 1
+          fi
+
+          touch "$DIST/.nojekyll"
+          ls -lh "$DIST" "$DIST/fonts"
+          echo "Web bundle verification passed."
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: port/build-web/dist
+          include-hidden-files: true
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

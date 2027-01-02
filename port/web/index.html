@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Snakes HD — Web Edition</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Full-viewport WebGL 2.0 Game Canvas -->
+  <main class="game-stage" id="game-stage">
+    <canvas id="canvas" tabindex="0" aria-label="Snakes HD WebGL game canvas"></canvas>
+  </main>
+
+  <!-- Minimal In-Game Web Toolbar -->
+  <nav class="web-hud-bar" id="web-hud-bar" aria-label="Game utility controls" hidden>
+    <button type="button" class="hud-chip hud-chip--audio-unlock" id="btn-audio-unlock" hidden>
+      Click for Audio
+    </button>
+    <button type="button" class="hud-chip" id="btn-hud-mute" aria-pressed="false">Sound: On</button>
+    <button type="button" class="hud-chip" id="btn-hud-options">Options</button>
+    <button type="button" class="hud-chip" id="btn-hud-controls" popovertarget="controls-popover">Keys</button>
+    <button type="button" class="hud-chip" id="btn-hud-files">Files</button>
+    <button type="button" class="hud-chip" id="btn-hud-fullscreen">Fullscreen</button>
+  </nav>
+
+  <!-- Light-Dismiss Controls Reference Popover -->
+  <section id="controls-popover" class="controls-popover" popover="auto" aria-labelledby="controls-pop-title">
+    <h2 id="controls-pop-title">Controls &amp; HD Hotkeys</h2>
+    <dl class="key-grid">
+      <dt>Arrows / WASD</dt><dd>Steer &amp; Navigate Menus</dd>
+      <dt>Enter / Space</dt><dd>Select / Confirm</dd>
+      <dt>Z / 5</dt><dd>Boost</dd>
+      <dt>X / 7</dt><dd>Use Item / Secondary</dd>
+      <dt>Esc / E</dt><dd>Pause / Back</dd>
+      <dt>F2</dt><dd>Open In-Game Port Options</dd>
+      <dt>F5</dt><dd>Toggle HD Remaster / 2005 Vanilla</dd>
+      <dt>F6 / F7 / F12</dt><dd>Widescreen / 44 kHz Audio / Bloom</dd>
+      <dt>F11</dt><dd>Fullscreen</dd>
+      <dt>Gamepad / Touch</dt><dd>Supported automatically</dd>
+    </dl>
+    <div class="popover-close-row">
+      <button type="button" class="hud-chip" popovertarget="controls-popover" popovertargetaction="hide">
+        Close
+      </button>
+    </div>
+  </section>
+
+  <!-- First-Launch Clean-Room Snakes Setup Overlay -->
+  <section class="launcher-overlay" id="launcher-overlay" aria-labelledby="launcher-title">
+    <canvas class="backdrop-canvas" id="backdrop-canvas" aria-hidden="true"></canvas>
+
+    <div class="launcher-content">
+      <header class="logo-header">
+        <!-- Clean-room 3D faceted crimson snake + emerald crystal emblem (matches SnakesUi.java) -->
+        <svg class="logo-emblem" viewBox="0 0 132 62" aria-hidden="true">
+          <g stroke-linejoin="miter" stroke-width="1">
+            <!-- Segment 1 (tail) -->
+            <polygon points="21,29 31,35 31,42 21,36" fill="#a80f1e" />
+            <polygon points="41,29 31,35 31,42 41,36" fill="#780a16" />
+            <polygon points="31,23 41,29 31,35 21,29" fill="#ec1f32" stroke="#ffd6dc" />
+            <!-- Segment 2 -->
+            <polygon points="35,36 45,42 45,49 35,43" fill="#a80f1e" />
+            <polygon points="55,36 45,42 45,49 55,43" fill="#780a16" />
+            <polygon points="45,30 55,36 45,42 35,36" fill="#ec1f32" stroke="#ffd6dc" />
+            <!-- Segment 3 -->
+            <polygon points="49,29 59,35 59,42 49,36" fill="#a80f1e" />
+            <polygon points="69,29 59,35 59,42 69,36" fill="#780a16" />
+            <polygon points="59,23 69,29 59,35 49,29" fill="#ec1f32" stroke="#ffd6dc" />
+            <!-- Segment 4 (head) -->
+            <polygon points="63,22 73,28 73,35 63,29" fill="#ba1224" />
+            <polygon points="83,22 73,28 73,35 83,29" fill="#780a16" />
+            <polygon points="73,16 83,22 73,28 63,22" fill="#ff384a" stroke="#ffffff" />
+            <!-- Emerald octahedron pickup -->
+            <polygon points="103,7 110,16 103,24 96,16" fill="#66ffaa" stroke="#e6fff0" />
+          </g>
+        </svg>
+        <h1 class="logo-title" id="launcher-title">SNAKES</h1>
+        <p class="logo-subtitle">N-GAGE &nbsp;/&nbsp; SYMBIAN S60 &nbsp;&bull;&nbsp; WEB HD</p>
+      </header>
+
+      <p class="status-banner" id="launcher-status" role="status" aria-live="polite">
+        Loading WebAssembly engine&hellip;
+      </p>
+
+      <div class="hex-rail-row" id="row-dev-load" hidden>
+        <button type="button" class="hex-btn hex-btn--primary" id="btn-dev-load">
+          Load Local apps/6r45_1
+        </button>
+      </div>
+
+      <div class="hex-rail-row">
+        <button type="button" class="hex-btn hex-btn--primary" id="btn-import-pkg" disabled>
+          Import Package (.zip / .sis / .sisx)
+        </button>
+      </div>
+
+      <div class="hex-rail-row">
+        <button type="button" class="hex-btn hex-btn--secondary" id="btn-import-folder" disabled>
+          Import Game Folder
+        </button>
+      </div>
+
+      <div class="hex-rail-row" id="row-export-saves" hidden>
+        <button type="button" class="hex-btn hex-btn--secondary" id="btn-launcher-export-saves">
+          Export Saved Progress (.zip)
+        </button>
+      </div>
+
+      <div class="snk-progress" id="launcher-progress" aria-label="Working" hidden>
+        <span class="snk-progress-seg" style="--i: 0"></span>
+        <span class="snk-progress-seg" style="--i: 1"></span>
+        <span class="snk-progress-seg" style="--i: 2"></span>
+        <span class="snk-progress-seg" style="--i: 3"></span>
+        <span class="snk-progress-seg" style="--i: 4"></span>
+        <span class="snk-progress-seg" style="--i: 5"></span>
+        <span class="snk-progress-seg" style="--i: 6"></span>
+        <span class="snk-progress-seg" style="--i: 7"></span>
+        <span class="snk-progress-seg" style="--i: 8"></span>
+        <span class="snk-progress-seg" style="--i: 9"></span>
+        <span class="snk-progress-seg" style="--i: 10"></span>
+        <span class="snk-progress-seg" style="--i: 11"></span>
+      </div>
+
+      <p class="launcher-footnote" id="launcher-footnote">
+        Clean-room port &mdash; no Nokia game files are bundled. Drop or pick your own N-Gage
+        (<code>6r45_1</code>) or Symbian S60 2nd/3rd Edition game files. Everything runs locally
+        in your browser and persists in IndexedDB.
+      </p>
+    </div>
+  </section>
+
+  <!-- Full-Screen Drag & Drop Indicator -->
+  <div class="drop-overlay" id="drop-overlay" aria-hidden="true" hidden>
+    <div class="drop-frame">DROP .ZIP, .SIS / .SISX, OR .PAK FILES TO IMPORT</div>
+  </div>
+
+  <!-- Native Modal Dialog for In-Game Files & Save Management -->
+  <dialog class="snk-dialog" id="files-dialog" closedby="any" aria-labelledby="files-dialog-title">
+    <div class="dialog-inner">
+      <h1 class="dialog-title" id="files-dialog-title">Game Files &amp; Saves</h1>
+      <p class="dialog-status" id="files-dialog-status" role="status" aria-live="polite">
+        Stored locally in browser IndexedDB
+      </p>
+
+      <div class="hex-rail-row">
+        <button type="button" class="hex-btn hex-btn--primary" id="dlg-export-saves" autofocus>
+          Export Saves (.zip)
+        </button>
+      </div>
+      <div class="hex-rail-row">
+        <button type="button" class="hex-btn hex-btn--secondary" id="dlg-import-saves">
+          Import Saves (.zip / .bin)
+        </button>
+      </div>
+      <div class="hex-rail-row">
+        <button type="button" class="hex-btn hex-btn--secondary" id="dlg-import-pkg">
+          Replace Package (.zip / .sis / .sisx)
+        </button>
+      </div>
+      <div class="hex-rail-row">
+        <button type="button" class="hex-btn hex-btn--secondary" id="dlg-import-folder">
+          Replace Folder
+        </button>
+      </div>
+      <div class="hex-rail-row">
+        <button type="button" class="hex-btn hex-btn--danger" id="dlg-remove-files">
+          Remove Game Files
+        </button>
+      </div>
+
+      <form method="dialog" class="hex-rail-row">
+        <button type="submit" value="close" class="hex-btn hex-btn--secondary">
+          Resume Game
+        </button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Hidden File Inputs -->
+  <input type="file" id="input-pkg" class="sr-only" multiple
+         accept=".zip,.sis,.sisx,.pak,.pakc,.app,.r01,.r02,.r03,.r04,.r05,.rsc,.cfg">
+  <input type="file" id="input-folder" class="sr-only" webkitdirectory multiple>
+  <input type="file" id="input-saves" class="sr-only" multiple accept=".zip,.bin,.ini">
+
+  <!-- Transient Status Toast -->
+  <div class="toast-notice" id="toast-notice" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

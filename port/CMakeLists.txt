@@ -137,6 +137,76 @@ if(ANDROID)
     target_link_options(main PRIVATE
         -Wl,-z,max-page-size=16384
     )
+elseif(EMSCRIPTEN)
+    add_executable(snakeshd
+        ${SNAKES_SOURCES}
+        src/platform/web_bridge.c
+    )
+
+    set_target_properties(snakeshd PROPERTIES
+        OUTPUT_NAME "snakeshd"
+        SUFFIX ".mjs"
+    )
+
+    target_compile_definitions(snakeshd PRIVATE
+        SNAKES_USE_GLES3=1
+    )
+
+    target_include_directories(snakeshd PRIVATE
+        src
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    )
+
+    set(SNAKES_WEB_PORTS
+        --use-port=sdl3
+        --use-port=freetype
+        --use-port=zlib
+    )
+
+    target_compile_options(snakeshd PRIVATE
+        -O2
+        -Wno-unused-label
+        -Wno-unused-variable
+        ${SNAKES_WEB_PORTS}
+    )
+
+    target_link_options(snakeshd PRIVATE
+        -O2
+        ${SNAKES_WEB_PORTS}
+        -lidbfs.js
+        -sEXPORT_ES6
+        -sENVIRONMENT=web
+        -sFULL_ES3
+        -sMIN_WEBGL_VERSION=2
+        -sMAX_WEBGL_VERSION=2
+        -sALLOW_MEMORY_GROWTH
+        -sINITIAL_MEMORY=96MB
+        -sSTACK_SIZE=2MB
+        -sFORCE_FILESYSTEM
+        -sINVOKE_RUN=0
+        -sEXIT_RUNTIME=0
+        -sSUPPORT_LONGJMP=emscripten
+        -sEXPORTED_FUNCTIONS=_main,_malloc,_free
+        -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain,ccall,cwrap,UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU8
+    )
+
+    set(SNAKES_WEB_DIST "${CMAKE_CURRENT_BINARY_DIR}/dist")
+    add_custom_target(snakeshd_web_dist ALL
+        DEPENDS snakeshd
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${SNAKES_WEB_DIST}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:snakeshd>"
+            "${CMAKE_CURRENT_BINARY_DIR}/snakeshd.wasm"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/styles.css"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/app.js"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/extractor.js"
+            "${SNAKES_WEB_DIST}/"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/fonts"
+            "${SNAKES_WEB_DIST}/fonts"
+        COMMENT "Staging clean-room Snakes HD Web bundle in ${SNAKES_WEB_DIST}"
+    )
 else()
     # Prefer CMake config packages (Windows/macOS/modern distros), falling back to pkg-config (Linux)
     find_package(SDL3 QUIET CONFIG)

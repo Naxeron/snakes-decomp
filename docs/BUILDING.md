@@ -73,9 +73,40 @@ By default, `assembleRelease` falls back to the Android debug signing key so the
 
 ---
 
+## Building for Web Browsers (`port/web/`, Emscripten / WebAssembly + WebGL 2.0)
+
+Requires the [Emscripten SDK (`emsdk`)](https://emscripten.org/docs/getting_started/downloads.html) and CMake >= 3.19 (Ninja recommended). Emscripten's official built-in `sdl3`, `freetype`, and `zlib` ports are fetched and built automatically.
+
+### Build Static Web Bundle
+
+```bash
+bash port/web/build.sh
+```
+
+This compiles `port/` to WebAssembly + WebGL 2.0 (`snakeshd.mjs` + `snakeshd.wasm`) and stages a self-contained, clean-room static site in `port/build-web/dist/` (zero copyrighted game assets bundled).
+
+### Run Locally
+
+```bash
+python3 port/web/serve.py
+```
+
+Open `http://127.0.0.1:8080/` in any WebGL 2.0 browser (Chrome, Firefox, Safari, Edge). On first launch, drag-and-drop or import your own Nokia N-Gage (`6r45_1` folder / `.zip`) or Symbian S60 2nd/3rd Edition (`.sis` / `.sisx`) game files — they are extracted client-side and stored persistently in browser IndexedDB along with your saves (`sno.bin`, `sts.bin`, `snakes.ini`).
+
+### Hosting on GitHub Pages
+
+`.github/workflows/pages.yml` automatically builds and publishes `port/build-web/dist/` to GitHub Pages whenever `port/**` changes on `main` (or when triggered manually via **Actions → Deploy Web Edition (GitHub Pages) → Run workflow**). To enable it on your repository:
+
+1. Open **Settings → Pages → Build and deployment**.
+2. Set **Source** to **GitHub Actions**.
+3. Push to `main` (or run the workflow manually) — the clean-room site will go live at `https://<owner>.github.io/<repo>/`.
+
+---
+
 ## CI & Automated Releases (GitHub Actions)
 
-- **Continuous Integration** (`.github/workflows/ci.yml`): Runs on every push and pull request to `main`, verifying clean-room asset hygiene and building both `port/` and `decomp/` across **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`arm64`)**, plus the universal **Android APK** (`aapt2`, `apksigner`, 16 KB `zipalign`, 16 KB ELF `LOAD` alignment, clean-room APK check).
+- **Continuous Integration** (`.github/workflows/ci.yml`): Runs on every push and pull request to `main`, verifying clean-room asset hygiene and building both `port/` and `decomp/` across **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`arm64`)**, plus the universal **Android APK** (`aapt2`, `apksigner`, 16 KB `zipalign`, 16 KB ELF `LOAD` alignment, clean-room APK check) and the **Web (Emscripten / WebAssembly + WebGL 2.0)** bundle (`SnakesHD-web`).
+- **GitHub Pages** (`.github/workflows/pages.yml`): Automatically compiles and deploys the clean-room WebAssembly site (`port/build-web/dist/`) to GitHub Pages on pushes to `main`.
 - **Automated Releases** (`.github/workflows/release.yml`): Triggered automatically when pushing a version tag matching `v*` (e.g. `git tag -a v0.4.0 -m "Snakes HD v0.4.0" && git push origin v0.4.0`), or manually via **Actions → Release → Run workflow**. Builds all four platform release packages from `port/`, generates `SHA256SUMS.txt`, and publishes a GitHub Release:
   - `SnakesHD-<version>-android.apk` (Universal `arm64-v8a`, `armeabi-v7a`, `x86_64`; Android 7.0+ / API 24+, 16 KB aligned)
   - `SnakesHD-<version>-windows-x86_64.zip` (`snakeshd.exe` + `SDL3.dll`)

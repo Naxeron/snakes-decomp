@@ -83,7 +83,7 @@ typedef struct AndroidSafeInsets {
 
 struct PortConfig;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
 #include <stddef.h>
 
 void android_bridge_init(void);

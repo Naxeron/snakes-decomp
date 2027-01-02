@@ -562,7 +562,7 @@ bool menu_port_is_menu_active(Cpu *cpu) {
 static void update_files_status_string(void) {
     char status_buf[128];
     int tone = ANDROID_FILES_TONE_NORMAL;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     android_bridge_get_files_status(status_buf, sizeof(status_buf), &tone);
 #else
     snprintf(status_buf, sizeof(status_buf), "%s", i18n_ui("files_ready_desktop"));
@@ -712,7 +712,7 @@ void menu_port_create_pages(Cpu *cpu, uint32_t menu_sys) {
     uint32_t s_yes  = get_loc_str(cpu, menu_sys, LOC_YES);
     uint32_t s_no   = get_loc_str(cpu, menu_sys, LOC_NO);
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     bool show_mobile = true;
 #else
     bool show_mobile = s_force_enable;
@@ -1001,7 +1001,8 @@ static void persist_port_prefs(bool renderer_or_fps_changed) {
     if (!g_rt.use_virtual_time && g_rt.save_dir[0] != '\0') {
         hooks_save_ini(g_rt.save_dir);
     }
-#else
+#endif
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     android_bridge_set_touch_config(&s_touch_cfg);
     android_bridge_notify_prefs_changed(&g_cfg, &s_touch_cfg);
 #endif

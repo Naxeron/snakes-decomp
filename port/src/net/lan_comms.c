@@ -27,6 +27,82 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __EMSCRIPTEN__
+
+static char    s_web_player_name[32] = "Snakes";
+static char    s_web_direct_ip[64]   = "";
+static int     s_web_port            = LAN_COMMS_DEFAULT_PORT;
+static char    s_web_dev_name[128]   = "Snakes";
+static int32_t s_web_bt_power        = 1;
+
+void lan_comms_set_player_name(const char *name) {
+    if (!name || !name[0]) {
+        snprintf(s_web_player_name, sizeof(s_web_player_name), "Snakes");
+    } else {
+        snprintf(s_web_player_name, sizeof(s_web_player_name), "%s", name);
+    }
+    snprintf(s_web_dev_name, sizeof(s_web_dev_name), "%s", s_web_player_name);
+}
+
+const char *lan_comms_get_player_name(void) { return s_web_player_name; }
+
+void lan_comms_set_direct_ip(const char *ip_str) {
+    snprintf(s_web_direct_ip, sizeof(s_web_direct_ip), "%s", ip_str ? ip_str : "");
+}
+
+const char *lan_comms_get_direct_ip(void) { return s_web_direct_ip; }
+
+void lan_comms_set_port(int port) {
+    if (port >= 1024 && port <= 65535) s_web_port = port;
+}
+
+int lan_comms_get_port(void) { return s_web_port; }
+
+void lan_comms_get_local_ip(char *out_buf, size_t out_cap) {
+    if (out_buf && out_cap > 0) snprintf(out_buf, out_cap, "Web (Offline)");
+}
+
+void    lan_comms_reset_guest(void) {}
+void    lan_comms_shutdown(void) {}
+void    lan_comms_poll(Cpu *cpu) { (void)cpu; }
+void    lan_comms_gc2_create(uint32_t obs_va, uint32_t game_uid) { (void)obs_va; (void)game_uid; }
+void    lan_comms_gc2_destroy(void) {}
+int32_t lan_comms_bt_power_state(void) { return s_web_bt_power; }
+void    lan_comms_set_bt_power_state(int32_t on) { s_web_bt_power = on ? 1 : 0; }
+int32_t lan_comms_connection_role(void) { return 0; }
+int32_t lan_comms_connect_state(void) { return 0; }
+int32_t lan_comms_start_host(void) { return KErrNotSupported; }
+int32_t lan_comms_start_client(void) { return KErrNotSupported; }
+void    lan_comms_set_host_accept_mode(int32_t accept) { (void)accept; }
+
+void lan_comms_get_local_device_name(char *out_buf, size_t out_cap) {
+    if (out_buf && out_cap > 0) snprintf(out_buf, out_cap, "%s", s_web_dev_name);
+}
+
+void lan_comms_set_local_device_name(const char *name) {
+    if (name && name[0]) snprintf(s_web_dev_name, sizeof(s_web_dev_name), "%s", name);
+}
+
+int32_t lan_comms_declare_remote_device(const uint8_t *addr_bytes, uint32_t addr_len) {
+    (void)addr_bytes; (void)addr_len;
+    return KErrNotSupported;
+}
+int32_t lan_comms_connect(void) { return KErrNotSupported; }
+int32_t lan_comms_connect_client(uint32_t conn_id) { (void)conn_id; return KErrNotSupported; }
+void    lan_comms_disconnect(void) {}
+void    lan_comms_disconnect_client(uint32_t conn_id, int32_t hard) { (void)conn_id; (void)hard; }
+int32_t lan_comms_send_data(const uint8_t *data, uint32_t len) { (void)data; (void)len; return KErrNotSupported; }
+int32_t lan_comms_send_data_to(uint32_t conn_id, const uint8_t *data, uint32_t len) {
+    (void)conn_id; (void)data; (void)len;
+    return KErrNotSupported;
+}
+void    lan_comms_disc_create(uint32_t disc_obs_va) { (void)disc_obs_va; }
+void    lan_comms_disc_start(void) {}
+void    lan_comms_disc_cancel(void) {}
+void    lan_comms_disc_destroy(void) {}
+
+#else
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1777,3 +1853,5 @@ void lan_comms_poll(Cpu *cpu) {
         dispatched++;
     }
 }
+
+#endif /* __EMSCRIPTEN__ */

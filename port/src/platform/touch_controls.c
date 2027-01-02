@@ -14,6 +14,7 @@
  */
 #include "touch_controls.h"
 #include "android_bridge.h"
+#include "web_bridge.h"
 #include "../renderer/gl_renderer.h"
 #include "../runtime/hle.h"
 #include "../runtime/hooks.h"
@@ -27,7 +28,7 @@
 #endif
 
 /* Desktop fallback bridge storage (used when testing --touch-overlay on desktop) */
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 AndroidTouchConfig g_desktop_touch_cfg = {
     0, 0, true, true, 100, 72, false, true
 };
@@ -330,7 +331,7 @@ void touch_controls_set_force_enable(bool enable) {
 }
 
 bool touch_controls_is_enabled(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     return true;
 #else
     return s_force_enable;
@@ -483,7 +484,13 @@ static void recompute_layout(int w, int h) {
     bool want_controls;
     if (s_cfg.touch_mode == 1)      want_controls = true;  /* Always */
     else if (s_cfg.touch_mode == 2) want_controls = false; /* Hidden */
-    else                            want_controls = !s_gamepad_present; /* Auto */
+    else {
+#ifdef __EMSCRIPTEN__
+        want_controls = !s_gamepad_present && (web_bridge_is_touch_device() || s_force_enable);
+#else
+        want_controls = !s_gamepad_present; /* Auto */
+#endif
+    }
 
     s_show_gameplay_controls = touch_controls_is_enabled() && want_controls && s_in_gameplay && !s_in_menu;
 

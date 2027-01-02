@@ -22,6 +22,7 @@ env:
   ZLIB_SHA256: 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
   FT_VERSION: 2.13.3
   FT_SHA256: bc5c898e4756d373e0d991bab053036c5eb2aa7c0d5c67e8662ddc6da40c4103
+  EMSCRIPTEN_VERSION: 7.0.5
 
 jobs:
   clean-room:
@@ -436,4 +437,65 @@ jobs:
         with:
           name: SnakesHD-android-debug
           path: port/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+  web:
+    name: Web (Emscripten / WebAssembly + WebGL 2.0)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Set up Emscripten (${{ env.EMSCRIPTEN_VERSION }})
+        uses: emscripten-core/setup-emsdk@v16
+        with:
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+          actions-cache-folder: emsdk-cache
+
+      - name: Cache Emscripten ports (SDL3, FreeType, zlib)
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.EMSDK }}/upstream/emscripten/cache
+          key: emsdk-ports-${{ env.EMSCRIPTEN_VERSION }}-sdl3-freetype-zlib-ubuntu2404
+
+      - name: Build clean-room Web bundle
+        run: bash port/web/build.sh
+
+      - name: Verify staged Web bundle and clean-room contents
+        run: |
+          DIST="port/build-web/dist"
+          for f in \
+            index.html \
+            styles.css \
+            app.js \
+            extractor.js \
+            snakeshd.mjs \
+            snakeshd.wasm \
+            fonts/LiberationSans-Regular.ttf \
+            fonts/LiberationSans-Bold.ttf; do
+            if [ ! -s "$DIST/$f" ]; then
+              echo "::error::Expected output missing or empty: $DIST/$f"
+              exit 1
+            fi
+          done
+
+          BAD=$(find "$DIST" -type f | grep -Ei '\.(pak|pakc|app|r0[0-9]|rsc|sis|sisx|spt|lsc)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Game assets found inside Web dist bundle:"
+            echo "$BAD"
+            exit 1
+          fi
+
+          ls -lh "$DIST" "$DIST/fonts"
+          echo "Web bundle verification passed."
+
+      - name: Upload Web bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: SnakesHD-web
+          path: port/build-web/dist
           retention-days: 14

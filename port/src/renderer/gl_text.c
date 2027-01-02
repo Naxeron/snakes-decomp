@@ -41,7 +41,9 @@ void gl_text_init(void) {
     if (FT_Init_FreeType(&s_ft_lib) != 0) return;
 
     const char *reg_paths[] = {
-#ifdef __ANDROID__
+#ifdef __EMSCRIPTEN__
+        "/fonts/regular.ttf",
+#elif defined(__ANDROID__)
         "/system/fonts/RobotoStatic-Regular.ttf",
         "/system/fonts/Roboto-Regular.ttf",
         "/system/fonts/NotoSans-Regular.ttf",
@@ -67,7 +69,9 @@ void gl_text_init(void) {
         NULL
     };
     const char *bold_paths[] = {
-#ifdef __ANDROID__
+#ifdef __EMSCRIPTEN__
+        "/fonts/bold.ttf",
+#elif defined(__ANDROID__)
         "/system/fonts/RobotoStatic-Bold.ttf",
         "/system/fonts/Roboto-Bold.ttf",
         "/system/fonts/NotoSans-Bold.ttf",

@@ -2,6 +2,7 @@
 #include "i18n.h"
 #include "symbian.h"
 #include "s60_assets.h"
+#include "../platform/web_bridge.h"
 #include <SDL3/SDL.h>
 #include <ctype.h>
 #include <zlib.h>
@@ -9,11 +10,16 @@
 /* ================= VIRTUAL FILE SYSTEM (Symbian paths -> host) ================= */
 #define MAX_OPEN_FILES 64
 static FILE *s_files[MAX_OPEN_FILES];
+static bool  s_file_writable[MAX_OPEN_FILES];
 static uint32_t s_fman_vtbl = 0;
 
-static int alloc_file_handle(FILE *f) {
+static int alloc_file_handle(FILE *f, bool writable) {
     for (int i = 1; i < MAX_OPEN_FILES; i++) {
-        if (!s_files[i]) { s_files[i] = f; return i; }
+        if (!s_files[i]) {
+            s_files[i] = f;
+            s_file_writable[i] = writable;
+            return i;
+        }
     }
     return 0;
 }
@@ -275,6 +281,7 @@ static uint32_t s_cdesc16_vtbl = 0;
 void hle_fs_init(void) {
     for (int i = 0; i < MAX_OPEN_FILES; i++) {
         if (s_files[i]) { fclose(s_files[i]); s_files[i] = NULL; }
+        s_file_writable[i] = false;
     }
     for (int i = 0; i < MAX_RSC_FILES; i++) {
         rsc_free(&s_rsc[i]);
@@ -605,8 +612,11 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
             case 15: { /* RFsBase::Close() -> could be RFile (1..63) or RFs (0x1000) */
                 int fh = (int)mem_r32(r[0]);
                 if (fh >= 1 && fh < MAX_OPEN_FILES && s_files[fh]) {
+                    bool was_writable = s_file_writable[fh];
                     fclose(s_files[fh]);
                     s_files[fh] = NULL;
+                    s_file_writable[fh] = false;
+                    if (was_writable) web_bridge_schedule_fs_sync();
                 }
                 mem_w32(r[0], 0);
                 return true;
@@ -623,7 +633,7 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                     r[0] = (uint32_t)KErrNotFound;
                     return true;
                 }
-                int fh = alloc_file_handle(f);
+                int fh = alloc_file_handle(f, want_write);
                 mem_w32(r[0], (uint32_t)fh);
                 if (g_rt.trace_hle) fprintf(stderr, "[FS] RFile::Open('%s') -> %s (fh=%d)\n", sym, host, fh);
                 r[0] = 0;
@@ -635,7 +645,7 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 map_symbian_path(sym, host, sizeof(host), true);
                 FILE *f = fopen(host, "w+b");
                 if (!f) { r[0] = (uint32_t)KErrAccessDenied; return true; }
-                int fh = alloc_file_handle(f);
+                int fh = alloc_file_handle(f, true);
                 mem_w32(r[0], (uint32_t)fh);
                 r[0] = 0;
                 return true;
@@ -708,7 +718,10 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
             case 29: { /* RFs::Delete(const TDesC16&) */
                 char sym[512], host[512];
                 des16_to_cstr(r[1], sym, sizeof(sym));
-                if (map_symbian_path(sym, host, sizeof(host), true)) remove(host);
+                if (map_symbian_path(sym, host, sizeof(host), true)) {
+                    remove(host);
+                    web_bridge_schedule_fs_sync();
+                }
                 r[0] = 0;
                 return true;
             }
@@ -998,7 +1011,7 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 map_symbian_path(sym, host, sizeof(host), true);
                 FILE *f = fopen(host, "w+b");
                 if (!f) { r[0] = (uint32_t)KErrAccessDenied; return true; }
-                int fh = alloc_file_handle(f);
+                int fh = alloc_file_handle(f, true);
                 mem_w32(r[0] + 0, 0x53544600u | (uint32_t)(fh & 0xFF));
                 fprintf(stderr, "[FS] Save/Replace('%s') -> %s (fh=%d)\n", sym, host, fh);
                 r[0] = 0;
@@ -1010,8 +1023,11 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 if ((tag & 0xFFFFFF00u) == 0x53544600u) {
                     int fh = (int)(tag & 0xFFu);
                     if (fh >= 1 && fh < MAX_OPEN_FILES && s_files[fh]) {
+                        bool was_writable = s_file_writable[fh];
                         fclose(s_files[fh]);
                         s_files[fh] = NULL;
+                        s_file_writable[fh] = false;
+                        if (was_writable) web_bridge_schedule_fs_sync();
                     }
                 }
                 mem_w32(r[0] + 0, 0);
