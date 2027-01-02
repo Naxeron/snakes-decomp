@@ -452,7 +452,9 @@ static SDL_EnumerationResult SDLCALL validate_assets_cb(void *userdata, const ch
     }
 
     static const char *kRscNames[] = {
-        "6r45_1.r01", "6r45_1b.r01", "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
+        "6r45_1.r01", "6r45_1b.r01", "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc",
+        "6r45_1.r02", "6r45_1.r03", "6r45_1.r04", "6r45_1.r05",
+        "6r45_1b.r02", "6r45_1b.r03", "6r45_1b.r04", "6r45_1b.r05"
     };
     for (size_t k = 0; k < sizeof(kRscNames) / sizeof(kRscNames[0]); k++) {
         if (SDL_strcasecmp(fname, kRscNames[k]) == 0) {

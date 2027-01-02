@@ -28,7 +28,8 @@ bool s60_rsc_decode_entry(const uint8_t *raw, size_t raw_len, bool is_compressed
  * 1-based resource index in S60v3 6r45_1b.rXX (1..510), or 0 if not present. */
 uint16_t s60_map_ngage_res_id(uint16_t ngage_idx);
 
-/* Fallback ASCII string for N-Gage-only UI IDs removed in S60v3 (returns NULL if none). */
-const char *s60_fallback_label(uint16_t ngage_idx);
+/* Localized UTF-8 fallback string for N-Gage-only UI IDs absent in S60v3
+ * (lang_id: 1=EN, 2=FR, 3=DE, 4=ES, 5=IT; returns "" if none). */
+const char *s60_fallback_label(uint16_t ngage_idx, int lang_id);
 
 #endif

@@ -38,7 +38,15 @@ public final class GameDataManager {
             "6r45_1.rsc",
             "6r45_1b.rsc",
             "6r45.r01",
-            "6r45.rsc"
+            "6r45.rsc",
+            "6r45_1.r02",
+            "6r45_1.r03",
+            "6r45_1.r04",
+            "6r45_1.r05",
+            "6r45_1b.r02",
+            "6r45_1b.r03",
+            "6r45_1b.r04",
+            "6r45_1b.r05"
     };
 
     public static final class DataStatus {
@@ -343,8 +351,10 @@ public final class GameDataManager {
         try {
             for (String name : mainFiles) {
                 if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")) continue;
+                String lower = name.toLowerCase(Locale.ROOT);
+                if ("sno.bin".equals(lower) || "sts.bin".equals(lower)) continue;
                 try (InputStream in = am.open(mainAssetDir + "/" + name)) {
-                    copyStreamToFile(in, new File(stageMain, name.toLowerCase(Locale.ROOT)));
+                    copyStreamToFile(in, new File(stageMain, lower));
                     extracted++;
                 }
             }
@@ -353,8 +363,10 @@ public final class GameDataManager {
                 stageAlt.mkdirs();
                 for (String name : altFiles) {
                     if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")) continue;
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    if ("sno.bin".equals(lower) || "sts.bin".equals(lower)) continue;
                     try (InputStream in = am.open(altAssetDir + "/" + name)) {
-                        copyStreamToFile(in, new File(stageAlt, name.toLowerCase(Locale.ROOT)));
+                        copyStreamToFile(in, new File(stageAlt, lower));
                         extracted++;
                     }
                 }
@@ -518,7 +530,7 @@ public final class GameDataManager {
                     String lower = norm.toLowerCase(Locale.ROOT);
                     String dir = parentPrefix(lower);
                     String base = basename(lower);
-                    if (base.isEmpty()) continue;
+                    if (base.isEmpty() || "sno.bin".equals(base) || "sts.bin".equals(base)) continue;
 
                     File outFile = null;
                     if (dir.equals(mainPrefix)) {
@@ -606,6 +618,7 @@ public final class GameDataManager {
 
         List<String> missing = new ArrayList<>();
         boolean hasPakc = false;
+        int foundPaks = 0;
         for (int i = 1; i <= 5; i++) {
             String pakName  = "6r45-zz0" + i + ".pak";
             String pakcName = "6r45-zz0" + i + ".pakc";
@@ -614,26 +627,32 @@ public final class GameDataManager {
             boolean okPak  = pak  != null && pak.isFile()  && pak.length()  > 0;
             boolean okPakc = pakc != null && pakc.isFile() && pakc.length() > 0;
             if (okPakc) hasPakc = true;
-            if (!okPak && !okPakc) {
+            if (okPak || okPakc) {
+                foundPaks++;
+            } else {
                 missing.add(pakName + " (or .pakc)");
             }
         }
 
-        boolean hasResource = false;
+        File matchedRsc = null;
         for (String cand : RESOURCE_CANDIDATES) {
             File rf = findFileCaseInsensitive(dir, cand);
             if (rf != null && rf.isFile() && rf.length() > 0) {
-                hasResource = true;
+                matchedRsc = rf;
                 break;
             }
         }
-        if (!hasResource) {
+        if (matchedRsc == null) {
             missing.add("6r45_1.r01 (or 6r45_1b.r01)");
         }
 
         File appBin = findFileCaseInsensitive(dir, "6r45_1.app");
+        boolean isS60v3 = hasPakc
+                || isS60v3CompressedRsc(matchedRsc)
+                || findFileCaseInsensitive(dir, "6r45_1.exe") != null
+                || findFileCaseInsensitive(dir, "6r45_1b.exe") != null;
         String edition;
-        if (hasPakc) {
+        if (isS60v3) {
             edition = "Symbian S60 3rd Edition Snakes";
         } else if (appBin != null && isValidE32App(appBin)) {
             edition = "N-Gage / Symbian S60 Snakes";
@@ -641,7 +660,7 @@ public final class GameDataManager {
             edition = "Symbian S60 Snakes";
         }
 
-        return new Validation(missing.isEmpty(), count, missing, edition);
+        return new Validation(missing.isEmpty() && foundPaks == 5, count, missing, edition);
     }
 
     private static ImportResult finalizeStagedImport(
@@ -649,6 +668,11 @@ public final class GameDataManager {
         Validation v = validateDirectory(stageMain);
         if (!v.ready) {
             deleteRecursive(stageRoot);
+            if (v.missing.size() >= 6) {
+                return new ImportResult(false,
+                        "This package does not contain Nokia Snakes (6R45) game files. "
+                                + "Expected 6r45-zz01..05.pak/.pakc and 6r45_1.r01/.rsc.", 0);
+            }
             return new ImportResult(false,
                     "Incomplete Snakes game files. Missing: " + String.join(", ", v.missing), 0);
         }
@@ -739,7 +763,9 @@ public final class GameDataManager {
             if (!child.isFile()) continue;
             String name = child.getName();
             if (name == null || name.contains("/") || name.contains("\\") || "..".equals(name)) continue;
-            File out = new File(dstDir, name.toLowerCase(Locale.ROOT));
+            String lower = name.toLowerCase(Locale.ROOT);
+            if ("sno.bin".equals(lower) || "sts.bin".equals(lower)) continue;
+            File out = new File(dstDir, lower);
             try (InputStream in = ctx.getContentResolver().openInputStream(child.getUri())) {
                 if (in != null) {
                     copyStreamToFile(in, out);
@@ -748,6 +774,17 @@ public final class GameDataManager {
             }
         }
         return copied;
+    }
+
+    private static boolean isS60v3CompressedRsc(File rscFile) {
+        if (rscFile == null || !rscFile.isFile() || rscFile.length() < 24) return false;
+        byte[] hdr = new byte[4];
+        try (FileInputStream fis = new FileInputStream(rscFile)) {
+            if (fis.read(hdr) < 4) return false;
+        } catch (IOException e) {
+            return false;
+        }
+        return readU32LE(hdr, 0) == 0x101F4A6BL;
     }
 
     private static boolean isValidE32App(File appFile) {

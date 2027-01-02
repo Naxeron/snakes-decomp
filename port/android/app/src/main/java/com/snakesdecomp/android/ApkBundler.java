@@ -318,19 +318,15 @@ public final class ApkBundler {
     static boolean isRuntimeGameAsset(String lowerName) {
         if (lowerName == null || lowerName.isEmpty()) return false;
         if (lowerName.endsWith(".pak") || lowerName.endsWith(".pakc")) return true;
-        if (lowerName.endsWith(".rsc") || lowerName.endsWith(".cfg") || lowerName.endsWith(".mbm")) {
-            return true;
-        }
+        if (lowerName.endsWith(".cfg") || lowerName.endsWith(".mbm")) return true;
+        if (lowerName.contains("_reg.") || lowerName.contains("_caption.")) return false;
+        if (lowerName.endsWith(".rsc")) return true;
         int dot = lowerName.lastIndexOf('.');
-        if (dot >= 0 && dot + 3 <= lowerName.length() && lowerName.charAt(dot + 1) == 'r') {
-            String ext = lowerName.substring(dot + 2);
-            if (ext.length() >= 2 && ext.length() <= 3) {
-                for (int i = 0; i < ext.length(); i++) {
-                    char c = ext.charAt(i);
-                    if (c < '0' || c > '9') return false;
-                }
-                return true;
-            }
+        if (dot >= 0 && dot + 4 == lowerName.length()
+                && lowerName.charAt(dot + 1) == 'r'
+                && lowerName.charAt(dot + 2) == '0') {
+            char d = lowerName.charAt(dot + 3);
+            return d >= '1' && d <= '5';
         }
         return false;
     }

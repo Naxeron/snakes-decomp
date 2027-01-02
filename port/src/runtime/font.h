@@ -122,6 +122,14 @@ static inline const BitmapGlyph *font_get_glyph(uint16_t ch) {
     if (ch == 0x00A9) return &s_glyph_cpy; /* (c) */
     if (ch == 0x00AE) return &s_glyph_reg; /* (R) */
     if (ch == 0x00A0) return &s_ascii_glyphs[0]; /* NBSP */
+    if (ch == 0x00A1) return &s_ascii_glyphs['!' - 32]; /* inverted ! */
+    if (ch == 0x00BF) return &s_ascii_glyphs['?' - 32]; /* inverted ? */
+    if (ch == 0x00AB) return &s_ascii_glyphs['<' - 32];
+    if (ch == 0x00BB) return &s_ascii_glyphs['>' - 32];
+    if (ch == 0x2013 || ch == 0x2014) return &s_ascii_glyphs['-' - 32];
+    if (ch == 0x2018 || ch == 0x2019) return &s_ascii_glyphs['\'' - 32];
+    if (ch == 0x201C || ch == 0x201D) return &s_ascii_glyphs['"' - 32];
+    if (ch == 0x2026) return &s_ascii_glyphs['.' - 32];
     /* Map common Latin-1 accented letters to ASCII base */
     if (ch >= 0xC0 && ch <= 0xC5) return &s_ascii_glyphs['A' - 32];
     if (ch == 0xC7) return &s_ascii_glyphs['C' - 32];

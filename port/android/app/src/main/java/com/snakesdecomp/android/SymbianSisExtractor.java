@@ -67,12 +67,14 @@ public final class SymbianSisExtractor {
         final int dataIndex;
         final int fileIndex;
         final int operation;
+        final long uncompressedLength;
 
-        SisV9FileDesc(String target, int dataIndex, int fileIndex, int operation) {
+        SisV9FileDesc(String target, int dataIndex, int fileIndex, int operation, long uncompressedLength) {
             this.target = target;
             this.dataIndex = dataIndex;
             this.fileIndex = fileIndex;
             this.operation = operation;
+            this.uncompressedLength = uncompressedLength;
         }
     }
 
@@ -147,7 +149,8 @@ public final class SymbianSisExtractor {
 
         int extracted = 0;
         for (SisV9FileDesc fd : descs) {
-            if (fd.operation == 4) continue; // EOpNull
+            // Symbian 9 TSISFileOperation: 1=EOpInstall, 2=EOpRun, 4=EOpText, 8=EOpNull (delete-on-uninstall)
+            if ((fd.operation != 1 && fd.operation != 2) || fd.uncompressedLength <= 0) continue;
             if (fd.dataIndex < 0 || fd.dataIndex >= dataUnits.size()) continue;
             List<Slice> unit = dataUnits.get(fd.dataIndex);
             if (fd.fileIndex < 0 || fd.fileIndex >= unit.size()) continue;
@@ -157,6 +160,7 @@ public final class SymbianSisExtractor {
 
             String base = cleanBasename(fd.target);
             if (base == null || base.isEmpty()) continue;
+            if ("sno.bin".equals(base) || "sts.bin".equals(base)) continue;
 
             if ((base.endsWith(".sis") || base.endsWith(".sisx"))
                     && detectFormat(fileBytes) != Format.UNKNOWN) {
@@ -302,8 +306,11 @@ public final class SymbianSisExtractor {
         int tail = end - 28;
         if (tail < sl.nextOff + (int) sl.len) return null;
         int op = (int) u32(buf, tail);
+        long uncompLo = u32(buf, tail + 16);
+        long uncompHi = u32(buf, tail + 20);
+        long uncompLen = (uncompHi << 32) | uncompLo;
         int fileIndex = (int) u32(buf, tail + 24);
-        return new SisV9FileDesc(target, dataIndex, fileIndex, op);
+        return new SisV9FileDesc(target, dataIndex, fileIndex, op, uncompLen);
     }
 
     private static void parseV9Data(byte[] buf, int start, int end, List<List<Slice>> dataUnits) {
@@ -433,13 +440,14 @@ public final class SymbianSisExtractor {
                 int olen  = (int) u32(data, off + 36);
                 off += 48;
 
-                if (ftype == 4 || flen <= 0 || dlen <= 0) continue; // FileNull or empty
+                if (ftype == 1 || ftype == 4 || flen <= 0 || dlen <= 0) continue; // FileText / FileNull or empty
                 if (dptr < 0 || dptr + dlen > data.length) continue;
                 if (fptr < 0 || fptr + flen > data.length) continue;
 
                 String dst = new String(data, dptr, dlen, StandardCharsets.UTF_16LE);
                 String base = cleanBasename(dst);
                 if (base == null || base.isEmpty()) continue;
+                if ("sno.bin".equals(base) || "sts.bin".equals(base)) continue;
 
                 byte[] payload = extractV6Blob(data, fptr, flen, olen, compressed);
                 if (payload == null || payload.length == 0) continue;
@@ -463,10 +471,11 @@ public final class SymbianSisExtractor {
                 int olensBase = fptrsBase + 4 * nlangs;
                 off += recSize;
 
-                if (ftype == 4 || dlen <= 0 || dptr < 0 || dptr + dlen > data.length) continue;
+                if (ftype == 1 || ftype == 4 || dlen <= 0 || dptr < 0 || dptr + dlen > data.length) continue;
                 String dst = new String(data, dptr, dlen, StandardCharsets.UTF_16LE);
                 String base = cleanBasename(dst);
                 if (base == null || base.isEmpty()) continue;
+                if ("sno.bin".equals(base) || "sts.bin".equals(base)) continue;
 
                 // Extract primary (English or first) variant
                 int flen = (int) u32(data, flensBase + 4 * englishIdx);

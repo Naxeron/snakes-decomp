@@ -836,6 +836,7 @@ bool decomp_engine_load_level_defs(Cpu *cpu) {
         if (first == ';' || first == 0) continue;
 
         int32_t total = (int32_t)mem_r32(eng_va + 0x1D90u);
+        if (total >= 100) break;
         uint32_t name_va = eng_va + ENG_OFF_LEVEL_NAMES + (uint32_t)(total << 8);
         uint16_t *dst = GUEST_PTR(uint16_t, name_va);
 
@@ -878,7 +879,30 @@ bool decomp_engine_load_level_defs(Cpu *cpu) {
 
         total++;
         mem_w32(eng_va + 0x1D90u, (uint32_t)total);
-        if (total > 100) break;
+        if (total >= 100) break;
+    }
+
+    /* S60 3rd Edition packs omit m_*.dat multiplayer arenas in levelDefs.txt.
+     * Append single-player levels as playable MP arenas (flag 0x4000) so MP
+     * Game Setup, arena cycling, and hosting work cleanly without OOB indices. */
+    if ((int32_t)mem_r32(eng_va + 0x1D88u) == -1) {
+        int32_t orig_total = (int32_t)mem_r32(eng_va + 0x1D90u);
+        int32_t total = orig_total;
+        for (int32_t i = 0; i < orig_total && total < 100; i++) {
+            uint32_t flg = mem_r32(eng_va + ENG_OFF_LEVEL_FLAGS + (uint32_t)(i * 4));
+            if ((flg & 0xF000u) != 0u) continue; /* only standard L/l levels */
+            uint32_t src_va = eng_va + ENG_OFF_LEVEL_NAMES + (uint32_t)(i << 8);
+            uint32_t dst_va = eng_va + ENG_OFF_LEVEL_NAMES + (uint32_t)(total << 8);
+            memcpy(mem_ptr(dst_va), mem_ptr(src_va), 0x100u);
+            mem_w32(eng_va + ENG_OFF_LEVEL_FLAGS + (uint32_t)(total * 4), 0x4000u);
+            if ((int32_t)mem_r32(eng_va + 0x1D88u) == -1) {
+                mem_w32(eng_va + 0x1D88u, (uint32_t)total);
+                mem_w32(eng_va + 0x1D84u, (uint32_t)total);
+            }
+            mem_w32(eng_va + 0x1D8Cu, (uint32_t)total);
+            total++;
+        }
+        mem_w32(eng_va + 0x1D90u, (uint32_t)total);
     }
     return true;
 }

@@ -317,6 +317,7 @@ static void arena_load_level_l(Cpu *cpu, CArena *a, uint32_t arena_va,
         uint32_t dyn_flag = (a->iGridType == 3) ? 0x81u : 4u;
         uint32_t *tflags = GUEST_PTR(uint32_t, a->iTileFlags);
         int32_t script_idx = 0;
+        bool has_spawn[4] = { false, false, false, false };
 
         /* Reserve 16-byte guest TVector4 scratch slot on stack for vfunc calls */
         uint32_t saved_sp = cpu->r[13];
@@ -338,6 +339,7 @@ static void arena_load_level_l(Cpu *cpu, CArena *a, uint32_t arena_va,
 
                 if (layer >= 11 && layer <= 14) {
                     a->iSpawnPoints[layer - 11] = pos;
+                    has_spawn[layer - 11] = true;
                 } else if (layer >= 24 && layer <= 29) {
                     sp_type = 0x20011000 + (layer - 24) * 0x1000;
                 } else if (layer >= 30 && layer <= 34) {
@@ -804,6 +806,90 @@ static void arena_load_level_l(Cpu *cpu, CArena *a, uint32_t arena_va,
         }
 
         call_guest_fn(cpu, 0x100438ACu, arena_va, (uint32_t)init_shape, 0, 0); /* set_shape_immediate */
+
+        /* Single-player levels only author spawn 0 (layer 11). When played in
+         * multiplayer (e.g. S60v3 packs without m_*.dat arenas), deterministically
+         * place missing spawns 1..3 on safe, well-spaced floor tiles facing open paths. */
+        if ((!has_spawn[1] || !has_spawn[2] || !has_spawn[3]) &&
+            a->iWidth > 0 && a->iHeight > 0 && a->iDepth > 0) {
+            static const uint32_t kSqDirs[4]  = { 1u, 2u, 4u, 8u };
+            static const uint32_t kHexDirs[6] = { 0x81u, 0x82u, 0x83u, 0x84u, 0x85u, 0x86u };
+            const uint32_t *dirs = (a->iGridType == 3) ? kHexDirs : kSqDirs;
+            int32_t ndirs = (a->iGridType == 3) ? 6 : 4;
+            int32_t py = has_spawn[0] ? (a->iSpawnPoints[0].y >> 12) : (a->iDepth - 1);
+            if (py < 0) py = 0;
+            if (py >= a->iDepth) py = a->iDepth - 1;
+
+            for (int32_t slot = 0; slot < 4; slot++) {
+                if (has_spawn[slot]) continue;
+                int32_t best_score = -1;
+                int32_t best_x = 0, best_z = 0;
+                uint32_t best_dir = dirs[0];
+
+                for (int32_t z = 0; z < a->iHeight; z++) {
+                    for (int32_t x = 0; x < a->iWidth; x++) {
+                        int32_t tidx = (a->iHeight * py + z) * a->iWidth + x;
+                        if (tflags[tidx] & 0x00420000u) continue; /* wall or hole */
+
+                        int32_t min_d = a->iWidth + a->iHeight;
+                        bool occupied = false;
+                        for (int32_t k = 0; k < 4; k++) {
+                            if (!has_spawn[k]) continue;
+                            int32_t sx = a->iSpawnPoints[k].x >> 12;
+                            int32_t sz = a->iSpawnPoints[k].z >> 12;
+                            int32_t d = (x > sx ? x - sx : sx - x) + (z > sz ? z - sz : sz - z);
+                            if (d == 0) { occupied = true; break; }
+                            if (d < min_d) min_d = d;
+                        }
+                        if (occupied) continue;
+
+                        for (int32_t di = 0; di < ndirs; di++) {
+                            TVector4 cur = { x << 12, py << 12, z << 12, FX_ONE };
+                            int32_t run = 0;
+                            for (int32_t step = 0; step < 6; step++) {
+                                TVector4 sg, sw;
+                                arena_dir_to_step(a, &sg, &sw, &cur, (int32_t)dirs[di]);
+                                cur.x += sg.x;
+                                cur.z += sg.z;
+                                int32_t cx = cur.x >> 12;
+                                int32_t cz = cur.z >> 12;
+                                if (cx < 0 || cx >= a->iWidth || cz < 0 || cz >= a->iHeight) break;
+                                int32_t cidx = (a->iHeight * py + cz) * a->iWidth + cx;
+                                if (tflags[cidx] & 0x00420000u) break;
+                                bool hits_spawn = false;
+                                if (step < 3) {
+                                    for (int32_t k = 0; k < 4; k++) {
+                                        if (!has_spawn[k]) continue;
+                                        int32_t sx = a->iSpawnPoints[k].x >> 12;
+                                        int32_t sz = a->iSpawnPoints[k].z >> 12;
+                                        if (cx == sx && cz == sz) { hits_spawn = true; break; }
+                                    }
+                                }
+                                if (hits_spawn) break;
+                                run++;
+                            }
+                            int32_t score = (run >= 4 ? 10000 : run * 2000) + min_d * 64 + run * 8;
+                            if (score > best_score) {
+                                best_score = score;
+                                best_x = x;
+                                best_z = z;
+                                best_dir = dirs[di];
+                            }
+                        }
+                    }
+                }
+
+                if (best_score >= 0) {
+                    a->iSpawnPoints[slot] = (TVector4){ best_x << 12, py << 12, best_z << 12, FX_ONE };
+                    a->iSpawnDirs[slot] = best_dir;
+                } else {
+                    a->iSpawnPoints[slot] = a->iSpawnPoints[0];
+                    a->iSpawnDirs[slot] = a->iSpawnDirs[0] ? a->iSpawnDirs[0] : dirs[0];
+                }
+                has_spawn[slot] = true;
+            }
+        }
+
         a->iFieldF3E7 = 1;
         bitstream_destroy(&bs);
     }

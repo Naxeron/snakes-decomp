@@ -52,15 +52,18 @@ static bool map_symbian_path(const char *sym_path, char *host_out, size_t out_sz
     }
     if (!*base) return false;
 
-    /* User save files (sno.bin, sts.bin) go to save_dir */
+    /* User save files (sno.bin, sts.bin) belong strictly in save_dir.
+     * Never fall through to app_dir: S60v3 installers (e.g. Snakes HD .sisx)
+     * may declare null/placeholder sno.bin/sts.bin entries that are not saves. */
     bool is_save = (SDL_strcasecmp(base, "sno.bin") == 0 || SDL_strcasecmp(base, "sts.bin") == 0);
     if (for_write || is_save) {
         SDL_CreateDirectory(g_rt.save_dir);
         if (find_file_ci(g_rt.save_dir, base, host_out, out_sz)) return true;
-        if (for_write) {
-            snprintf(host_out, out_sz, "%s/%s", g_rt.save_dir, base);
-            return true;
-        }
+        snprintf(host_out, out_sz, "%.*s/%.*s",
+                 (int)(out_sz > 64 ? out_sz - 64 : out_sz / 2), g_rt.save_dir,
+                 (int)60, base);
+        if (for_write) return true;
+        if (is_save) return false;
     }
     /* Read-only game assets from app_dir (apps/6r45_1) */
     if (find_file_ci(g_rt.app_dir, base, host_out, out_sz)) return true;
@@ -69,18 +72,20 @@ static bool map_symbian_path(const char *sym_path, char *host_out, size_t out_sz
     size_t blen = strlen(base);
     if (blen > 4 && SDL_strcasecmp(base + blen - 4, ".pak") == 0) {
         char pakc[280];
-        snprintf(pakc, sizeof(pakc), "%sc", base);
+        snprintf(pakc, sizeof(pakc), "%.*sc", (int)(sizeof(pakc) - 2), base);
         if (find_file_ci(g_rt.app_dir, pakc, host_out, out_sz)) return true;
     }
 
     /* S60 3rd / 2nd Edition fallback: 6r45_1.rXX -> 6r45_1b.rXX / 6r45_1.rsc / 6r45_1b.rsc */
     if (SDL_strncasecmp(base, "6r45_1.", 7) == 0 && (base[7] == 'r' || base[7] == 'R')) {
         char s60r[280];
-        snprintf(s60r, sizeof(s60r), "6r45_1b.%s", base + 7);
+        snprintf(s60r, sizeof(s60r), "6r45_1b.%.*s", (int)(sizeof(s60r) - 10), base + 7);
         if (find_file_ci(g_rt.app_dir, s60r, host_out, out_sz)) return true;
-        if (SDL_strcasecmp(base + 7, "r01") == 0) {
+        if (SDL_strcasecmp(base + 7, "r01") == 0 || SDL_strcasecmp(base + 7, "rsc") == 0) {
             static const char *kRscFallbacks[] = {
-                "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
+                "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc",
+                "6r45_1.r02", "6r45_1.r03", "6r45_1.r04", "6r45_1.r05",
+                "6r45_1b.r02", "6r45_1b.r03", "6r45_1b.r04", "6r45_1b.r05"
             };
             for (size_t k = 0; k < sizeof(kRscFallbacks) / sizeof(kRscFallbacks[0]); k++) {
                 if (find_file_ci(g_rt.app_dir, kRscFallbacks[k], host_out, out_sz)) return true;
@@ -89,11 +94,13 @@ static bool map_symbian_path(const char *sym_path, char *host_out, size_t out_sz
     }
 
     /* Fallback: also check apps/6r45 */
-    char alt[512];
-    snprintf(alt, sizeof(alt), "%s/../6r45", g_rt.app_dir);
+    char alt[560];
+    snprintf(alt, sizeof(alt), "%.*s/../6r45", (int)(sizeof(alt) - 16), g_rt.app_dir);
     if (find_file_ci(alt, base, host_out, out_sz)) return true;
 
-    snprintf(host_out, out_sz, "%s/%s", g_rt.save_dir, base);
+    snprintf(host_out, out_sz, "%.*s/%.*s",
+             (int)(out_sz > 64 ? out_sz - 64 : out_sz / 2), g_rt.save_dir,
+             (int)60, base);
     return false;
 }
 
@@ -103,6 +110,7 @@ typedef struct RscData {
     size_t    size;
     uint16_t  index_off;
     int       count;
+    int       lang_id; /* 1=EN, 2=FR, 3=DE, 4=ES, 5=IT */
     bool      is_s60v3;
     uint8_t **decoded;
     size_t   *decoded_len;
@@ -112,6 +120,17 @@ typedef struct RscData {
 static RscData s_rsc[MAX_RSC_FILES];
 static RscData s_default_rsc;
 static uint8_t s_fallback_ltext[516];
+
+static int parse_rsc_lang_id(const char *path) {
+    if (!path) return 1;
+    const char *dot = strrchr(path, '.');
+    if (dot && (dot[1] == 'r' || dot[1] == 'R') &&
+        isdigit((unsigned char)dot[2]) && isdigit((unsigned char)dot[3]) && dot[4] == '\0') {
+        int id = (dot[2] - '0') * 10 + (dot[3] - '0');
+        if (id >= 1 && id <= 5) return id;
+    }
+    return 1;
+}
 
 static void rsc_free(RscData *r) {
     if (!r) return;
@@ -138,6 +157,7 @@ static bool rsc_load_host(RscData *r, const char *path) {
     if (!b || fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); fclose(f); return false; }
     fclose(f);
 
+    int lang_id = parse_rsc_lang_id(path);
     uint32_t magic = 0;
     memcpy(&magic, b, 4);
     if (magic == 0x101F4A6Bu) {
@@ -153,6 +173,7 @@ static bool rsc_load_host(RscData *r, const char *path) {
         r->size = (size_t)sz;
         r->index_off = idx_off;
         r->count = cnt;
+        r->lang_id = lang_id;
         r->is_s60v3 = true;
         r->decoded = (uint8_t **)calloc((size_t)cnt, sizeof(uint8_t *));
         r->decoded_len = (size_t *)calloc((size_t)cnt, sizeof(size_t));
@@ -178,19 +199,35 @@ static bool rsc_load_host(RscData *r, const char *path) {
     r->size = (size_t)sz;
     r->index_off = idx_off;
     r->count = ((int)sz - (int)idx_off) / 2 - 1;
+    r->lang_id = lang_id;
     r->is_s60v3 = false;
     return true;
 }
 
-static bool rsc_build_fallback_ltext(const char *ascii, const uint8_t **out_ptr, size_t *out_len) {
-    if (!ascii) ascii = "";
-    size_t n = strlen(ascii);
-    if (n > 250u) n = 250u;
-    s_fallback_ltext[0] = (uint8_t)n;
-    for (size_t i = 0; i < n; i++) {
-        uint16_t ch = (uint16_t)(unsigned char)ascii[i];
-        memcpy(s_fallback_ltext + 1u + i * 2u, &ch, 2);
+static bool rsc_build_fallback_ltext(const char *utf8, const uint8_t **out_ptr, size_t *out_len) {
+    if (!utf8) utf8 = "";
+    const uint8_t *p = (const uint8_t *)utf8;
+    size_t n = 0;
+    while (*p && n < 250u) {
+        uint32_t cp;
+        if (p[0] < 0x80u) {
+            cp = p[0];
+            p += 1;
+        } else if ((p[0] & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu);
+            p += 2;
+        } else if ((p[0] & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu);
+            p += 3;
+        } else {
+            cp = '?';
+            p += 1;
+        }
+        uint16_t ch = (uint16_t)(cp & 0xFFFFu);
+        memcpy(s_fallback_ltext + 1u + n * 2u, &ch, 2);
+        n++;
     }
+    s_fallback_ltext[0] = (uint8_t)n;
     *out_ptr = s_fallback_ltext;
     *out_len = 1u + n * 2u;
     return true;
@@ -210,7 +247,7 @@ static bool rsc_get_entry(const RscData *r, int res_id, const uint8_t **out_ptr,
             /* N-Gage 0x5DED8xxx resource ID -> remap to S60v3 index */
             s60_idx = (int)s60_map_ngage_res_id((uint16_t)raw_idx);
             if (s60_idx == 0) {
-                return rsc_build_fallback_ltext(s60_fallback_label((uint16_t)raw_idx), out_ptr, out_len);
+                return rsc_build_fallback_ltext(s60_fallback_label((uint16_t)raw_idx, r->lang_id), out_ptr, out_len);
             }
         }
         int idx = s60_idx - 1;
@@ -251,7 +288,9 @@ void hle_fs_init(void) {
     s_fman_vtbl = 0;
     char rpath[512];
     static const char *kDefaultRsc[] = {
-        "6r45_1.r01", "6r45_1b.r01", "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
+        "6r45_1.r01", "6r45_1b.r01", "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc",
+        "6r45_1.r02", "6r45_1.r03", "6r45_1.r04", "6r45_1.r05",
+        "6r45_1b.r02", "6r45_1b.r03", "6r45_1b.r04", "6r45_1b.r05"
     };
     for (size_t k = 0; k < sizeof(kDefaultRsc) / sizeof(kDefaultRsc[0]); k++) {
         if (find_file_ci(g_rt.app_dir, kDefaultRsc[k], rpath, sizeof(rpath))) {
@@ -265,10 +304,22 @@ void hle_fs_init(void) {
 }
 
 uint32_t hle_rsc_read_des16(int resource_id) {
+    const RscData *rd = &s_default_rsc;
+    for (int i = MAX_RSC_FILES - 1; i >= 1; i--) {
+        if (s_rsc[i].buf) { rd = &s_rsc[i]; break; }
+    }
     const uint8_t *p = NULL;
     size_t len = 0;
-    if (!rsc_get_entry(&s_default_rsc, resource_id, &p, &len)) {
+    if (!rsc_get_entry(rd, resource_id, &p, &len) || !p || len == 0) {
         return hbufc16_new_cstr("");
+    }
+    /* Strip LTEXT16 length prefix if a fallback LTEXT buffer was returned */
+    if (p == s_fallback_ltext && len >= 1u && len == (size_t)p[0] * 2u + 1u) {
+        uint32_t nchars = p[0];
+        uint16_t tmp[252];
+        if (nchars > 250u) nchars = 250u;
+        if (nchars > 0u) memcpy(tmp, p + 1u, (size_t)nchars * 2u);
+        return hbufc16_new_u16(tmp, nchars);
     }
     /* Symbian AllocReadResourceAsDes16LC reads raw UTF-16LE bytes (len/2 chars) */
     uint32_t nchars = (uint32_t)(len / 2);
@@ -477,6 +528,14 @@ static SDL_EnumerationResult SDLCALL find_wild_cb(void *userdata, const char *di
 
     if (ctx->mode == 0) {
         if (wildcard_ci(fname, ctx->wild)) {
+            if (SDL_strcasecmp(ctx->wild, "6r45_1.r??") == 0) {
+                /* Only expose the 5 languages supported by Snakes' menu/tutorial assets (.r01..r05).
+                 * S60v3 packages like Snakes HD ship 35+ .rXX files (.r01..r93). */
+                size_t dl = strlen(fname);
+                if (dl != 10u || fname[8] != '0' || fname[9] < '1' || fname[9] > '5') {
+                    return SDL_ENUM_CONTINUE;
+                }
+            }
             snprintf(ctx->matches[ctx->count], sizeof(ctx->matches[ctx->count]), "%s", fname);
             ctx->sizes[ctx->count] = portable_file_size(ctx->dir, fname);
             ctx->count++;
@@ -716,6 +775,20 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 } else if (fctx.count == 0 && SDL_strcasecmp(wild, "6r45_1.r??") == 0) {
                     fctx.mode = 2;
                     SDL_EnumerateDirectory(g_rt.app_dir, find_wild_cb, &fctx);
+                    if (fctx.count == 0) {
+                        static const char *kGenericRsc[4] = {
+                            "6r45_1.rsc", "6r45_1b.rsc", "6r45.r01", "6r45.rsc"
+                        };
+                        char tmp_path[512];
+                        for (int k = 0; k < 4; k++) {
+                            if (find_file_ci(g_rt.app_dir, kGenericRsc[k], tmp_path, sizeof(tmp_path))) {
+                                snprintf(fctx.matches[0], sizeof(fctx.matches[0]), "6r45_1.r01");
+                                fctx.sizes[0] = portable_file_size(g_rt.app_dir, kGenericRsc[k]);
+                                fctx.count = 1;
+                                break;
+                            }
+                        }
+                    }
                 }
                 int n = fctx.count;
                 /* Deterministic alphabetical order across Linux/Windows/macOS/Android (matches Symbian ESortByName) */
@@ -1100,11 +1173,34 @@ bool hle_fs(Cpu *cpu, const char *dll, int ord, const char *name) {
                 return true;
             }
             case 83: { /* BaflUtils::NearestLanguageFile(const RFs&, TBuf<256>& aName) */
-                /* Change .rsc/.r?? to .r01 (English) */
+                /* Pick .r01 if English (or generic .rsc) exists, else first available .r02..r05 */
                 char s[256];
                 des16_to_cstr(r[1], s, sizeof(s));
                 char *dot = strrchr(s, '.');
-                if (dot) strcpy(dot, ".r01");
+                if (dot) {
+                    const char *chosen = ".r01";
+                    char tmp[512];
+                    bool has_en = find_file_ci(g_rt.app_dir, "6r45_1.r01", tmp, sizeof(tmp)) ||
+                                  find_file_ci(g_rt.app_dir, "6r45_1b.r01", tmp, sizeof(tmp)) ||
+                                  find_file_ci(g_rt.app_dir, "6r45_1.rsc", tmp, sizeof(tmp)) ||
+                                  find_file_ci(g_rt.app_dir, "6r45_1b.rsc", tmp, sizeof(tmp)) ||
+                                  find_file_ci(g_rt.app_dir, "6r45.r01", tmp, sizeof(tmp)) ||
+                                  find_file_ci(g_rt.app_dir, "6r45.rsc", tmp, sizeof(tmp));
+                    if (!has_en) {
+                        static const char *kAltExts[4] = { ".r02", ".r03", ".r04", ".r05" };
+                        for (int k = 0; k < 4; k++) {
+                            char c1[32], c2[32];
+                            snprintf(c1, sizeof(c1), "6r45_1%s", kAltExts[k]);
+                            snprintf(c2, sizeof(c2), "6r45_1b%s", kAltExts[k]);
+                            if (find_file_ci(g_rt.app_dir, c1, tmp, sizeof(tmp)) ||
+                                find_file_ci(g_rt.app_dir, c2, tmp, sizeof(tmp))) {
+                                chosen = kAltExts[k];
+                                break;
+                            }
+                        }
+                    }
+                    strcpy(dot, chosen);
+                }
                 des16_copy_cstr(r[1], s);
                 return true;
             }

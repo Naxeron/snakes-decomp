@@ -158,8 +158,10 @@ static void tick_state_lang_switch(Cpu *cpu, uint32_t eng_va) {
             uint32_t canvas = mem_r32(eng_va + 0x834Cu);
             call_guest_fn(cpu, 0x1008CC80u, canvas, 0xF000u, 0, 0);
             uint32_t logo = mem_r32(eng_va + 0x8354u);
-            int32_t y = 0x67 - ((int32_t)mem_r32(logo + 0x20u) >> 3);
-            call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, (uint32_t)y, logo);
+            if (logo != 0) {
+                int32_t y = 0x67 - ((int32_t)mem_r32(logo + 0x20u) >> 3);
+                call_guest_fn(cpu, 0x1008BBCCu, canvas, 0x58u, (uint32_t)y, logo);
+            }
             rend_start_fade(rend_va, 2u);
             break;
         }

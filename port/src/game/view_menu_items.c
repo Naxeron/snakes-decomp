@@ -382,21 +382,49 @@ bool decomp_engine_on_refresh_page(Cpu *cpu) {
 
     case 0x40E: { /* MP Game Setup */
         uint32_t loc = mem_r32(mem_r32(eng + ENG_OFF_MENU_MGR) + 0x28Cu);
+        int32_t total_lvls = (int32_t)mem_r32(eng + 0x1D90u);
         uint32_t found = 1;
         if (mem_r8(eng + 0x338u) == 0) {
             found = 0;
             int32_t cur = (int32_t)mem_r32(eng + 0x1D88u);
             int32_t max_i = (int32_t)mem_r32(eng + 0x1D8Cu);
-            mem_w32(eng + 0x1D84u, (uint32_t)cur);
-            while (cur <= max_i) {
-                uint32_t name_va = eng + ENG_OFF_LEVEL_NAMES + ((uint32_t)cur << 8);
-                if (wstr_cmp_guest(eng + 0x17BCu, name_va) == 0) {
-                    found = 1;
-                    break;
-                }
-                cur++;
+            if (cur >= 0 && max_i >= cur && max_i < total_lvls) {
                 mem_w32(eng + 0x1D84u, (uint32_t)cur);
+                while (cur <= max_i) {
+                    uint32_t name_va = eng + ENG_OFF_LEVEL_NAMES + ((uint32_t)cur << 8);
+                    if (wstr_cmp_guest(eng + 0x17BCu, name_va) == 0) {
+                        found = 1;
+                        break;
+                    }
+                    cur++;
+                    mem_w32(eng + 0x1D84u, (uint32_t)cur);
+                }
             }
+            /* Cross-play fallback: if host selected an SP arena (e.g. S60v3 host -> N-Gage client),
+             * scan the full level table case-insensitively so shared level-*.dat maps match. */
+            if (found == 0 && total_lvls > 0 && total_lvls <= 100) {
+                for (int32_t i = 0; i < total_lvls; i++) {
+                    uint32_t name_va = eng + ENG_OFF_LEVEL_NAMES + ((uint32_t)i << 8);
+                    uint32_t pa = eng + 0x17BCu, pb = name_va;
+                    bool eq = true;
+                    for (;;) {
+                        uint16_t ca = mem_r16(pa), cb = mem_r16(pb);
+                        if (ca >= 'A' && ca <= 'Z') ca = (uint16_t)(ca + 32u);
+                        if (cb >= 'A' && cb <= 'Z') cb = (uint16_t)(cb + 32u);
+                        if (ca != cb) { eq = false; break; }
+                        if (ca == 0) break;
+                        pa += 2u; pb += 2u;
+                    }
+                    if (eq) {
+                        mem_w32(eng + 0x1D84u, (uint32_t)i);
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+        } else {
+            int32_t cur = (int32_t)mem_r32(eng + 0x1D84u);
+            if (cur < 0 || cur >= total_lvls) found = 0;
         }
 
         if (found != 0) {

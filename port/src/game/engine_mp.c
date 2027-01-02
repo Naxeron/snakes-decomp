@@ -1571,15 +1571,25 @@ bool decomp_engine_mp_host_game(Cpu *cpu) {
     mp_bt_prefix_and_set_name(cpu, eng);
 
     /* Copy selected level name UTF-16 string from level table to eng+0x17BC */
-    uint32_t lvl_idx = mem_r32(eng + 0x1D84u);
-    uint32_t src = eng + (lvl_idx << 8) + 0x1F34u;
-    uint32_t dst = eng + 0x17BCu;
-    for (;;) {
-        uint16_t ch = mem_r16(src);
-        mem_w16(dst, ch);
-        src += 2u;
-        dst += 2u;
-        if (ch == 0u) break;
+    int32_t total_lvls = (int32_t)mem_r32(eng + 0x1D90u);
+    int32_t lvl_idx = (int32_t)mem_r32(eng + 0x1D84u);
+    if (lvl_idx < 0 || lvl_idx >= total_lvls) {
+        int32_t first_mp = (int32_t)mem_r32(eng + 0x1D88u);
+        lvl_idx = (first_mp >= 0 && first_mp < total_lvls) ? first_mp : 0;
+        mem_w32(eng + 0x1D84u, (uint32_t)lvl_idx);
+    }
+    if (total_lvls > 0 && lvl_idx >= 0 && lvl_idx < total_lvls) {
+        uint32_t src = eng + ((uint32_t)lvl_idx << 8) + 0x1F34u;
+        uint32_t dst = eng + 0x17BCu;
+        for (;;) {
+            uint16_t ch = mem_r16(src);
+            mem_w16(dst, ch);
+            src += 2u;
+            dst += 2u;
+            if (ch == 0u) break;
+        }
+    } else {
+        mem_w16(eng + 0x17BCu, 0u);
     }
 
     call_guest(cpu, IMP_TDES16_COPY_DES, eng + 0x380u, eng + 0x9C4u, 0, 0);

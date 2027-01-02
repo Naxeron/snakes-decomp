@@ -629,26 +629,25 @@ bool decomp_engine_on_button_pressed(Cpu *cpu) {
             gcall1(cpu, FN_ENGINE_MP_START_GAME, eng);
         } else if (item_id == 0x51) {
             uint32_t act = vcall0(cpu, item, 0x5C);
-            if (act == 3) {
-                int32_t idx = (int32_t)mem_r32(eng + 0x1D84u) - 1;
-                mem_w32(eng + 0x1D84u, (uint32_t)idx);
-                if (idx < (int32_t)mem_r32(eng + 0x1D88u)) {
-                    idx = (int32_t)mem_r32(eng + 0x1D8Cu);
+            int32_t first_mp = (int32_t)mem_r32(eng + 0x1D88u);
+            int32_t last_mp  = (int32_t)mem_r32(eng + 0x1D8Cu);
+            int32_t total    = (int32_t)mem_r32(eng + 0x1D90u);
+            if (first_mp >= 0 && last_mp >= first_mp && last_mp < total) {
+                if (act == 3) {
+                    int32_t idx = (int32_t)mem_r32(eng + 0x1D84u) - 1;
+                    if (idx < first_mp || idx > last_mp) idx = last_mp;
                     mem_w32(eng + 0x1D84u, (uint32_t)idx);
-                }
-                copy_wstr_guest(eng + 0x17BCu, eng + ENG_OFF_LEVEL_NAMES + ((uint32_t)idx << 8));
-                gcall1(cpu, FN_ENGINE_MP_WELCOME_ALL, eng);
-                menu_refresh(cpu, eng);
-            } else if (act == 4) {
-                int32_t idx = (int32_t)mem_r32(eng + 0x1D84u) + 1;
-                mem_w32(eng + 0x1D84u, (uint32_t)idx);
-                if (idx > (int32_t)mem_r32(eng + 0x1D8Cu)) {
-                    idx = (int32_t)mem_r32(eng + 0x1D88u);
+                    copy_wstr_guest(eng + 0x17BCu, eng + ENG_OFF_LEVEL_NAMES + ((uint32_t)idx << 8));
+                    gcall1(cpu, FN_ENGINE_MP_WELCOME_ALL, eng);
+                    menu_refresh(cpu, eng);
+                } else if (act == 4) {
+                    int32_t idx = (int32_t)mem_r32(eng + 0x1D84u) + 1;
+                    if (idx > last_mp || idx < first_mp) idx = first_mp;
                     mem_w32(eng + 0x1D84u, (uint32_t)idx);
+                    copy_wstr_guest(eng + 0x17BCu, eng + ENG_OFF_LEVEL_NAMES + ((uint32_t)idx << 8));
+                    gcall1(cpu, FN_ENGINE_MP_WELCOME_ALL, eng);
+                    menu_refresh(cpu, eng);
                 }
-                copy_wstr_guest(eng + 0x17BCu, eng + ENG_OFF_LEVEL_NAMES + ((uint32_t)idx << 8));
-                gcall1(cpu, FN_ENGINE_MP_WELCOME_ALL, eng);
-                menu_refresh(cpu, eng);
             }
         } else if (item_id == 0xB0) {
             uint32_t act = vcall0(cpu, item, 0x5C);

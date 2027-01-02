@@ -448,7 +448,7 @@ bool s60_rsc_decode_entry(const uint8_t *raw, size_t raw_len, bool is_compressed
 
 /* ================= N-Gage (1..740) -> S60v3 (1..510) Resource Map ================= */
 static const uint16_t k_ngage_to_s60v3[741] = {
-      0,   0,   0,   0,   6,   0,   0,   9,  11,  59,  60,  59,  62,  63,  64,   0,
+      0,   0,   0,   0,   6,   0,   0,   9,  57,  59,  60,  59,  62,  63,  64,   0,
       0,  67,  68,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
       0,  69,   0,   0,  70,   0,   0,   0,   0,   0,   0,  58,   0,   0,   0,   0,
       0,  59,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,  62,   0,
@@ -459,17 +459,17 @@ static const uint16_t k_ngage_to_s60v3[741] = {
       0,  59,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0, 115,   0,   0,
       0, 118,   0,   0,   0,   0,   0,   0,   0,   0,   0,  11,   0,   0, 119, 119,
     121, 122, 123, 124, 125, 126, 127, 128, 126, 119, 131, 132, 126, 134, 135, 136,
-    137, 138, 139, 119, 141, 142, 126, 144, 145, 126, 147, 148, 126, 119, 126, 126,
-    126,   0,   0, 126, 126, 126, 126, 119, 126,   0,   0,   0,   0,   0,   0, 237,
-    126, 119,   0,   0,   0,   0,   0,   0,   0,   0, 126, 119, 161, 162, 162, 163,
+    137, 138, 139, 119, 141, 142, 126, 144,   0, 126, 147, 148, 126, 119, 126, 126,
+    126,   0,   0, 126, 126, 126, 126, 119, 126,   0,   0,   0,   0,   0,   0,   0,
+    126, 119,   0,   0,   0,   0,   0,   0,   0,   0, 126, 119, 161, 162, 126, 163,
     164, 126, 166, 167, 168, 119,   0,   0,   0, 126,   0,   0,   0, 126, 126, 119,
-      0,   0,   0,   0, 126,   0,   0,   0, 126, 119,   0,   0,   0,   0, 237,   0,
+      0,   0,   0,   0, 126,   0,   0,   0, 126, 119,   0,   0,   0,   0,   0,   0,
       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-      0,   0,   0,   0,   0,   0,   0,   0,   0,   0, 118,  75,   0,   0,   0,   0,
-      0,   0,   0,   0, 171,   0,   0,   0,   0,   0, 173,  52,  53,  54,  55,  56,
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   0, 118, 119,   0,   0,   0,   0,
+      0,   0,   0,   0, 171,   0,   0,   0,   0, 172, 173,  52,  53,  54,  55,  56,
     179, 180, 181, 182, 183, 184,   0,   0,   0,   0,   0,   0, 218,   0,   0,   0,
       0,   0,   0,   0,   0,   0, 194,   0,   0,   0, 195, 196, 126,   0,   0,   0,
     126,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,  63,  63,   0,   0,
@@ -488,7 +488,7 @@ static const uint16_t k_ngage_to_s60v3[741] = {
       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
       0, 126,   0,   0,   0, 126,   0,   0,   0, 126,   0,   0,   0,   0,   0,   0,
       0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-      0,   0,   0,   0, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214,   0, 207,
+      0,   0,   0,   0, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214,   0, 216,
       0, 217, 218,   0,   0, 219, 219, 221, 222, 223, 224, 126,   0,   0, 226, 227,
     228,   0, 229, 126,   0,   0, 126,  14,  15,  16,  17,  18,  19,  20,  21,  22,
      23,  24,  25,  26,  27,  28,  29,  30,  31,  32,  33,  34,  35,  36,  37,  38,
@@ -502,33 +502,300 @@ uint16_t s60_map_ngage_res_id(uint16_t ngage_idx) {
     return 0u;
 }
 
-const char *s60_fallback_label(uint16_t ngage_idx) {
+typedef struct {
+    uint16_t idx;
+    const char *s[5]; /* EN, FR, DE, ES, IT */
+} S60LocFallback;
+
+static const S60LocFallback k_s60_loc_fallbacks[] = {
+    /* Core Single/Multiplayer menu navigation & confirmations */
+    {  19, { "Single Player",         "Un joueur",              "Einzelspieler",          "Un jugador",             "Giocatore singolo" } },
+    {  20, { "Single Player",         "Un joueur",              "Einzelspieler",          "Un jugador",             "Giocatore singolo" } },
+    {  21, { "Multiplayer",           "Multijoueur",            "Mehrspieler",            "Multijugador",           "Multigiocatore" } },
+    {  22, { "Multiplayer",           "Multijoueur",            "Mehrspieler",            "Multijugador",           "Multigiocatore" } },
+    {  24, { "Game Setup",            "Config. partie",         "Spielsetup",             "Ajustes",                "Imposta partita" } },
+    {  25, { "Waiting for players",   "Attente de joueurs",     "Warte auf Spieler",      "Esperando jugadores",    "In attesa giocatori" } },
+    {  26, { "Play Again?",           "Rejouer ?",              "Nochmal spielen?",       "¿Jugar de nuevo?",       "Giocare ancora?" } },
+    {  27, { "Cancel Multiplayer?",   "Annuler la partie ?",    "Mehrspieler abbrechen?", "¿Cancelar partida?",     "Annullare partita?" } },
+    {  28, { "Player Connect",        "Connexion joueur",       "Spieler-Beitritt",       "Conexión jugador",       "Connessione" } },
+    {  29, { "Accept connection?",    "Accepter connexion ?",   "Verbindung annehmen?",   "¿Aceptar conexión?",     "Accettare?" } },
+    {  30, { "Kick Player",           "Exclure joueur",         "Spieler entfernen",      "Expulsar jugador",       "Espelli giocatore" } },
+    {  31, { "Remove this player?",   "Exclure ce joueur ?",    "Spieler entfernen?",     "¿Expulsar jugador?",     "Espellere giocatore?" } },
+    {  32, { "End Multiplayer?",      "Quitter la partie ?",    "Spiel beenden?",         "¿Terminar partida?",     "Terminare partita?" } },
+    {  34, { "Quit and Save",         "Quitter et sauver",      "Speichern & Ende",       "Guardar y salir",        "Salva ed esci" } },
+    {  35, { "Quit Without Saving",   "Quitter sans sauver",    "Ohne Speichern",         "Salir sin guardar",      "Esci senza salvare" } },
+    {  51, { "Join Game",             "Rejoindre",              "Beitreten",              "Unirse",                 "Partecipa" } },
+    {  52, { "Host Game",             "Héberger",               "Hosten",                 "Crear partida",          "Ospita" } },
+    {  53, { "Connection Refused",    "Connexion refusée",      "Abgelehnt",              "Conexión rechazada",     "Connessione rifiutata" } },
+    {  54, { "Request timed out",     "Délai expiré",           "Zeitüberschreitung",     "Tiempo agotado",         "Tempo scaduto" } },
+    {  55, { "Connection Refused",    "Connexion refusée",      "Abgelehnt",              "Conexión rechazada",     "Connessione rifiutata" } },
+    {  56, { "Declined by host",      "Refusé par l'hôte",      "Vom Host abgelehnt",     "Rechazado por host",     "Rifiutato dall'host" } },
+    {  57, { "Player Removed",        "Exclu de la partie",     "Entfernt",               "Expulsado",              "Espulso" } },
+    {  58, { "Removed by the host",   "Exclu par l'hôte",       "Vom Host entfernt",      "Expulsado por host",     "Espulso dall'host" } },
+    {  59, { "Connection Accepted",   "Connexion acceptée",     "Akzeptiert",             "Conexión aceptada",      "Connessione accettata" } },
+    {  60, { "Accepted by host",      "Accepté par l'hôte",     "Vom Host akzeptiert",    "Aceptado por host",      "Accettato dall'host" } },
+    {  61, { "Waiting for players",   "Attente de joueurs",     "Warte auf Spieler",      "Esperando jugadores",    "In attesa giocatori" } },
+    {  63, { "Send Game",             "Envoyer le jeu",         "Spiel senden",           "Enviar juego",           "Invia gioco" } },
+    /* Host lobby slot controls (compact: 62px wide) */
+    {  68, { "CPU",                   "CPU",                    "CPU",                    "CPU",                    "CPU" } },
+    {  69, { "Open",                  "Ouvert",                 "Offen",                  "Libre",                  "Aperto" } },
+    {  70, { "-X-",                   "-X-",                    "-X-",                    "-X-",                    "-X-" } },
+    {  71, { "Kick",                  "Exclure",                "Kick",                   "Sacar",                  "Espelli" } },
+    {  73, { "Host",                  "Hôte",                   "Host",                   "Host",                   "Host" } },
+    {  74, { "Accept?",               "OK ?",                   "OK?",                    "¿OK?",                   "OK?" } },
+    /* Lobby player placeholders & status screens */
+    { 124, { "-- 1 --",               "-- 1 --",                "-- 1 --",                "-- 1 --",                "-- 1 --" } },
+    { 125, { "-- 2 --",               "-- 2 --",                "-- 2 --",                "-- 2 --",                "-- 2 --" } },
+    { 126, { "-- 3 --",               "-- 3 --",                "-- 3 --",                "-- 3 --",                "-- 3 --" } },
+    { 127, { "-- 4 --",               "-- 4 --",                "-- 4 --",                "-- 4 --",                "-- 4 --" } },
+    { 128, { "Cancel",                "Annuler",                "Abbrechen",              "Cancelar",               "Annulla" } },
+    { 130, { "Connecting to host",    "Connexion à l'hôte",     "Verbinde mit Host",      "Conectando al host",     "Connessione host" } },
+    { 131, { "Connecting clients",    "Connexion clients",      "Verbinde Clients",       "Conectando clientes",    "Connessione client" } },
+    { 132, { "Game paused by",        "Mis en pause par",       "Pausiert von",           "Pausado por",            "In pausa da" } },
+    { 133, { "Client Left Game",      "Client déconnecté",      "Client hat beendet",     "Cliente salió",          "Client uscito" } },
+    { 134, { "ended the game",        "a quitté la partie",     "hat das Spiel beendet",  "terminó la partida",     "ha chiuso la partita" } },
+    { 135, { "Host Ended Game",       "Hôte déconnecté",        "Host hat beendet",       "Host salió",             "Host uscito" } },
+    { 136, { "Ended by the host",     "Terminé par l'hôte",     "Vom Host beendet",       "Terminado por host",     "Chiuso dall'host" } },
+    { 137, { "Connected to host",     "Connecté à l'hôte",      "Mit Host verbunden",     "Conectado al host",      "Connesso all'host" } },
+    { 138, { "Waiting for start",     "Attente du départ",      "Warte auf Spielstart",   "Esperando inicio",       "In attesa avvio" } },
+    { 139, { "Connecting...",         "Connexion...",           "Verbinde...",            "Conectando...",          "Connessione..." } },
+    { 140, { "Connecting...",         "Connexion...",           "Verbinde...",            "Conectando...",          "Connessione..." } },
+    { 146, { "Refresh",               "Actualiser",             "Aktualisieren",          "Actualizar",             "Aggiorna" } },
+    { 147, { "Searching...",          "Recherche...",           "Suche...",               "Buscando...",            "Ricerca..." } },
+    { 148, { "(%U)",                  "(%U)",                   "(%U)",                   "(%U)",                   "(%U)" } },
+    { 149, { "Select Host",           "Choisir un hôte",        "Host wählen",            "Elegir host",            "Scegli host" } },
+    /* Instructions completion words */
+    { 184, { "ability.",              "capacité.",              "Fähigkeit.",             "capacidad.",             "capacità." } },
+    { 207, { "snakes.",               "serpents.",              "Schlangen.",             "serpientes.",            "serpenti." } },
+    { 254, { "snakes.",               "serpents.",              "Schlangen.",             "serpientes.",            "serpenti." } },
+    /* Keybind labels */
+    { 358, { "Left Softkey",          "Touche gauche",          "Linke Auswahltaste",     "Tecla izquierda",        "Tasto sinistro" } },
+    { 359, { "Right Softkey",         "Touche droite",          "Rechte Auswahltaste",    "Tecla derecha",          "Tasto destro" } },
+    /* Errors & MP Game Setup floor/arena descriptors */
+    { 371, { "ERROR!",                "ERREUR !",               "FEHLER!",                "¡ERROR!",                "ERRORE!" } },
+    { 372, { "Communication Error",   "Erreur réseau",          "Verbindungsfehler",      "Error de conexión",      "Errore connessione" } },
+    { 373, { "Connection failed",     "Échec connexion",        "Verbindung fehlgeschl.", "Conexión fallida",       "Connessione fallita" } },
+    { 381, { "Grid Floor",            "Sol grille",             "Gitterboden",            "Suelo rejilla",          "Griglia" } },
+    { 382, { "Square Tiles",          "Cases carrées",          "Quadratfelder",          "Casillas cuadradas",     "Celle quadrate" } },
+    { 383, { "Hex Tiles",             "Cases hex",              "Hexagonfelder",          "Casillas hex",           "Celle esagonali" } },
+    { 385, { "Top-Down 2D",           "Vue 2D",                 "2D-Ansicht",             "Vista 2D",               "Vista 2D" } },
+    { 386, { "Infinite Plane",        "Plan infini",            "Endlose Ebene",          "Plano infinito",         "Piano infinito" } },
+    { 387, { "Flat Arena",            "Arène plate",            "Flache Arena",           "Arena plana",            "Arena piatta" } },
+    { 388, { "The Tube",              "Le Tube",                "Die Röhre",              "El Tubo",                "Il Tubo" } },
+    { 389, { "The Wave",              "La Vague",               "Die Welle",              "La Ola",                 "L'Onda" } },
+    { 390, { "The Halfpipe",          "Halfpipe",               "Halfpipe",               "Halfpipe",               "Halfpipe" } },
+    { 391, { "Infinite Wave",         "Vague infinie",          "Endlose Welle",          "Ola infinita",           "Onda infinita" } },
+    { 392, { "Transitional",          "Transition",             "Übergang",               "Transición",             "Transizione" } },
+    /* Preferences / OK / Bluetooth / Lobby status verbs */
+    { 503, { "Preferences",           "Préférences",            "Einstellungen",          "Preferencias",           "Preferenze" } },
+    { 504, { "Preferences",           "Préférences",            "Einstellungen",          "Preferencias",           "Preferenze" } },
+    { 513, { "OK",                    "OK",                     "OK",                     "OK",                     "OK" } },
+    { 514, { "---",                   "---",                    "---",                    "---",                    "---" } },
+    { 599, { "Bluetooth",             "Bluetooth",              "Bluetooth",              "Bluetooth",              "Bluetooth" } },
+    { 600, { "Bluetooth",             "Bluetooth",              "Bluetooth",              "Bluetooth",              "Bluetooth" } },
+    { 601, { "Current State",         "État actuel",            "Aktueller Status",       "Estado actual",          "Stato attuale" } },
+    { 602, { "Device Name",           "Nom de l'appareil",      "Gerätename",             "Nombre equipo",          "Nome dispositivo" } },
+    { 603, { "On",                    "Activé",                 "Ein",                    "Sí",                     "Attivo" } },
+    { 604, { "Off",                   "Désactivé",              "Aus",                    "No",                     "Spento" } },
+    { 607, { "Connection busy",       "Connexion occupée",      "Verbindung belegt",      "Conexión ocupada",       "Connessione occupata" } },
+    { 608, { "Bluetooth",             "Bluetooth",              "Bluetooth",              "Bluetooth",              "Bluetooth" } },
+    { 610, { "This feature requires", "Cette option requiert",  "Diese Funktion braucht", "Esta opción requiere",   "Questa funzione" } },
+    { 611, { "wireless networking",   "une connexion sans fil", "eine Funkverbindung",    "conexión inalámbrica",   "richiede connessione" } },
+    { 612, { "to be enabled.",        "activée.",               "zum Spielen.",           "activada.",              "attiva." } },
+    { 614, { "Enable wireless",       "Activer le sans-fil",    "Funkverbindung jetzt",   "¿Activar conexión",      "Attivare connessione" } },
+    { 615, { "connection",            "pour cette session",     "aktivieren",             "inalámbrica",            "wireless" } },
+    { 616, { "now?",                  "maintenant ?",           "?",                      "ahora?",                 "ora?" } },
+    { 619, { "connecting",            "connexion",              "verbindet",              "conectando",             "connessione" } },
+    { 621, { "accepting",             "acceptation",            "nimmt an",               "aceptando",              "accettazione" } },
+    { 622, { "declining",             "refus",                  "lehnt ab",               "rechazando",             "rifiuto" } },
+    { 623, { "kicking",               "exclusion",              "entfernt",               "expulsando",             "espulsione" } },
+    /* Send Game */
+    { 626, { "Connecting to device",  "Connexion appareil",     "Verbinde mit Gerät",     "Conectando equipo",      "Connessione..." } },
+    { 627, { "Transfer error",        "Erreur de transfert",    "Übertragungsfehler",     "Error de envío",         "Errore invio" } },
+    { 628, { "Sending installer",     "Envoi installateur",     "Sende Installer",        "Enviando instalador",    "Invio installer" } },
+    { 629, { "Transfer complete",     "Transfert terminé",      "Übertragung fertig",     "Envío completado",       "Invio completato" } },
+    { 630, { "Sending game files",    "Envoi fichiers jeu",     "Sende Spieldateien",     "Enviando archivos",      "Invio file gioco" } },
+    { 738, { "Select Recipient",      "Choisir destinataire",   "Empfänger wählen",       "Elegir destino",         "Scegli destinatario" } },
+    /* Multiplayer match results */
+    { 715, { "Battle 1st Kill",       "1er éliminé",            "Erster Treffer",         "Primera baja",           "Prima elim." } },
+    { 716, { "Battle Kills",          "Éliminations",           "Treffer",                "Bajas",                  "Eliminazioni" } },
+    { 717, { "Battle Score",          "Score Bataille",         "Kampfpunkte",            "Puntos Batalla",         "Punti Battaglia" } },
+    { 718, { "Battle Winner",         "Vainqueur",              "Sieger",                 "Ganador",                "Vincitore" } },
+    { 719, { "Battle Drawn",          "Égalité",                "Unentschieden",          "Empate",                 "Pareggio" } },
+    { 720, { "Domination Damage",     "Dégâts Domination",      "Dominanz-Schaden",       "Daño Dominio",           "Danni Dominio" } },
+    { 721, { "Domination Score",      "Score Domination",       "Dominanz-Punkte",        "Puntos Dominio",         "Punti Dominio" } },
+    { 722, { "Domination Winner",     "Vainqueur",              "Sieger",                 "Ganador",                "Vincitore" } },
+    { 723, { "Domination Drawn",      "Égalité",                "Unentschieden",          "Empate",                 "Pareggio" } },
+};
+
+const char *s60_fallback_label(uint16_t ngage_idx, int lang_id) {
+    int li = (lang_id >= 1 && lang_id <= 5) ? (lang_id - 1) : 0;
+    for (size_t i = 0; i < sizeof(k_s60_loc_fallbacks) / sizeof(k_s60_loc_fallbacks[0]); i++) {
+        if (k_s60_loc_fallbacks[i].idx == ngage_idx) {
+            return k_s60_loc_fallbacks[i].s[li];
+        }
+    }
+
+    /* Clean-room English fallbacks for secondary Instructions, Credits & Arena screens */
     switch (ngage_idx) {
-        case 19: case 20: return "Single Player";
-        case 21: case 22: return "Multiplayer";
-        case 24:          return "Game Setup";
-        case 26:          return "Play Again?";
-        case 34:          return "Quit and Save";
-        case 35:          return "Quit and Don't Save";
-        case 51:          return "Join Game";
-        case 52:          return "Host Game";
-        case 63:          return "Send Game";
-        case 124:         return "-- 1 --";
-        case 125:         return "-- 2 --";
-        case 126:         return "-- 3 --";
-        case 127:         return "-- 4 --";
-        case 128:         return "Cancel";
-        case 146:         return "Refresh";
-        case 148:         return "(%U)";
-        case 371:         return "ERROR!";
+        /* Instructions: Power-ups & Multiplayer guide */
+        case 193: return "Pick up Shield, Warp,";
+        case 194: return "Tunnel & Drone items.";
+        case 201: return "Shield blocks snake hits.";
+        case 202: return "Warp jumps your snake";
+        case 203: return "to another spot.";
+        case 204: return "Tunnel flips you onto";
+        case 205: return "the opposite plane.";
+        case 206: return "Drone targets rival";
+        case 210: return "Two game modes exist:";
+        case 211: return "Single Player has stages";
+        case 212: return "to beat in sequence,";
+        case 213: return "while Multiplayer lets";
+        case 214: return "up to four players";
+        case 215: return "compete together over";
+        case 216: return "a local wireless";
+        case 217: return "network match.";
+        case 230: return "In Multiplayer, earn";
+        case 231: return "the highest score before";
+        case 232: return "the match timer ends.";
+        case 234: return "Block rival paths or";
+        case 235: return "strike opponents while";
+        case 236: return "your Shield is active.";
+        case 240: return "To play Multiplayer,";
+        case 241: return "one player hosts and";
+        case 242: return "selects the arena and";
+        case 243: return "match time limit.";
+        case 245: return "Up to three other";
+        case 246: return "players join before the";
+        case 247: return "host starts the match.";
+        case 250: return "During Multiplayer, the";
+        case 251: return "sonar radar shows the";
+        case 252: return "direction toward nearby";
+        case 253: return "opponent";
+        case 255: return "The arc sits ahead of";
+        case 256: return "your snake head and";
+        case 257: return "flashes red when lined";
+        case 258: return "up with a rival.";
+
+        /* Credits headings */
+        case 668: return "QA Team";
+        case 669: return "Testers:";
+        case 673: return "Localization";
+        case 676: return "Support";
+        case 677: return "Team";
+
+        /* Legacy N-Gage Arena screens */
         case 412: case 447: case 595: return "N-Gage Arena";
-        case 503: case 504: return "Preferences";
-        case 513:         return "OK";
-        case 514:         return "---";
-        case 599: case 600: case 608: return "Bluetooth";
-        case 603:         return "On";
-        case 604:         return "Off";
-        default:          return "";
+        case 414: return "Verify Account";
+        case 415: return "Save Account";
+        case 416: case 572: return "Username";
+        case 417: case 573: return "Password";
+        case 418: return "Account Verified";
+        case 420: return "Checking device";
+        case 421: return "Authorising";
+        case 424: return "Authorised";
+        case 425: return "Auth failed";
+        case 426: return "Account Info";
+        case 428: case 449: return "Rankings";
+        case 445: return "Top Five";
+        case 446: case 463: case 473: case 483: return "About Arena";
+        case 448: return "New Account";
+        case 451: return "Account Verify";
+        case 452: return "Connect to Arena?";
+        case 453: return "Update";
+        case 454: return "My Ranking";
+        case 455: return "Top Scores";
+        case 456: return "Weekly";
+        case 457: return "All Time";
+        case 458: return "Upload scores?";
+        case 459: return "Upload complete";
+        case 460: return "Upload failed";
+        case 461: return "Download complete";
+        case 462: return "Download failed";
+        case 464: return "Online leaderboards";
+        case 467: return "N-Gage Arena was an";
+        case 468: return "online leaderboard";
+        case 469: return "and community service";
+        case 470: return "for N-Gage games.";
+        case 476: return "This legacy service is";
+        case 477: return "no longer active, so";
+        case 478: return "online ranking features";
+        case 479: return "are unavailable.";
+        case 484: return "Use local Multiplayer";
+        case 485: return "for LAN matches.";
+        case 487: return "Note: legacy online";
+        case 488: return "Arena servers are";
+        case 489: return "offline and cannot be";
+        case 490: return "reached from this";
+        case 491: return "port.";
+        case 493: case 512: return "Create Account";
+        case 495: return "Arena online accounts";
+        case 496: return "are no longer active.";
+        case 497: return "Local Single Player";
+        case 498: return "and LAN Multiplayer";
+        case 499: return "work fully offline";
+        case 500: return "without an account.";
+        case 502: return "I Agree";
+        case 511: return "Account Info";
+        case 515: return "--/--/----";
+        case 516: return "DD/MM/YYYY";
+        case 518: return "First Name";
+        case 519: return "Last Name";
+        case 520: return "Country";
+        case 521: return "Date of Birth";
+        case 522: return "Secret Question";
+        case 523: return "Secret Answer";
+        case 524: return "E-mail";
+        case 525: return "Submit";
+        case 526: return "Success!";
+        case 528: return "Your account details";
+        case 529: return "have been saved";
+        case 530: return "successfully.";
+        case 532: return "Creation Failed";
+        case 535: return "Please try again";
+        case 538: return "Username Error";
+        case 540: return "Usernames must:";
+        case 543: return "1) Be 4-15 chars";
+        case 544: return "in length";
+        case 545: return "2) Use only letters,";
+        case 546: return "numbers, and _";
+        case 547: return "3) Be appropriate";
+        case 550: return "Passwords must:";
+        case 553: return "1) Be 4-15 chars";
+        case 554: return "in length";
+        case 555: return "2) Use standard ASCII";
+        case 556: return "characters only";
+        case 557: return "3) Be appropriate";
+        case 558: return "Age Check";
+        case 560: return "Online services";
+        case 561: return "required age 16+.";
+        case 563: return "This service is no";
+        case 564: return "longer available";
+        case 566: return "online.";
+        case 574: return "Confirm Password";
+        case 575: return "Passwords must match";
+        case 576: return "Invalid date of birth";
+        case 577: return "Invalid e-mail address";
+        case 579: return "Connecting...";
+        case 580: return "Resolving host...";
+        case 581: return "Resolving client...";
+        case 582: return "Connected";
+        case 583: return "Disconnecting...";
+        case 584: return "Sending data...";
+        case 585: return "Receiving data...";
+        case 586: return "Arena Error";
+        case 587: return "Resolving server...";
+        case 588: return "Resolving address...";
+        case 589: return "Resolving name...";
+        case 590: return "Init scores...";
+        case 591: return "Connecting server...";
+        case 592: return "Connected server...";
+        case 593: return "Disconnecting...";
+        case 594: return "Ending session...";
+        case 596: return "Operation cancelled.";
+        case 597: return "Login Error";
+        case 598: return "Check name & password";
+        default:  return "";
     }
 }
 
