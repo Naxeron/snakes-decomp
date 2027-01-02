@@ -952,6 +952,18 @@ async function bootstrap() {
     return;
   }
 
+  // Prefer dedicated high-performance GPU for the game canvas on dual-GPU systems
+  const origCanvasGetContext = dom.canvas.getContext.bind(dom.canvas);
+  dom.canvas.getContext = (type, attrs) => {
+    if (type === 'webgl2' || type === 'webgl') {
+      return origCanvasGetContext(type, {
+        powerPreference: 'high-performance',
+        ...attrs,
+      });
+    }
+    return origCanvasGetContext(type, attrs);
+  };
+
   try {
     wasm = await createSnakesModule({
       canvas: dom.canvas,

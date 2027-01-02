@@ -584,9 +584,13 @@ static void set_gl_attributes(void) {
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
 #ifdef __EMSCRIPTEN__
+    /* FBO 0 only composites 2D/fullscreen present; all 3D depth lives in our offscreen FBOs */
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
-#endif
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+#else
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
+#endif
 #else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);

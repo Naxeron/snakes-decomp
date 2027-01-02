@@ -50,8 +50,11 @@
 #define p_glUniform1f                        glUniform1f
 #define p_glUniform2f                        glUniform2f
 #define p_glUniform3f                        glUniform3f
+#define p_glUniform3fv                       glUniform3fv
 #define p_glUniform4f                        glUniform4f
 #define p_glUniformMatrix4fv                 glUniformMatrix4fv
+#define p_glDrawArraysInstanced              glDrawArraysInstanced
+#define p_glDrawElementsInstanced            glDrawElementsInstanced
 #define p_glActiveTexture                    glActiveTexture
 #define p_glGenFramebuffers                  glGenFramebuffers
 #define p_glDeleteFramebuffers               glDeleteFramebuffers
@@ -97,8 +100,11 @@
     X(PFNGLUNIFORM1FPROC,                       glUniform1f) \
     X(PFNGLUNIFORM2FPROC,                       glUniform2f) \
     X(PFNGLUNIFORM3FPROC,                       glUniform3f) \
+    X(PFNGLUNIFORM3FVPROC,                      glUniform3fv) \
     X(PFNGLUNIFORM4FPROC,                       glUniform4f) \
     X(PFNGLUNIFORMMATRIX4FVPROC,                glUniformMatrix4fv) \
+    X(PFNGLDRAWARRAYSINSTANCEDPROC,             glDrawArraysInstanced) \
+    X(PFNGLDRAWELEMENTSINSTANCEDPROC,           glDrawElementsInstanced) \
     X(PFNGLACTIVETEXTUREPROC,                   glActiveTexture) \
     X(PFNGLGENFRAMEBUFFERSPROC,                 glGenFramebuffers) \
     X(PFNGLDELETEFRAMEBUFFERSPROC,              glDeleteFramebuffers) \

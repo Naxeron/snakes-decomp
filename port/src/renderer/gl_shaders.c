@@ -20,7 +20,7 @@ static const char *VS_MESH3D =
     "layout(location = 3) in vec2 aFxUV;\n"
     "layout(location = 4) in vec4 aMeta;\n"   /* x=matId(0..4), y=fogKind(0/1), z=hiEnc(100=1.0x), w=0 */
     "uniform mat4 uViewProj;\n"
-    "uniform vec3 uWorldOffset;\n"
+    "uniform vec3 uWorldOffsets[49];\n"
     "uniform vec4 uDepthParams;\n"            /* x=A, y=B, z=zNear, w=primaryCopy */
     "uniform vec4 uLightDir;\n"               /* xyz=unit light dir, w=intensity */
     "uniform float uHdShaders;\n"
@@ -28,14 +28,14 @@ static const char *VS_MESH3D =
     "out vec2 vFog;\n"
     "out vec3 vFx;\n"
     "void main() {\n"
-    "  vec3 wp = aPos + uWorldOffset;\n"
+    "  vec3 wp = aPos + uWorldOffsets[gl_InstanceID];\n"
     "  vec4 clip = uViewProj * vec4(wp, 1.0);\n"
     "  float cw = clip.w;\n"
     "  float glz = uDepthParams.x * cw + uDepthParams.y;\n"
     "  gl_Position = vec4(clip.x, clip.y, glz, cw);\n"
     "  vec4 col = aCol;\n"
     "  float hiScale = aMeta.z * 0.01;\n"
-    "  if (uDepthParams.w > 0.5 && hiScale > 1.01) {\n"
+    "  if (uDepthParams.w > 0.5 && gl_InstanceID == 0 && hiScale > 1.01) {\n"
     "    col.rgb = min(col.rgb * hiScale, vec3(1.0));\n"
     "  }\n"
     "  float matId = aMeta.x;\n"
@@ -146,7 +146,7 @@ static const char *VS_LINE3D =
     "layout(location = 3) in vec4 aParams;\n" /* x=endSel(0/1), y=side(-1/+1), z=widthVirt, w=zBias */
     "layout(location = 4) in float aFogKind;\n"
     "uniform mat4 uViewProj;\n"
-    "uniform vec3 uWorldOffset;\n"
+    "uniform vec3 uWorldOffsets[49];\n"
     "uniform vec4 uDepthParams;\n"            /* A, B, zNear, 0 */
     "uniform vec4 uViewport;\n"               /* vp_w_px, vp_h_px, virt_w, virt_h */
     "uniform float uHdShaders;\n"
@@ -154,8 +154,9 @@ static const char *VS_LINE3D =
     "out vec2 vFog;\n"
     "out float vCross;\n"
     "void main() {\n"
-    "  vec4 cA = uViewProj * vec4(aPosA + uWorldOffset, 1.0);\n"
-    "  vec4 cB = uViewProj * vec4(aPosB + uWorldOffset, 1.0);\n"
+    "  vec3 instOff = uWorldOffsets[gl_InstanceID];\n"
+    "  vec4 cA = uViewProj * vec4(aPosA + instOff, 1.0);\n"
+    "  vec4 cB = uViewProj * vec4(aPosB + instOff, 1.0);\n"
     "  float zNear = uDepthParams.z;\n"
     "  if (cA.w < zNear && cB.w < zNear) {\n"
     "    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);\n"
@@ -609,18 +610,20 @@ bool gl_shaders_init(GlShaders *sh) {
         return false;
     }
 
-    sh->m3d_view_proj    = p_glGetUniformLocation(sh->prog_mesh3d, "uViewProj");
-    sh->m3d_world_offset = p_glGetUniformLocation(sh->prog_mesh3d, "uWorldOffset");
-    sh->m3d_depth_params = p_glGetUniformLocation(sh->prog_mesh3d, "uDepthParams");
-    sh->m3d_light_dir    = p_glGetUniformLocation(sh->prog_mesh3d, "uLightDir");
-    sh->m3d_fog_color    = p_glGetUniformLocation(sh->prog_mesh3d, "uFogColor");
-    sh->m3d_fog_params   = p_glGetUniformLocation(sh->prog_mesh3d, "uFogParams");
-    sh->m3d_retro_fog    = p_glGetUniformLocation(sh->prog_mesh3d, "uRetroFog");
-    sh->m3d_hd_shaders   = p_glGetUniformLocation(sh->prog_mesh3d, "uHdShaders");
+    sh->m3d_view_proj     = p_glGetUniformLocation(sh->prog_mesh3d, "uViewProj");
+    sh->m3d_world_offsets = p_glGetUniformLocation(sh->prog_mesh3d, "uWorldOffsets");
+    if (sh->m3d_world_offsets < 0) sh->m3d_world_offsets = p_glGetUniformLocation(sh->prog_mesh3d, "uWorldOffsets[0]");
+    sh->m3d_depth_params  = p_glGetUniformLocation(sh->prog_mesh3d, "uDepthParams");
+    sh->m3d_light_dir     = p_glGetUniformLocation(sh->prog_mesh3d, "uLightDir");
+    sh->m3d_fog_color     = p_glGetUniformLocation(sh->prog_mesh3d, "uFogColor");
+    sh->m3d_fog_params    = p_glGetUniformLocation(sh->prog_mesh3d, "uFogParams");
+    sh->m3d_retro_fog     = p_glGetUniformLocation(sh->prog_mesh3d, "uRetroFog");
+    sh->m3d_hd_shaders    = p_glGetUniformLocation(sh->prog_mesh3d, "uHdShaders");
 
-    sh->l3d_view_proj    = p_glGetUniformLocation(sh->prog_line3d, "uViewProj");
-    sh->l3d_world_offset = p_glGetUniformLocation(sh->prog_line3d, "uWorldOffset");
-    sh->l3d_depth_params = p_glGetUniformLocation(sh->prog_line3d, "uDepthParams");
+    sh->l3d_view_proj     = p_glGetUniformLocation(sh->prog_line3d, "uViewProj");
+    sh->l3d_world_offsets = p_glGetUniformLocation(sh->prog_line3d, "uWorldOffsets");
+    if (sh->l3d_world_offsets < 0) sh->l3d_world_offsets = p_glGetUniformLocation(sh->prog_line3d, "uWorldOffsets[0]");
+    sh->l3d_depth_params  = p_glGetUniformLocation(sh->prog_line3d, "uDepthParams");
     sh->l3d_viewport     = p_glGetUniformLocation(sh->prog_line3d, "uViewport");
     sh->l3d_fog_color    = p_glGetUniformLocation(sh->prog_line3d, "uFogColor");
     sh->l3d_fog_params   = p_glGetUniformLocation(sh->prog_line3d, "uFogParams");
@@ -656,6 +659,23 @@ bool gl_shaders_init(GlShaders *sh) {
     sh->pres_bloom1_sam    = p_glGetUniformLocation(sh->prog_present, "uBloom1");
     sh->pres_bloom2_sam    = p_glGetUniformLocation(sh->prog_present, "uBloom2");
     sh->pres_bloom_weights = p_glGetUniformLocation(sh->prog_present, "uBloomWeights");
+
+    /* Bind static sampler texture-unit uniforms once (never change across frames) */
+    p_glUseProgram(sh->prog_tex2d);
+    p_glUniform1i(sh->t2d_sam, 0);
+    if (sh->prog_bloom_extract) {
+        p_glUseProgram(sh->prog_bloom_extract);
+        p_glUniform1i(sh->bext_sam, 0);
+    }
+    if (sh->prog_bloom_blur) {
+        p_glUseProgram(sh->prog_bloom_blur);
+        p_glUniform1i(sh->bblur_sam, 0);
+    }
+    p_glUseProgram(sh->prog_present);
+    p_glUniform1i(sh->pres_scene_sam, 0);
+    p_glUniform1i(sh->pres_bloom1_sam, 1);
+    p_glUniform1i(sh->pres_bloom2_sam, 2);
+    p_glUseProgram(0);
     return true;
 }
 

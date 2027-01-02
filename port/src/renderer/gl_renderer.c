@@ -51,14 +51,25 @@ typedef struct Tex2DVert {
 
 #define MAX_U2D_BATCH 32768u
 #define MAX_T2D_QUADS 8192u
+#define MAX_T2D_SPANS 256u
+
+typedef struct T2DSpan {
+    GLuint   tex;
+    int      mode;
+    uint32_t first_quad;
+    uint32_t num_quads;
+} T2DSpan;
 
 static Gpu2DVert s_u2d_cpu[MAX_U2D_BATCH];
 static uint32_t  s_u2d_cpu_cnt = 0;
 
 static Tex2DVert s_t2d_cpu[MAX_T2D_QUADS * 4u];
 static uint32_t  s_t2d_cpu_quads = 0;
-static GLuint    s_t2d_cur_tex   = 0;
-static int       s_t2d_cur_mode  = -1;
+static T2DSpan   s_t2d_spans[MAX_T2D_SPANS];
+static uint32_t  s_t2d_span_cnt  = 0;
+
+static Gpu3DVert *s_dyn_m_stage     = NULL;
+static uint32_t   s_dyn_m_stage_cap = 0;
 
 /* Active viewport & projection for 2D batching */
 static int   s_cur_vp_x = 0, s_cur_vp_y = 0, s_cur_vp_w = 1280, s_cur_vp_h = 720;
@@ -371,7 +382,11 @@ static void u2d_flush(void) {
 }
 
 static void t2d_flush(void) {
-    if (s_t2d_cpu_quads == 0) return;
+    if (s_t2d_cpu_quads == 0 || s_t2d_span_cnt == 0) {
+        s_t2d_cpu_quads = 0;
+        s_t2d_span_cnt  = 0;
+        return;
+    }
 
     int slot = s_ring_2d;
     uint32_t nq = s_t2d_cpu_quads;
@@ -388,22 +403,10 @@ static void t2d_flush(void) {
         first_q = 0;
     }
 
+    /* Bind shader/VAO and upload ALL accumulated 2D sprite/text spans in a single glBufferSubData */
     p_glUseProgram(s_sh.prog_tex2d);
     p_glUniform4f(s_sh.t2d_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
-    p_glUniform1i(s_sh.t2d_sam, 0);
-    p_glUniform1i(s_sh.t2d_mode, s_t2d_cur_mode);
-    int spr_filter = 0;
-    if (g_cfg.hd_renderer && s_t2d_cur_mode != 3) {
-        if (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH || g_cfg.hd_sprites == SPRITE_MODE_MMPX)
-            spr_filter = 1;
-        else if (g_cfg.hd_sprites == SPRITE_MODE_BICUBIC)
-            spr_filter = 4;
-        else if (g_cfg.hd_sprites == SPRITE_MODE_JINC)
-            spr_filter = 5;
-    }
-    p_glUniform1i(s_sh.t2d_filter, spr_filter);
     p_glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s_t2d_cur_tex);
 
     p_glBindVertexArray(s_vao_t2d[slot]);
     p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_t2d[slot]);
@@ -411,11 +414,47 @@ static void t2d_flush(void) {
                       (GLintptr)(first_q * 4u * sizeof(Tex2DVert)),
                       (GLsizeiptr)(nq * 4u * sizeof(Tex2DVert)),
                       s_t2d_cpu);
-    glDrawElements(GL_TRIANGLES, (GLsizei)(nq * 6u), GL_UNSIGNED_INT,
-                   (void *)(uintptr_t)(first_q * 6u * sizeof(uint32_t)));
+
+    GLuint last_tex = 0;
+    int last_mode   = -999;
+    int last_filter = -999;
+    int base_spr_filter = 0;
+    if (g_cfg.hd_renderer) {
+        if (g_cfg.hd_sprites == SPRITE_MODE_SMOOTH || g_cfg.hd_sprites == SPRITE_MODE_MMPX)
+            base_spr_filter = 1;
+        else if (g_cfg.hd_sprites == SPRITE_MODE_BICUBIC)
+            base_spr_filter = 4;
+        else if (g_cfg.hd_sprites == SPRITE_MODE_JINC)
+            base_spr_filter = 5;
+    }
+
+    for (uint32_t si = 0; si < s_t2d_span_cnt; si++) {
+        const T2DSpan *sp = &s_t2d_spans[si];
+        if (sp->first_quad >= nq) break;
+        uint32_t draw_q = sp->num_quads;
+        if (sp->first_quad + draw_q > nq) draw_q = nq - sp->first_quad;
+        if (draw_q == 0) continue;
+
+        if (sp->mode != last_mode) {
+            p_glUniform1i(s_sh.t2d_mode, sp->mode);
+            last_mode = sp->mode;
+        }
+        int spr_filter = (sp->mode != 3) ? base_spr_filter : 0;
+        if (spr_filter != last_filter) {
+            p_glUniform1i(s_sh.t2d_filter, spr_filter);
+            last_filter = spr_filter;
+        }
+        if (sp->tex != last_tex) {
+            glBindTexture(GL_TEXTURE_2D, sp->tex);
+            last_tex = sp->tex;
+        }
+        glDrawElements(GL_TRIANGLES, (GLsizei)(draw_q * 6u), GL_UNSIGNED_INT,
+                       (void *)(uintptr_t)((first_q + sp->first_quad) * 6u * sizeof(uint32_t)));
+    }
 
     s_used_t2d_quads[slot] = first_q + nq;
     s_t2d_cpu_quads = 0;
+    s_t2d_span_cnt  = 0;
 }
 
 static inline void flush_all_2d(void) {
@@ -473,11 +512,18 @@ static inline void t2d_push_quad(GLuint tex, int mode,
                                  float u0, float v0, float u1, float v1,
                                  float r, float g, float b, float a) {
     if (s_u2d_cpu_cnt > 0) u2d_flush();
-    if (s_t2d_cpu_quads > 0 && (s_t2d_cur_tex != tex || s_t2d_cur_mode != mode || s_t2d_cpu_quads >= MAX_T2D_QUADS)) {
+    bool can_merge = (s_t2d_span_cnt > 0 &&
+                      s_t2d_spans[s_t2d_span_cnt - 1u].tex == tex &&
+                      s_t2d_spans[s_t2d_span_cnt - 1u].mode == mode);
+    if (s_t2d_cpu_quads >= MAX_T2D_QUADS || (!can_merge && s_t2d_span_cnt >= MAX_T2D_SPANS)) {
         t2d_flush();
+        can_merge = false;
     }
-    s_t2d_cur_tex  = tex;
-    s_t2d_cur_mode = mode;
+    if (can_merge) {
+        s_t2d_spans[s_t2d_span_cnt - 1u].num_quads++;
+    } else {
+        s_t2d_spans[s_t2d_span_cnt++] = (T2DSpan){ tex, mode, s_t2d_cpu_quads, 1u };
+    }
     Tex2DVert *v = &s_t2d_cpu[s_t2d_cpu_quads * 4u];
     v[0] = (Tex2DVert){ x0, y0, u0, v0, r, g, b, a };
     v[1] = (Tex2DVert){ x1, y0, u1, v0, r, g, b, a };
@@ -906,11 +952,13 @@ static void gl_renderer_cleanup_internal(bool delete_gl_objects, bool reset_pres
     if (reset_present_rect) {
         s_present_x = s_present_y = s_present_w = s_present_h = 0;
         gpu3d_shutdown();
+        free(s_dyn_m_stage);
+        s_dyn_m_stage = NULL;
+        s_dyn_m_stage_cap = 0;
     }
     s_u2d_cpu_cnt = 0;
     s_t2d_cpu_quads = 0;
-    s_t2d_cur_tex = 0;
-    s_t2d_cur_mode = -1;
+    s_t2d_span_cnt = 0;
     s_last_gl_render_us = 0;
     s_trail_accum_ticks = 0.0f;
     s_fps_win_start_ns = 0;
@@ -1364,7 +1412,7 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
             p_glBindVertexArray(s_vao_arena_m);
             p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_arena_m);
             if (arena_m > s_cap_arena_m) {
-                uint32_t ncap = s_cap_arena_m ? s_cap_arena_m : 16384u;
+                uint32_t ncap = s_cap_arena_m ? s_cap_arena_m : 4096u;
                 while (ncap < arena_m) ncap *= 2u;
                 s_cap_arena_m = ncap;
             }
@@ -1388,7 +1436,7 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
             p_glBindVertexArray(s_vao_arena_l);
             p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_arena_l);
             if (arena_l * 4u > s_cap_arena_l) {
-                uint32_t ncap = s_cap_arena_l ? s_cap_arena_l : 4096u;
+                uint32_t ncap = s_cap_arena_l ? s_cap_arena_l : 2048u;
                 while (ncap < arena_l * 4u) ncap *= 2u;
                 s_cap_arena_l = ncap;
             }
@@ -1400,6 +1448,29 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
         }
         s_uploaded_arena_ver = g_gpu3d.arena_version;
     }
+
+    /* Pre-pack hardware instancing offset tables (primary + up to 48 toroidal wrap copies) */
+    float arena_inst_off[49 * 3];
+    float torus_inst_off[48 * 3];
+    int   arena_inst_cnt = 1 + torus_cnt;
+    {
+        float sx = g_gpu3d.arena_shift_x;
+        float sz = g_gpu3d.arena_shift_z;
+        arena_inst_off[0] = sx;
+        arena_inst_off[1] = 0.0f;
+        arena_inst_off[2] = sz;
+        for (int tc = 0; tc < torus_cnt; tc++) {
+            float tx = torus_off[tc][0];
+            float tz = torus_off[tc][1];
+            arena_inst_off[(tc + 1) * 3 + 0] = sx + tx;
+            arena_inst_off[(tc + 1) * 3 + 1] = 0.0f;
+            arena_inst_off[(tc + 1) * 3 + 2] = sz + tz;
+            torus_inst_off[tc * 3 + 0] = tx;
+            torus_inst_off[tc * 3 + 1] = 0.0f;
+            torus_inst_off[tc * 3 + 2] = tz;
+        }
+    }
+    static const float kZeroOff[3] = { 0.0f, 0.0f, 0.0f };
 
     /* 1. Opaque 3D Meshes (persistent VRAM arena + small dynamic per-frame objects) */
     uint32_t dyn_m = g_gpu3d.mesh3d_cnt[0] + g_gpu3d.mesh3d_cnt[1] + g_gpu3d.mesh3d_cnt[2];
@@ -1420,11 +1491,11 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
 
         int cur_cull = -1;
 
-        /* 1a. Cached VRAM arena (zero per-frame CPU vertex upload!) */
+        /* 1a. Cached VRAM arena (single hardware-instanced draw per culling bucket!) */
         if (arena_m > 0) {
             p_glBindVertexArray(s_vao_arena_m);
-            float sx = g_gpu3d.arena_shift_x;
-            float sz = g_gpu3d.arena_shift_z;
+            p_glUniform3fv(s_sh.m3d_world_offsets, (GLsizei)arena_inst_cnt, arena_inst_off);
+            p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 1.0f);
             for (int b = 0; b < 3; b++) {
                 uint32_t cnt = g_gpu3d.arena_mesh_cnt[b];
                 if (cnt == 0) continue;
@@ -1438,22 +1509,16 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
                     }
                     cur_cull = b;
                 }
-                p_glUniform3f(s_sh.m3d_world_offset, sx, 0.0f, sz);
-                p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 1.0f);
-                glDrawArrays(GL_TRIANGLES, (GLint)s_arena_base_m[b], (GLsizei)cnt);
-
-                if (torus_cnt > 0) {
-                    p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 0.0f);
-                    for (int tc = 0; tc < torus_cnt; tc++) {
-                        p_glUniform3f(s_sh.m3d_world_offset,
-                                      sx + torus_off[tc][0], 0.0f, sz + torus_off[tc][1]);
-                        glDrawArrays(GL_TRIANGLES, (GLint)s_arena_base_m[b], (GLsizei)cnt);
-                    }
+                if (arena_inst_cnt > 1) {
+                    p_glDrawArraysInstanced(GL_TRIANGLES, (GLint)s_arena_base_m[b], (GLsizei)cnt,
+                                            (GLsizei)arena_inst_cnt);
+                } else {
+                    glDrawArrays(GL_TRIANGLES, (GLint)s_arena_base_m[b], (GLsizei)cnt);
                 }
             }
         }
 
-        /* 1b. Dynamic 3D meshes (snake, pickups, BIX, explosions) */
+        /* 1b. Dynamic 3D meshes (snake, pickups, BIX, explosions) — coalesced single upload */
         if (dyn_m > 0) {
             p_glBindVertexArray(s_vao_m3d[slot]);
             p_glBindBuffer(GL_ARRAY_BUFFER, s_vbo_m3d[slot]);
@@ -1464,19 +1529,60 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
                 s_cap_m3d[slot] = ncap;
             }
             uint32_t base_m[3] = { 0, 0, 0 };
+            int non_empty_buckets = 0;
+            int single_bucket = -1;
             uint32_t cur = 0;
             for (int b = 0; b < 3; b++) {
                 base_m[b] = cur;
                 uint32_t cnt = g_gpu3d.mesh3d_cnt[b];
                 if (cnt > 0) {
-                    p_glBufferSubData(GL_ARRAY_BUFFER,
-                                      (GLintptr)(cur * sizeof(Gpu3DVert)),
-                                      (GLsizeiptr)(cnt * sizeof(Gpu3DVert)),
-                                      g_gpu3d.mesh3d[b]);
+                    non_empty_buckets++;
+                    single_bucket = b;
                     cur += cnt;
                 }
             }
+            if (non_empty_buckets == 1) {
+                p_glBufferSubData(GL_ARRAY_BUFFER, 0,
+                                  (GLsizeiptr)(dyn_m * sizeof(Gpu3DVert)),
+                                  g_gpu3d.mesh3d[single_bucket]);
+            } else {
+                if (dyn_m > s_dyn_m_stage_cap) {
+                    uint32_t ncap = s_dyn_m_stage_cap ? s_dyn_m_stage_cap : 4096u;
+                    while (ncap < dyn_m) ncap *= 2u;
+                    Gpu3DVert *nb = (Gpu3DVert *)realloc(s_dyn_m_stage, (size_t)ncap * sizeof(Gpu3DVert));
+                    if (nb) {
+                        s_dyn_m_stage = nb;
+                        s_dyn_m_stage_cap = ncap;
+                    }
+                }
+                if (s_dyn_m_stage && dyn_m <= s_dyn_m_stage_cap) {
+                    for (int b = 0; b < 3; b++) {
+                        uint32_t cnt = g_gpu3d.mesh3d_cnt[b];
+                        if (cnt > 0) {
+                            memcpy(&s_dyn_m_stage[base_m[b]], g_gpu3d.mesh3d[b],
+                                   (size_t)cnt * sizeof(Gpu3DVert));
+                        }
+                    }
+                    p_glBufferSubData(GL_ARRAY_BUFFER, 0,
+                                      (GLsizeiptr)(dyn_m * sizeof(Gpu3DVert)),
+                                      s_dyn_m_stage);
+                } else {
+                    for (int b = 0; b < 3; b++) {
+                        uint32_t cnt = g_gpu3d.mesh3d_cnt[b];
+                        if (cnt > 0) {
+                            p_glBufferSubData(GL_ARRAY_BUFFER,
+                                              (GLintptr)(base_m[b] * sizeof(Gpu3DVert)),
+                                              (GLsizeiptr)(cnt * sizeof(Gpu3DVert)),
+                                              g_gpu3d.mesh3d[b]);
+                        }
+                    }
+                }
+            }
 
+            /* Primary dynamic meshes */
+            p_glUniform3fv(s_sh.m3d_world_offsets, 1, kZeroOff);
+            p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 1.0f);
+            bool any_dyn_torus = false;
             for (int b = 0; b < 3; b++) {
                 uint32_t cnt = g_gpu3d.mesh3d_cnt[b];
                 if (cnt == 0) continue;
@@ -1490,19 +1596,32 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
                     }
                     cur_cull = b;
                 }
-                p_glUniform3f(s_sh.m3d_world_offset, 0.0f, 0.0f, 0.0f);
-                p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 1.0f);
                 glDrawArrays(GL_TRIANGLES, (GLint)base_m[b], (GLsizei)cnt);
-
-                /* GPU-instanced toroidal wrap copies (uncollected pickups) */
                 if (torus_cnt > 0 && g_gpu3d.torus_mesh_end[b] > g_gpu3d.torus_mesh_start[b]) {
+                    any_dyn_torus = true;
+                }
+            }
+
+            /* Hardware-instanced toroidal wrap copies (uncollected pickups) */
+            if (any_dyn_torus) {
+                p_glUniform3fv(s_sh.m3d_world_offsets, (GLsizei)torus_cnt, torus_inst_off);
+                p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 0.0f);
+                for (int b = 0; b < 3; b++) {
+                    if (g_gpu3d.torus_mesh_end[b] <= g_gpu3d.torus_mesh_start[b]) continue;
+                    if (cur_cull != b) {
+                        if (b == 0) {
+                            glDisable(GL_CULL_FACE);
+                        } else {
+                            glEnable(GL_CULL_FACE);
+                            glFrontFace(b == 1 ? GL_CCW : GL_CW);
+                            glCullFace(GL_BACK);
+                        }
+                        cur_cull = b;
+                    }
                     uint32_t t_first = base_m[b] + g_gpu3d.torus_mesh_start[b];
                     uint32_t t_cnt   = g_gpu3d.torus_mesh_end[b] - g_gpu3d.torus_mesh_start[b];
-                    p_glUniform4f(s_sh.m3d_depth_params, depth_A, depth_B, z_near, 0.0f);
-                    for (int tc = 0; tc < torus_cnt; tc++) {
-                        p_glUniform3f(s_sh.m3d_world_offset, torus_off[tc][0], 0.0f, torus_off[tc][1]);
-                        glDrawArrays(GL_TRIANGLES, (GLint)t_first, (GLsizei)t_cnt);
-                    }
+                    p_glDrawArraysInstanced(GL_TRIANGLES, (GLint)t_first, (GLsizei)t_cnt,
+                                            (GLsizei)torus_cnt);
                 }
             }
         }
@@ -1530,17 +1649,13 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
         p_glUniform1f(s_sh.l3d_hd_shaders, use_hd_sh ? 1.0f : 0.0f);
 
         if (arena_l > 0) {
-            float sx = g_gpu3d.arena_shift_x;
-            float sz = g_gpu3d.arena_shift_z;
             p_glBindVertexArray(s_vao_arena_l);
-            p_glUniform3f(s_sh.l3d_world_offset, sx, 0.0f, sz);
-            glDrawElements(GL_TRIANGLES, (GLsizei)(arena_l * 6u), GL_UNSIGNED_INT, (void *)0);
-            if (torus_cnt > 0) {
-                for (int tc = 0; tc < torus_cnt; tc++) {
-                    p_glUniform3f(s_sh.l3d_world_offset,
-                                  sx + torus_off[tc][0], 0.0f, sz + torus_off[tc][1]);
-                    glDrawElements(GL_TRIANGLES, (GLsizei)(arena_l * 6u), GL_UNSIGNED_INT, (void *)0);
-                }
+            p_glUniform3fv(s_sh.l3d_world_offsets, (GLsizei)arena_inst_cnt, arena_inst_off);
+            if (arena_inst_cnt > 1) {
+                p_glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)(arena_l * 6u), GL_UNSIGNED_INT,
+                                          (void *)0, (GLsizei)arena_inst_cnt);
+            } else {
+                glDrawElements(GL_TRIANGLES, (GLsizei)(arena_l * 6u), GL_UNSIGNED_INT, (void *)0);
             }
         }
 
@@ -1557,7 +1672,7 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
                               (GLsizeiptr)(dyn_l * 4u * sizeof(Gpu3DLineVert)),
                               g_gpu3d.lines3d);
 
-            p_glUniform3f(s_sh.l3d_world_offset, 0.0f, 0.0f, 0.0f);
+            p_glUniform3fv(s_sh.l3d_world_offsets, 1, kZeroOff);
             glDrawElements(GL_TRIANGLES, (GLsizei)(dyn_l * 6u), GL_UNSIGNED_INT, (void *)0);
 
             if (torus_cnt > 0 && g_gpu3d.torus_line_end > g_gpu3d.torus_line_start) {
@@ -1565,11 +1680,10 @@ static void render_3d_scene_gpu(float fog_r, float fog_g, float fog_b, bool retr
                 uint32_t tl_cnt   = (g_gpu3d.torus_line_end - g_gpu3d.torus_line_start) >> 2;
                 if (tl_first + tl_cnt > MAX_QUAD_EBO) tl_cnt = (tl_first < MAX_QUAD_EBO) ? (MAX_QUAD_EBO - tl_first) : 0u;
                 if (tl_cnt > 0) {
-                    for (int tc = 0; tc < torus_cnt; tc++) {
-                        p_glUniform3f(s_sh.l3d_world_offset, torus_off[tc][0], 0.0f, torus_off[tc][1]);
-                        glDrawElements(GL_TRIANGLES, (GLsizei)(tl_cnt * 6u), GL_UNSIGNED_INT,
-                                       (void *)(uintptr_t)(tl_first * 6u * sizeof(uint32_t)));
-                    }
+                    p_glUniform3fv(s_sh.l3d_world_offsets, (GLsizei)torus_cnt, torus_inst_off);
+                    p_glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)(tl_cnt * 6u), GL_UNSIGNED_INT,
+                                              (void *)(uintptr_t)(tl_first * 6u * sizeof(uint32_t)),
+                                              (GLsizei)torus_cnt);
                 }
             }
         }
@@ -1632,13 +1746,11 @@ static void run_bloom_passes(void) {
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[0]);
     glViewport(0, 0, s_bloom_w, s_bloom_h);
     p_glUseProgram(s_sh.prog_bloom_extract);
-    p_glUniform1i(s_sh.bext_sam, 0);
     glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
     /* Tier 1 separable Gaussian blur (tight neon core) */
     p_glUseProgram(s_sh.prog_bloom_blur);
-    p_glUniform1i(s_sh.bblur_sam, 0);
 
     p_glBindFramebuffer(GL_FRAMEBUFFER, s_bloom_fbo[1]);
     p_glUniform2f(s_sh.bblur_step, 1.15f / (float)s_bloom_w, 0.0f);
@@ -2020,17 +2132,18 @@ static void composite_hd_to_bound_fbo(int vp_x, int vp_y_gl, int vp_w, int vp_h)
         glDisable(GL_BLEND);
 
         p_glUseProgram(s_sh.prog_present);
-        p_glUniform1i(s_sh.pres_scene_sam, 0);
-        p_glUniform1i(s_sh.pres_bloom1_sam, 1);
-        p_glUniform1i(s_sh.pres_bloom2_sam, 2);
         p_glUniform2f(s_sh.pres_bloom_weights, s_frame_bloom_w1, s_frame_bloom_w2);
 
         p_glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, s_tex_resolve);
-        p_glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, s_bloom_tex[0] ? s_bloom_tex[0] : s_tex_resolve);
-        p_glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, s_bloom2_tex[0] ? s_bloom2_tex[0] : s_tex_resolve);
+        if (s_frame_bloom_w1 > 0.001f) {
+            p_glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, s_bloom_tex[0] ? s_bloom_tex[0] : s_tex_resolve);
+        }
+        if (s_frame_bloom_w2 > 0.001f) {
+            p_glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, s_bloom2_tex[0] ? s_bloom2_tex[0] : s_tex_resolve);
+        }
         p_glActiveTexture(GL_TEXTURE0);
 
         p_glBindVertexArray(s_vao_fs);
@@ -2470,9 +2583,6 @@ void gl_renderer_present(int win_w, int win_h, const uint32_t *sw_rgba, bool use
             }
             glViewport(rx, ry, rw, rh);
             p_glUseProgram(s_sh.prog_present);
-            p_glUniform1i(s_sh.pres_scene_sam, 0);
-            p_glUniform1i(s_sh.pres_bloom1_sam, 1);
-            p_glUniform1i(s_sh.pres_bloom2_sam, 2);
             p_glUniform2f(s_sh.pres_bloom_weights, 0.0f, 0.0f);
             p_glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, s_tex_retro);

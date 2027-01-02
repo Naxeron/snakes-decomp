@@ -164,19 +164,20 @@ elseif(EMSCRIPTEN)
     )
 
     target_compile_options(snakeshd PRIVATE
-        -O2
+        -O3
+        -msimd128
         -Wno-unused-label
         -Wno-unused-variable
         ${SNAKES_WEB_PORTS}
     )
 
     target_link_options(snakeshd PRIVATE
-        -O2
+        -O3
+        -msimd128
         ${SNAKES_WEB_PORTS}
         -lidbfs.js
         -sEXPORT_ES6
         -sENVIRONMENT=web
-        -sFULL_ES3
         -sMIN_WEBGL_VERSION=2
         -sMAX_WEBGL_VERSION=2
         -sALLOW_MEMORY_GROWTH

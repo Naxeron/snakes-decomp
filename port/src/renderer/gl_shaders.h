@@ -7,7 +7,7 @@ typedef struct GlShaders {
     /* Native float32 3D opaque mesh shader (GPU transform, lighting, cyber-glass, fog) */
     GLuint prog_mesh3d;
     GLint  m3d_view_proj;
-    GLint  m3d_world_offset;
+    GLint  m3d_world_offsets;  /* vec3[49] indexed by gl_InstanceID */
     GLint  m3d_depth_params;   /* (A, B, zNear, primaryCopy) */
     GLint  m3d_light_dir;      /* (lx, ly, lz, intensity) */
     GLint  m3d_fog_color;      /* (r, g, b, fog_mode: 0=off, 1=HD smooth, 2=retro 16-step) */
@@ -18,7 +18,7 @@ typedef struct GlShaders {
     /* Native float32 3D screen-expanded AA neon line shader */
     GLuint prog_line3d;
     GLint  l3d_view_proj;
-    GLint  l3d_world_offset;
+    GLint  l3d_world_offsets;  /* vec3[49] indexed by gl_InstanceID */
     GLint  l3d_depth_params;   /* (A, B, zNear, 0) */
     GLint  l3d_viewport;       /* (vp_w_px, vp_h_px, virt_w, virt_h) */
     GLint  l3d_fog_color;
