@@ -47,6 +47,7 @@ typedef struct GlShaders {
     GLint  t2d_proj;
     GLint  t2d_sam;
     GLint  t2d_mode;
+    GLint  t2d_filter;
 
     /* Bloom bright-pass extract & separable Gaussian blur */
     GLuint prog_bloom_extract;

@@ -68,7 +68,7 @@ Desktop preferences are saved automatically to `saves/snakes.ini` whenever you t
 | `--no-bloom` / `--bloom` | Disable or enable dual-scale Screen-Blended 3D Neon Bloom |
 | `--msaa <0\|2\|4>` | Select MSAA sample count (`0` = off, `2` = 2x, `4` = 4x) |
 | `--fps` | Show compact FPS & frame-time HUD badge |
-| `--pixel-sprites` / `--smooth-sprites` / `--hd-sprites` | Select 2D sprite upscaling (`Pixel`, `Smooth` bilinear + alpha-bleed, or `4xBRZ` default) |
+| `--pixel-sprites` / `--smooth-sprites` / `--hd-sprites` | Select 2D sprite upscaling (`Pixel`, `Smooth` sharp-bilinear Pixel-AA, or `4xBRZ` default) |
 | `--no-vsync` | Disable VSync |
 | `--win-w <px>` / `--win-h <px>` | Custom initial window dimensions |
 | `--touch-overlay` / `--touch-layout <0-2>` | Enable native on-screen touch controls on desktop (`0` = D-Pad, `1` = L/R Pads, `2` = Swipe/Tap) |

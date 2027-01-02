@@ -101,14 +101,15 @@ static void upload_sprite(GLuint tex, const uint16_t *src, int w, int h, uint8_t
     if (mode == 2) {
         upscaled = xbrz_upscale_rgba(rgba, w, h, has_mask != 0, &up_w, &up_h);
         if (upscaled) {
+            if (has_mask) xbrz_premultiply_rgba(upscaled, up_w, up_h);
             upload = upscaled;
             filt = GL_LINEAR;
         } else {
-            if (has_mask) xbrz_bleed_alpha(rgba, w, h);
             filt = GL_LINEAR;
         }
     } else if (mode == 1) {
-        if (has_mask) xbrz_bleed_alpha(rgba, w, h);
+        /* Source rgba is already premultiplied (a is 0 with rgb=0, or 255);
+         * FS_TEX2D applies screen-space Sharp Bilinear (Pixel-AA) on GL_LINEAR. */
         filt = GL_LINEAR;
     }
 

@@ -1,7 +1,19 @@
 #include "xbrz_lite.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+/*
+ * True single-pass Zenju 4xBRZ (with single-pass 2xBRZ fallback for huge textures).
+ *
+ * Two-stage architecture on the untouched 1x source grid:
+ *   Stage 1: Global 2x2 vertex corner consensus across 4x4 neighborhoods so all
+ *            four pixels meeting at a vertex agree on a single dominant diagonal.
+ *   Stage 2: Per-pixel 4-rotation exact analytical 4x4 subpixel coverage synthesis
+ *            (45-deg diagonal, 2:1 shallow, 1:2 steep, combined steep+shallow, and
+ *            21% tip anti-aliasing for preserved sharp 90-degree corners).
+ */
 
 /* Little-endian GL_RGBA / GL_UNSIGNED_BYTE packing: R | (G<<8) | (B<<16) | (A<<24) */
 static inline int px_r(uint32_t c) { return (int)(c & 0xFFu); }
@@ -17,33 +29,66 @@ static inline uint32_t pack_rgba(int r, int g, int b, int a) {
     return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | ((uint32_t)a << 24);
 }
 
-static inline int iabs_x(int v) { return v < 0 ? -v : v; }
+/* Zenju xBRZ standard tuning parameters */
+#define XBRZ_EQ_COLOR_TOL   30.0f
+#define XBRZ_DOMINANT_RATIO 3.6f
+#define XBRZ_STEEP_RATIO    2.2f
 
-/* Perceptual YCbCr + Alpha color distance (standard xBRZ weights: 48*dY + 7*dCb + 6*dCr + alpha) */
-static inline int color_dist(uint32_t c1, uint32_t c2) {
-    if (c1 == c2) return 0;
-    int a1 = px_a(c1), a2 = px_a(c2);
-    int da = iabs_x(a1 - a2);
-    if (a1 == 0 && a2 == 0) return 0;
+/* Corner blend states (2 bits per corner, 4 corners packed into 1 byte per pixel) */
+enum {
+    BLEND_NONE     = 0,
+    BLEND_NORMAL   = 1,
+    BLEND_DOMINANT = 2
+};
 
-    int dr = px_r(c1) - px_r(c2);
-    int dg = px_g(c1) - px_g(c2);
-    int db = px_b(c1) - px_b(c2);
+/* Corner bit shifts within uint8_t blend mask */
+#define SHIFT_TL 0u
+#define SHIFT_TR 2u
+#define SHIFT_BR 4u
+#define SHIFT_BL 6u
 
-    int dy  = iabs_x(( 77 * dr + 150 * dg +  29 * db) >> 8);
-    int dcb = iabs_x((-43 * dr -  85 * dg + 128 * db) >> 8);
-    int dcr = iabs_x((128 * dr - 107 * dg -  21 * db) >> 8);
-
-    int rgb_d = 48 * dy + 7 * dcb + 6 * dcr;
-    int min_a = (a1 < a2) ? a1 : a2;
-    return ((rgb_d * min_a) >> 8) + 140 * da;
+static inline uint8_t get_corner(uint8_t mask, unsigned shift) {
+    return (uint8_t)((mask >> shift) & 3u);
 }
 
-/* Threshold for considering two texels part of the same color region (~30 in RGB space) */
-#define XBR_EQ_THRESH 1850
+static inline void set_corner(uint8_t *mask, unsigned shift, uint8_t val) {
+    *mask = (uint8_t)((*mask & ~(3u << shift)) | ((val & 3u) << shift));
+}
+
+/* Perceptual Euclidean BT.709 YCbCr + Alpha distance (Zenju ColorDistRGBA) */
+static inline float color_dist(uint32_t c1, uint32_t c2) {
+    if (c1 == c2) return 0.0f;
+
+    int a1 = px_a(c1);
+    int a2 = px_a(c2);
+    if (a1 == 0 && a2 == 0) return 0.0f;
+
+    float dr = (float)(px_r(c1) - px_r(c2));
+    float dg = (float)(px_g(c1) - px_g(c2));
+    float db = (float)(px_b(c1) - px_b(c2));
+
+    /* BT.709 luma/chroma transform: kR=0.2126, kG=0.7152, kB=0.0722 */
+    const float k_r = 0.2126f;
+    const float k_g = 0.7152f;
+    const float k_b = 0.0722f;
+    const float scale_b = 0.5f / (1.0f - k_b);
+    const float scale_r = 0.5f / (1.0f - k_r);
+
+    float y  = k_r * dr + k_g * dg + k_b * db;
+    float cb = scale_b * (db - y);
+    float cr = scale_r * (dr - y);
+    float d_rgb = sqrtf(y * y + cb * cb + cr * cr);
+
+    if (a1 == 255 && a2 == 255) return d_rgb;
+
+    float w1 = (float)a1 * (1.0f / 255.0f);
+    float w2 = (float)a2 * (1.0f / 255.0f);
+    return (w1 < w2) ? (w1 * d_rgb + 255.0f * (w2 - w1))
+                     : (w2 * d_rgb + 255.0f * (w1 - w2));
+}
 
 static inline bool color_eq(uint32_t c1, uint32_t c2) {
-    return color_dist(c1, c2) < XBR_EQ_THRESH;
+    return color_dist(c1, c2) < XBRZ_EQ_COLOR_TOL;
 }
 
 /* Alpha-weighted blend: dst * (den - num)/den + src * num/den */
@@ -54,131 +99,334 @@ static inline uint32_t blend_px(uint32_t dst, uint32_t src, int num, int den) {
     int ad = px_a(dst);
     int as = px_a(src);
     int ao = (ad * inv + as * num + (den >> 1)) / den;
-    if (ao <= 0) {
-        int r = (px_r(dst) * inv + px_r(src) * num + (den >> 1)) / den;
-        int g = (px_g(dst) * inv + px_g(src) * num + (den >> 1)) / den;
-        int b = (px_b(dst) * inv + px_b(src) * num + (den >> 1)) / den;
-        return pack_rgba(r, g, b, 0);
-    }
+    if (ao <= 0) return 0x00000000u;
+
     int wd = ad * inv;
     int ws = as * num;
     int wtot = wd + ws;
-    if (wtot <= 0) return pack_rgba(0, 0, 0, 0);
+    if (wtot <= 0) return 0x00000000u;
+
     int r = (px_r(dst) * wd + px_r(src) * ws + (wtot >> 1)) / wtot;
     int g = (px_g(dst) * wd + px_g(src) * ws + (wtot >> 1)) / wtot;
     int b = (px_b(dst) * wd + px_b(src) * ws + (wtot >> 1)) / wtot;
     return pack_rgba(r, g, b, ao);
 }
 
-void xbrz_bleed_alpha(uint32_t *rgba, int w, int h) {
+void xbrz_premultiply_rgba(uint32_t *rgba, int w, int h) {
     if (!rgba || w <= 0 || h <= 0) return;
     size_t count = (size_t)w * (size_t)h;
-    uint32_t *tmp = (uint32_t *)malloc(count * sizeof(uint32_t));
-    if (!tmp) return;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t c = rgba[i];
+        int a = px_a(c);
+        if (a == 255) continue;
+        if (a == 0) {
+            rgba[i] = 0x00000000u;
+        } else {
+            int r = (px_r(c) * a + 127) / 255;
+            int g = (px_g(c) * a + 127) / 255;
+            int b = (px_b(c) * a + 127) / 255;
+            rgba[i] = pack_rgba(r, g, b, a);
+        }
+    }
+}
 
-    /* Two dilation passes ensure even diagonal bilinear taps never read black transparent RGB */
-    for (int pass = 0; pass < 2; pass++) {
-        memcpy(tmp, rgba, count * sizeof(uint32_t));
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                uint32_t cur = tmp[y * w + x];
-                if (px_a(cur) > 0) continue;
-                /* On pass 2, skip pixels already filled on pass 1 */
-                if (pass == 1 && (cur & 0x00FFFFFFu) != 0) continue;
-                int sr = 0, sg = 0, sb = 0, cnt = 0;
-                for (int dy = -1; dy <= 1; dy++) {
-                    int ny = y + dy;
-                    if (ny < 0 || ny >= h) continue;
-                    for (int dx = -1; dx <= 1; dx++) {
-                        int nx = x + dx;
-                        if (nx < 0 || nx >= w || (dx == 0 && dy == 0)) continue;
-                        uint32_t nb = tmp[ny * w + nx];
-                        if (px_a(nb) > 0 || (pass == 1 && (nb & 0x00FFFFFFu) != 0)) {
-                            int wt = (dx == 0 || dy == 0) ? 2 : 1;
-                            sr += px_r(nb) * wt;
-                            sg += px_g(nb) * wt;
-                            sb += px_b(nb) * wt;
-                            cnt += wt;
-                        }
-                    }
+/*
+ * Out-of-bounds sampler:
+ * - Masked sprites (has_mask): outside the sprite bounds is transparent (0x00000000),
+ *   so silhouette borders touching x=0 / y=0 / x=w-1 / y=h-1 bevel symmetrically
+ *   without square clamp-extension ears (e.g. clock.spt octagon corners).
+ * - Unmasked opaque sprites: clamp to edge so rectangular borders stay crisp.
+ */
+static inline uint32_t sample_src(const uint32_t *src, int w, int h, int x, int y, bool has_mask) {
+    if (x < 0 || x >= w || y < 0 || y >= h) {
+        if (has_mask) return 0x00000000u;
+        if (x < 0) x = 0; else if (x >= w) x = w - 1;
+        if (y < 0) y = 0; else if (y >= h) y = h - 1;
+    }
+    return src[y * w + x];
+}
+
+/* =========================================================================
+ * Stage 1: Global 2x2 Vertex Corner Consensus
+ * ========================================================================= */
+static void compute_corner_blends(const uint32_t *src, int w, int h, bool has_mask, uint8_t *blend) {
+    /*
+     * Visit every vertex (x + 0.5, y + 0.5) touching [0..w-1] x [0..h-1]:
+     *   a   b   c   d     (y - 1)
+     *   e  [f] [g]  h     (y)
+     *   i  [j] [k]  l     (y + 1)
+     *   m   n   o   p     (y + 2)
+     */
+    for (int y = -1; y < h; y++) {
+        for (int x = -1; x < w; x++) {
+            uint32_t f = sample_src(src, w, h, x,     y,     has_mask);
+            uint32_t g = sample_src(src, w, h, x + 1, y,     has_mask);
+            uint32_t j = sample_src(src, w, h, x,     y + 1, has_mask);
+            uint32_t k = sample_src(src, w, h, x + 1, y + 1, has_mask);
+
+            if ((f == g && j == k) || (f == j && g == k)) continue;
+
+            uint32_t b = sample_src(src, w, h, x,     y - 1, has_mask);
+            uint32_t c = sample_src(src, w, h, x + 1, y - 1, has_mask);
+            uint32_t e = sample_src(src, w, h, x - 1, y,     has_mask);
+            uint32_t h_px = sample_src(src, w, h, x + 2, y,  has_mask);
+            uint32_t i = sample_src(src, w, h, x - 1, y + 1, has_mask);
+            uint32_t l = sample_src(src, w, h, x + 2, y + 1, has_mask);
+            uint32_t n = sample_src(src, w, h, x,     y + 2, has_mask);
+            uint32_t o = sample_src(src, w, h, x + 1, y + 2, has_mask);
+
+            float jg = color_dist(i, f) + color_dist(f, c)
+                     + color_dist(n, k) + color_dist(k, h_px)
+                     + 4.0f * color_dist(j, g);
+            float fk = color_dist(e, j) + color_dist(j, o)
+                     + color_dist(b, g) + color_dist(g, l)
+                     + 4.0f * color_dist(f, k);
+
+            if (jg < fk) {
+                uint8_t mode = (XBRZ_DOMINANT_RATIO * jg < fk) ? BLEND_DOMINANT : BLEND_NORMAL;
+                if (f != g && f != j && x >= 0 && y >= 0) {
+                    set_corner(&blend[y * w + x], SHIFT_BR, mode);
                 }
-                if (cnt > 0) {
-                    rgba[y * w + x] = pack_rgba(sr / cnt, sg / cnt, sb / cnt, 0);
+                if (k != g && k != j && (x + 1) < w && (y + 1) < h) {
+                    set_corner(&blend[(y + 1) * w + (x + 1)], SHIFT_TL, mode);
+                }
+            } else if (fk < jg) {
+                uint8_t mode = (XBRZ_DOMINANT_RATIO * fk < jg) ? BLEND_DOMINANT : BLEND_NORMAL;
+                if (g != f && g != k && (x + 1) < w && y >= 0) {
+                    set_corner(&blend[y * w + (x + 1)], SHIFT_BL, mode);
+                }
+                if (j != f && j != k && x >= 0 && (y + 1) < h) {
+                    set_corner(&blend[(y + 1) * w + x], SHIFT_TR, mode);
                 }
             }
         }
     }
-    free(tmp);
 }
 
-static inline uint32_t sample_clamped(const uint32_t *src, int w, int h, int x, int y) {
-    if (x < 0) x = 0; else if (x >= w) x = w - 1;
-    if (y < 0) y = 0; else if (y >= h) y = h - 1;
-    return src[y * w + x];
+/* =========================================================================
+ * Stage 2a: Exact Analytical 4xBRZ Subpixel Synthesis
+ * ========================================================================= */
+static inline void rot4_coords(int rot, int r, int c, int *oy, int *ox) {
+    switch (rot) {
+        case 0:  *oy = r;     *ox = c;     break; /* 0 deg:   active = BR */
+        case 1:  *oy = c;     *ox = 3 - r; break; /* 90 CW:   active = BL */
+        case 2:  *oy = 3 - r; *ox = 3 - c; break; /* 180 deg: active = TL */
+        default: *oy = 3 - c; *ox = r;     break; /* 270 CW:  active = TR */
+    }
 }
 
-/*
- * Single corner evaluation of Hyllian/Zenju 2xBR edge-directed reconstruction.
- * Neighborhood rotated so we are evaluating the bottom-right subpixel (o_br)
- * along with its horizontal (o_bl) and vertical (o_tr) neighbors inside E:
- *
- *      .  b1 c1  .  .
- *      .   b  c c4  .
- *      d   e  f f4  .
- *      g   h  i i4  .
- *      .  h5 i5  .  .
- */
-static inline void xbr2x_corner(
+static inline void blend4(uint32_t out[4][4], int rot, int r, int c, uint32_t px, int num, int den) {
+    int oy, ox;
+    rot4_coords(rot, r, c, &oy, &ox);
+    out[oy][ox] = blend_px(out[oy][ox], px, num, den);
+}
+
+static inline void set4(uint32_t out[4][4], int rot, int r, int c, uint32_t px) {
+    int oy, ox;
+    rot4_coords(rot, r, c, &oy, &ox);
+    out[oy][ox] = px;
+}
+
+static inline void blend_corner_4x(
         uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f,
-        uint32_t g, uint32_t h, uint32_t i, uint32_t i4, uint32_t i5,
-        uint32_t f4, uint32_t h5,
-        uint32_t *o_br, uint32_t *o_bl, uint32_t *o_tr) {
-    if (e == h || e == f) return;
+        uint32_t g, uint32_t h, uint32_t i,
+        uint8_t tr, uint8_t br, uint8_t bl,
+        int rot, uint32_t out[4][4]) {
+    if (br == BLEND_NONE) return;
 
-    int wd1 = color_dist(e, c) + color_dist(e, g) + color_dist(i, h5) + color_dist(i, f4)
-            + 4 * color_dist(h, f);
-    int wd2 = color_dist(h, d) + color_dist(h, i5) + color_dist(f, i4) + color_dist(f, b)
-            + 4 * color_dist(e, i);
+    bool do_line_blend;
+    if (br >= BLEND_DOMINANT) {
+        do_line_blend = true;
+    } else if (tr != BLEND_NONE && !color_eq(e, g)) {
+        /* Preserve sharp 90-degree corners & thin 1-pixel strokes */
+        do_line_blend = false;
+    } else if (bl != BLEND_NONE && !color_eq(e, c)) {
+        do_line_blend = false;
+    } else if (color_eq(g, h) && color_eq(h, i) && color_eq(i, f) && color_eq(f, c) && !color_eq(e, i)) {
+        /* Avoid rounding inside uniform L-corners */
+        do_line_blend = false;
+    } else {
+        do_line_blend = true;
+    }
 
-    if (wd1 >= wd2) return;
-
-    /* Pick whichever of f or h is closer to e for smooth anti-aliased edge color */
     uint32_t px = (color_dist(e, f) <= color_dist(e, h)) ? f : h;
 
-    /* Preserve sharp intentional 90-degree corners & thin 1-pixel islands */
-    bool has_support = (!color_eq(f, b) && !color_eq(f, c))
-                    || (!color_eq(h, d) && !color_eq(h, g))
-                    || (color_eq(e, i) && ((!color_eq(f, f4) && !color_eq(f, i4))
-                                        || (!color_eq(h, h5) && !color_eq(h, i5))))
-                    || color_eq(e, g)
-                    || color_eq(e, c);
+    if (do_line_blend) {
+        float fg = color_dist(f, g);
+        float hc = color_dist(h, c);
 
-    if (!has_support) {
-        *o_br = blend_px(*o_br, px, 1, 2);
-        return;
-    }
+        bool have_shallow = (XBRZ_STEEP_RATIO * fg <= hc) && (e != g) && (d != g);
+        bool have_steep   = (XBRZ_STEEP_RATIO * hc <= fg) && (e != c) && (b != c);
 
-    int d_fg = color_dist(f, g);
-    int d_hc = color_dist(h, c);
-
-    /* Detect shallow (2:1) vs steep (1:2) vs 45-degree diagonal slopes */
-    bool do_shallow = (d_fg * 2 <= d_hc) && !color_eq(e, g) && !color_eq(d, g);
-    bool do_steep   = (d_hc * 2 <= d_fg) && !color_eq(e, c) && !color_eq(b, c);
-
-    if (do_shallow && !do_steep) {
-        *o_br = blend_px(*o_br, px, 3, 4);
-        *o_bl = blend_px(*o_bl, px, 1, 4);
-    } else if (do_steep && !do_shallow) {
-        *o_br = blend_px(*o_br, px, 3, 4);
-        *o_tr = blend_px(*o_tr, px, 1, 4);
+        if (have_shallow) {
+            if (have_steep) {
+                /* Combined shallow + steep tight curve */
+                blend4(out, rot, 3, 1, px, 3, 4);
+                blend4(out, rot, 1, 3, px, 3, 4);
+                blend4(out, rot, 3, 0, px, 1, 4);
+                blend4(out, rot, 0, 3, px, 1, 4);
+                blend4(out, rot, 2, 2, px, 1, 3);
+                set4(out, rot, 3, 2, px);
+                set4(out, rot, 2, 3, px);
+                set4(out, rot, 3, 3, px);
+            } else {
+                /* Shallow 2:1 slope: y = 4 - x/2 */
+                blend4(out, rot, 3, 0, px, 1, 4);
+                blend4(out, rot, 3, 1, px, 3, 4);
+                blend4(out, rot, 2, 2, px, 1, 4);
+                blend4(out, rot, 2, 3, px, 3, 4);
+                set4(out, rot, 3, 2, px);
+                set4(out, rot, 3, 3, px);
+            }
+        } else if (have_steep) {
+            /* Steep 1:2 slope: x = 4 - y/2 */
+            blend4(out, rot, 0, 3, px, 1, 4);
+            blend4(out, rot, 1, 3, px, 3, 4);
+            blend4(out, rot, 2, 2, px, 1, 4);
+            blend4(out, rot, 3, 2, px, 3, 4);
+            set4(out, rot, 2, 3, px);
+            set4(out, rot, 3, 3, px);
+        } else {
+            /* 45-degree diagonal: x + y = 6 */
+            blend4(out, rot, 3, 2, px, 1, 2);
+            blend4(out, rot, 2, 3, px, 1, 2);
+            set4(out, rot, 3, 3, px);
+        }
     } else {
-        *o_br = blend_px(*o_br, px, 5, 8);
-        if (do_shallow) *o_bl = blend_px(*o_bl, px, 1, 6);
-        if (do_steep)   *o_tr = blend_px(*o_tr, px, 1, 6);
+        /* Sharp corner: gentle 21% corner-tip anti-aliasing */
+        blend4(out, rot, 3, 3, px, 21, 100);
     }
 }
 
-static uint32_t *xbr2x_pass(const uint32_t *src, int w, int h) {
+static uint32_t *xbrz_scale_4x(const uint32_t *src, int w, int h, bool has_mask, const uint8_t *blend) {
+    int dw = w * 4;
+    int dh = h * 4;
+    uint32_t *dst = (uint32_t *)malloc((size_t)dw * (size_t)dh * sizeof(uint32_t));
+    if (!dst) return NULL;
+
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            uint32_t pe = src[y * w + x];
+            uint8_t bm = blend[y * w + x];
+            int oy = y * 4;
+            int ox = x * 4;
+
+            if (bm == 0) {
+                for (int r = 0; r < 4; r++) {
+                    uint32_t *row = &dst[(oy + r) * dw + ox];
+                    row[0] = pe; row[1] = pe; row[2] = pe; row[3] = pe;
+                }
+                continue;
+            }
+
+            uint32_t pa = sample_src(src, w, h, x - 1, y - 1, has_mask);
+            uint32_t pb = sample_src(src, w, h, x,     y - 1, has_mask);
+            uint32_t pc = sample_src(src, w, h, x + 1, y - 1, has_mask);
+            uint32_t pd = sample_src(src, w, h, x - 1, y,     has_mask);
+            uint32_t pf = sample_src(src, w, h, x + 1, y,     has_mask);
+            uint32_t pg = sample_src(src, w, h, x - 1, y + 1, has_mask);
+            uint32_t ph = sample_src(src, w, h, x,     y + 1, has_mask);
+            uint32_t pi = sample_src(src, w, h, x + 1, y + 1, has_mask);
+
+            uint8_t tl = get_corner(bm, SHIFT_TL);
+            uint8_t tr = get_corner(bm, SHIFT_TR);
+            uint8_t br = get_corner(bm, SHIFT_BR);
+            uint8_t bl = get_corner(bm, SHIFT_BL);
+
+            uint32_t out[4][4];
+            for (int r = 0; r < 4; r++) {
+                out[r][0] = pe; out[r][1] = pe; out[r][2] = pe; out[r][3] = pe;
+            }
+
+            /* 0 deg (BR) */
+            blend_corner_4x(pb, pc, pd, pe, pf, pg, ph, pi, tr, br, bl, 0, out);
+            /* 90 deg CW (BL) */
+            blend_corner_4x(pf, pi, pb, pe, ph, pa, pd, pg, br, bl, tl, 1, out);
+            /* 180 deg (TL) */
+            blend_corner_4x(ph, pg, pf, pe, pd, pc, pb, pa, bl, tl, tr, 2, out);
+            /* 270 deg CW (TR) */
+            blend_corner_4x(pd, pa, ph, pe, pb, pi, pf, pc, tl, tr, br, 3, out);
+
+            for (int r = 0; r < 4; r++) {
+                uint32_t *row = &dst[(oy + r) * dw + ox];
+                row[0] = out[r][0];
+                row[1] = out[r][1];
+                row[2] = out[r][2];
+                row[3] = out[r][3];
+            }
+        }
+    }
+    return dst;
+}
+
+/* =========================================================================
+ * Stage 2b: Single-pass 2xBRZ Fallback (for very large > 256x256 textures)
+ * ========================================================================= */
+static inline void rot2_coords(int rot, int r, int c, int *oy, int *ox) {
+    switch (rot) {
+        case 0:  *oy = r;     *ox = c;     break;
+        case 1:  *oy = c;     *ox = 1 - r; break;
+        case 2:  *oy = 1 - r; *ox = 1 - c; break;
+        default: *oy = 1 - c; *ox = r;     break;
+    }
+}
+
+static inline void blend2(uint32_t out[2][2], int rot, int r, int c, uint32_t px, int num, int den) {
+    int oy, ox;
+    rot2_coords(rot, r, c, &oy, &ox);
+    out[oy][ox] = blend_px(out[oy][ox], px, num, den);
+}
+
+static inline void blend_corner_2x(
+        uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f,
+        uint32_t g, uint32_t h, uint32_t i,
+        uint8_t tr, uint8_t br, uint8_t bl,
+        int rot, uint32_t out[2][2]) {
+    if (br == BLEND_NONE) return;
+
+    bool do_line_blend;
+    if (br >= BLEND_DOMINANT) {
+        do_line_blend = true;
+    } else if (tr != BLEND_NONE && !color_eq(e, g)) {
+        do_line_blend = false;
+    } else if (bl != BLEND_NONE && !color_eq(e, c)) {
+        do_line_blend = false;
+    } else if (color_eq(g, h) && color_eq(h, i) && color_eq(i, f) && color_eq(f, c) && !color_eq(e, i)) {
+        do_line_blend = false;
+    } else {
+        do_line_blend = true;
+    }
+
+    uint32_t px = (color_dist(e, f) <= color_dist(e, h)) ? f : h;
+
+    if (do_line_blend) {
+        float fg = color_dist(f, g);
+        float hc = color_dist(h, c);
+
+        bool have_shallow = (XBRZ_STEEP_RATIO * fg <= hc) && (e != g) && (d != g);
+        bool have_steep   = (XBRZ_STEEP_RATIO * hc <= fg) && (e != c) && (b != c);
+
+        if (have_shallow) {
+            if (have_steep) {
+                blend2(out, rot, 1, 0, px, 1, 4);
+                blend2(out, rot, 0, 1, px, 1, 4);
+                blend2(out, rot, 1, 1, px, 5, 6);
+            } else {
+                blend2(out, rot, 1, 0, px, 1, 4);
+                blend2(out, rot, 1, 1, px, 3, 4);
+            }
+        } else if (have_steep) {
+            blend2(out, rot, 0, 1, px, 1, 4);
+            blend2(out, rot, 1, 1, px, 3, 4);
+        } else {
+            blend2(out, rot, 1, 1, px, 1, 2);
+        }
+    } else {
+        blend2(out, rot, 1, 1, px, 21, 100);
+    }
+}
+
+static uint32_t *xbrz_scale_2x(const uint32_t *src, int w, int h, bool has_mask, const uint8_t *blend) {
     int dw = w * 2;
     int dh = h * 2;
     uint32_t *dst = (uint32_t *)malloc((size_t)dw * (size_t)dh * sizeof(uint32_t));
@@ -186,49 +434,43 @@ static uint32_t *xbr2x_pass(const uint32_t *src, int w, int h) {
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
-            uint32_t a1 = sample_clamped(src, w, h, x - 1, y - 2);
-            uint32_t b1 = sample_clamped(src, w, h, x,     y - 2);
-            uint32_t c1 = sample_clamped(src, w, h, x + 1, y - 2);
-
-            uint32_t a0 = sample_clamped(src, w, h, x - 2, y - 1);
-            uint32_t pa = sample_clamped(src, w, h, x - 1, y - 1);
-            uint32_t pb = sample_clamped(src, w, h, x,     y - 1);
-            uint32_t pc = sample_clamped(src, w, h, x + 1, y - 1);
-            uint32_t c4 = sample_clamped(src, w, h, x + 2, y - 1);
-
-            uint32_t d0 = sample_clamped(src, w, h, x - 2, y);
-            uint32_t pd = sample_clamped(src, w, h, x - 1, y);
-            uint32_t pe = sample_clamped(src, w, h, x,     y);
-            uint32_t pf = sample_clamped(src, w, h, x + 1, y);
-            uint32_t f4 = sample_clamped(src, w, h, x + 2, y);
-
-            uint32_t g0 = sample_clamped(src, w, h, x - 2, y + 1);
-            uint32_t pg = sample_clamped(src, w, h, x - 1, y + 1);
-            uint32_t ph = sample_clamped(src, w, h, x,     y + 1);
-            uint32_t pi = sample_clamped(src, w, h, x + 1, y + 1);
-            uint32_t i4 = sample_clamped(src, w, h, x + 2, y + 1);
-
-            uint32_t g5 = sample_clamped(src, w, h, x - 1, y + 2);
-            uint32_t h5 = sample_clamped(src, w, h, x,     y + 2);
-            uint32_t i5 = sample_clamped(src, w, h, x + 1, y + 2);
-
-            uint32_t e0 = pe, e1 = pe, e2 = pe, e3 = pe;
-
-            /* Bottom-right corner (0 deg) */
-            xbr2x_corner(pb, pc, pd, pe, pf, pg, ph, pi, i4, i5, f4, h5, &e3, &e2, &e1);
-            /* Bottom-left corner (90 deg CW) */
-            xbr2x_corner(pf, pi, pb, pe, ph, pa, pd, pg, g5, g0, h5, d0, &e2, &e0, &e3);
-            /* Top-left corner (180 deg) */
-            xbr2x_corner(ph, pg, pf, pe, pd, pc, pb, pa, a0, a1, d0, b1, &e0, &e1, &e2);
-            /* Top-right corner (270 deg CW) */
-            xbr2x_corner(pd, pa, ph, pe, pb, pi, pf, pc, c1, c4, b1, f4, &e1, &e3, &e0);
-
+            uint32_t pe = src[y * w + x];
+            uint8_t bm = blend[y * w + x];
             int oy = y * 2;
             int ox = x * 2;
-            dst[(oy + 0) * dw + (ox + 0)] = e0;
-            dst[(oy + 0) * dw + (ox + 1)] = e1;
-            dst[(oy + 1) * dw + (ox + 0)] = e2;
-            dst[(oy + 1) * dw + (ox + 1)] = e3;
+
+            if (bm == 0) {
+                dst[(oy + 0) * dw + (ox + 0)] = pe;
+                dst[(oy + 0) * dw + (ox + 1)] = pe;
+                dst[(oy + 1) * dw + (ox + 0)] = pe;
+                dst[(oy + 1) * dw + (ox + 1)] = pe;
+                continue;
+            }
+
+            uint32_t pa = sample_src(src, w, h, x - 1, y - 1, has_mask);
+            uint32_t pb = sample_src(src, w, h, x,     y - 1, has_mask);
+            uint32_t pc = sample_src(src, w, h, x + 1, y - 1, has_mask);
+            uint32_t pd = sample_src(src, w, h, x - 1, y,     has_mask);
+            uint32_t pf = sample_src(src, w, h, x + 1, y,     has_mask);
+            uint32_t pg = sample_src(src, w, h, x - 1, y + 1, has_mask);
+            uint32_t ph = sample_src(src, w, h, x,     y + 1, has_mask);
+            uint32_t pi = sample_src(src, w, h, x + 1, y + 1, has_mask);
+
+            uint8_t tl = get_corner(bm, SHIFT_TL);
+            uint8_t tr = get_corner(bm, SHIFT_TR);
+            uint8_t br = get_corner(bm, SHIFT_BR);
+            uint8_t bl = get_corner(bm, SHIFT_BL);
+
+            uint32_t out[2][2] = { { pe, pe }, { pe, pe } };
+            blend_corner_2x(pb, pc, pd, pe, pf, pg, ph, pi, tr, br, bl, 0, out);
+            blend_corner_2x(pf, pi, pb, pe, ph, pa, pd, pg, br, bl, tl, 1, out);
+            blend_corner_2x(ph, pg, pf, pe, pd, pc, pb, pa, bl, tl, tr, 2, out);
+            blend_corner_2x(pd, pa, ph, pe, pb, pi, pf, pc, tl, tr, br, 3, out);
+
+            dst[(oy + 0) * dw + (ox + 0)] = out[0][0];
+            dst[(oy + 0) * dw + (ox + 1)] = out[0][1];
+            dst[(oy + 1) * dw + (ox + 0)] = out[1][0];
+            dst[(oy + 1) * dw + (ox + 1)] = out[1][1];
         }
     }
     return dst;
@@ -239,38 +481,28 @@ uint32_t *xbrz_upscale_rgba(const uint32_t *src, int w, int h, bool has_mask,
     if (!src || w <= 0 || h <= 0) return NULL;
 
     size_t n = (size_t)w * (size_t)h;
-    uint32_t *prep = (uint32_t *)malloc(n * sizeof(uint32_t));
-    if (!prep) return NULL;
-    memcpy(prep, src, n * sizeof(uint32_t));
-    if (has_mask) {
-        xbrz_bleed_alpha(prep, w, h);
+    uint8_t *blend = (uint8_t *)calloc(n, 1u);
+    if (!blend) return NULL;
+
+    compute_corner_blends(src, w, h, has_mask, blend);
+
+    uint32_t *res;
+    if (n > 65536u) {
+        /* Very large textures (> 256x256): single-pass 2xBRZ to keep VRAM compact */
+        res = xbrz_scale_2x(src, w, h, has_mask, blend);
+        if (res) {
+            if (out_w) *out_w = w * 2;
+            if (out_h) *out_h = h * 2;
+        }
+    } else {
+        /* Standard sprites: true single-pass Zenju 4xBRZ */
+        res = xbrz_scale_4x(src, w, h, has_mask, blend);
+        if (res) {
+            if (out_w) *out_w = w * 4;
+            if (out_h) *out_h = h * 4;
+        }
     }
 
-    /* Pass 1: 1x -> 2x */
-    uint32_t *s2 = xbr2x_pass(prep, w, h);
-    free(prep);
-    if (!s2) return NULL;
-
-    int w2 = w * 2;
-    int h2 = h * 2;
-
-    /* For very large textures (> 256x256), stop at 2x to keep VRAM compact */
-    if ((size_t)w * (size_t)h > 65536u) {
-        if (has_mask) xbrz_bleed_alpha(s2, w2, h2);
-        if (out_w) *out_w = w2;
-        if (out_h) *out_h = h2;
-        return s2;
-    }
-
-    /* Pass 2: 2x -> 4x */
-    uint32_t *s4 = xbr2x_pass(s2, w2, h2);
-    free(s2);
-    if (!s4) return NULL;
-
-    int w4 = w2 * 2;
-    int h4 = h2 * 2;
-    if (has_mask) xbrz_bleed_alpha(s4, w4, h4);
-    if (out_w) *out_w = w4;
-    if (out_h) *out_h = h4;
-    return s4;
+    free(blend);
+    return res;
 }

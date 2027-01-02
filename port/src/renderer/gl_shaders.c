@@ -369,15 +369,27 @@ static const char *FS_TEX2D =
     "in vec4 vCol;\n"
     "uniform sampler2D uTex;\n"
     "uniform int uMode;\n"
+    "uniform int uFilter;\n"
     "out vec4 FragColor;\n"
     "void main() {\n"
-    "  vec4 t = texture(uTex, vUV);\n"
+    "  vec2 uv = vUV;\n"
+    "  if (uFilter == 1 && uMode != 3) {\n"
+    "    /* Exact screen-space Sharp Bilinear (Pixel-AA): crisp pixel interiors with 1px AA boundaries */\n"
+    "    vec2 texSize = vec2(textureSize(uTex, 0));\n"
+    "    vec2 texel = vUV * texSize;\n"
+    "    vec2 boxSize = clamp(fwidth(texel), vec2(1e-5), vec2(1.0));\n"
+    "    vec2 tx = texel - 0.5;\n"
+    "    vec2 txOffset = clamp((fract(tx) - 0.5) / boxSize + 0.5, 0.0, 1.0);\n"
+    "    uv = (floor(tx) + 0.5 + txOffset) / texSize;\n"
+    "  }\n"
+    "  vec4 t = texture(uTex, uv);\n"
     "  if (uMode == 0) {\n"
-    "    if (t.a < 0.01) discard;\n"
-    "    FragColor = vec4(t.rgb, t.a * vCol.a);\n"
+    "    if (t.a < 0.004) discard;\n"
+    "    vec3 rgb = min(t.rgb / t.a, vec3(1.0));\n"
+    "    FragColor = vec4(rgb, t.a * vCol.a);\n"
     "  } else if (uMode == 1) {\n"
-    "    float a = smoothstep(0.28, 0.72, t.a) * vCol.a;\n"
-    "    if (a < 0.01) discard;\n"
+    "    float a = t.a * vCol.a;\n"
+    "    if (a < 0.004) discard;\n"
     "    FragColor = vec4(vCol.rgb, a);\n"
     "  } else if (uMode == 2) {\n"
     "    float lum = t.r + t.g + t.b;\n"
@@ -552,6 +564,7 @@ bool gl_shaders_init(GlShaders *sh) {
     sh->t2d_proj         = p_glGetUniformLocation(sh->prog_tex2d, "uProj");
     sh->t2d_sam          = p_glGetUniformLocation(sh->prog_tex2d, "uTex");
     sh->t2d_mode         = p_glGetUniformLocation(sh->prog_tex2d, "uMode");
+    sh->t2d_filter       = p_glGetUniformLocation(sh->prog_tex2d, "uFilter");
 
     if (sh->prog_bloom_extract) {
         sh->bext_sam     = p_glGetUniformLocation(sh->prog_bloom_extract, "uTex");

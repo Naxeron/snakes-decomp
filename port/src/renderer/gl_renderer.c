@@ -390,6 +390,8 @@ static void t2d_flush(void) {
     p_glUniform4f(s_sh.t2d_proj, s_proj_l, s_proj_r, s_proj_t, s_proj_b);
     p_glUniform1i(s_sh.t2d_sam, 0);
     p_glUniform1i(s_sh.t2d_mode, s_t2d_cur_mode);
+    int spr_filter = (g_cfg.hd_renderer && s_t2d_cur_mode != 3) ? g_cfg.hd_sprites : 0;
+    p_glUniform1i(s_sh.t2d_filter, spr_filter);
     p_glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, s_t2d_cur_tex);
 

@@ -19,7 +19,7 @@ typedef struct PortConfig {
     bool hd_bloom;        /* F12: dual-scale neon bloom on 3D arena/wireframes */
     int  msaa_samples;    /* Shift+F5: 0 (Off), 2 (2x), or 4 (4x) MSAA on HD FBO */
     bool show_fps;        /* F4: compact FPS & frame-time HUD overlay */
-    int  hd_sprites;      /* Shift+F8: 0=Crisp Pixel, 1=Smooth Bilinear, 2=HD 4xBRZ */
+    int  hd_sprites;      /* Shift+F8: 0=Crisp Pixel, 1=Smooth Sharp-Bilinear, 2=HD 4xBRZ */
     bool smooth_sprites;  /* Legacy alias kept synced with hd_sprites >= 1 */
     bool skip_intro;      /* Skip ~22s boot splash logos while still running staged asset loaders */
     bool dump_dl_stats;   /* Diagnostic: log display-list opcode statistics */

@@ -39,7 +39,7 @@ python3 decomp/tools/verify_parity.py
 - `port/src/renderer/` — Modular OpenGL 3.3 Core / OpenGL ES 3.0 MSAA renderer:
   - `gl_gpu3d.c` — Native float32 GPU 3D vertex pipeline with persistent VRAM-cached arena buffers and `uWorldOffset` 3×3 toroidal instancing.
   - `gl_shaders.c` — 24-bit Blinn-Phong lighting, cyber-glass floor tiles, pure-black horizon fog, depth-tapered AA neon lines, plasma orb particles, dual-scale Screen-Blended Neon Bloom, and crisp `176×208` retro FBO for Vanilla mode.
-  - `gl_sprites.c` & `xbrz_lite.c` — O(1) hashed sprite cache with alpha-aware 4xBRZ upscaling.
+  - `gl_sprites.c` & `xbrz_lite.c` — O(1) hashed premultiplied-alpha sprite cache with single-pass Zenju 4xBRZ upscaling and GPU sharp-bilinear Pixel-AA.
   - `gl_text.c` — O(1) hashed FreeType HD glyph atlas and bitmap pixel font fallback.
   - `gl_renderer.c` — Frame lifecycle, batched 2D draw submission, quad-buffered ring VBOs, and FPS HUD.
 - `port/src/audio/` — 44.1 kHz 15-voice (3 groove stems + 12 polyphonic SFX) floating-point stereo DSP engine with harmonic exciter, bass warmth, Studio Space stereo room reverb, seam de-clicking, and peak limiter (`audio_hq.c`).
